@@ -1,0 +1,439 @@
+import type { Query } from './base';
+import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './schema';
+import type { PathInfo, TableDef } from './schema';
+import { SqlDBQueryError } from './types';
+import type { SqlStatement, SqlValue } from './types';
+
+/**
+ * Mango selector → SQL, plus a JS predicate and comparator with the same meaning.
+ *
+ * The JS half is what lets a live query answer most writes without asking the database: given the
+ * document a write produced, it decides whether that document belongs in the result and where. That
+ * only works if both halves agree on every case, so both are generated from one parsed tree, and
+ * both decide "is this an array" from the schema rather than from the data.
+ *
+ * Supported: `$and $or $nor $not $eq $ne $gt $gte $lt $lte $in $nin $exists $size`, dotted paths,
+ * and paths through one array the schema declares (`tags.id`, `channel_keys`), matched the Mongo
+ * way: true when any element matches. Not supported: `$regex`, `$elemMatch`, equality to a whole
+ * array or object. Those throw rather than quietly mean something else.
+ *
+ * A logical operator nested under a field, `{seller: {$or: [...]}}`, takes whole selectors with
+ * absolute paths (`'seller.id'`), not paths relative to `seller`. RxDB's SQLite storage reads it
+ * that way, and selectors written for it keep working.
+ */
+
+type Op = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'exists' | 'size';
+
+type Node =
+  | { type: 'and' | 'or' | 'nor'; items: Node[] }
+  | { type: 'not'; item: Node }
+  | { type: 'field'; path: string; info: PathInfo; op: Op; value: any };
+
+const COMPARISON_OPS: Record<string, Op> = {
+  $eq: 'eq',
+  $ne: 'ne',
+  $gt: 'gt',
+  $gte: 'gte',
+  $lt: 'lt',
+  $lte: 'lte',
+  $in: 'in',
+  $nin: 'nin',
+  $exists: 'exists',
+  $size: 'size',
+};
+
+const isPlainObject = (value: any): boolean =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+
+const isOperatorObject = (value: any): boolean => {
+  if (!isPlainObject(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length > 0 && keys.every((k) => k.startsWith('$'));
+};
+
+const parseSelector = (table: TableDef, selector: any): Node => {
+  const items: Node[] = [];
+  if (!selector) return { type: 'and', items };
+  if (!isPlainObject(selector)) throw new SqlDBQueryError('selector must be an object');
+  Object.keys(selector).forEach((key) => {
+    const value = selector[key];
+    if (key === '$and' || key === '$or' || key === '$nor') {
+      if (!Array.isArray(value)) throw new SqlDBQueryError(`${key} needs an array`);
+      items.push({
+        type: key.substring(1) as 'and' | 'or' | 'nor',
+        items: value.map((s: any) => parseSelector(table, s)),
+      });
+    } else if (key.startsWith('$')) {
+      throw new SqlDBQueryError(`operator ${key} is not allowed at the top level`);
+    } else {
+      items.push(parseField(table, key, value));
+    }
+  });
+  return items.length === 1 ? items[0] : { type: 'and', items };
+};
+
+const parseField = (table: TableDef, path: string, value: any): Node => {
+  if (isOperatorObject(value)) {
+    const items: Node[] = [];
+    Object.keys(value).forEach((op) => {
+      const operand = value[op];
+      if (op === '$or' || op === '$and' || op === '$nor') {
+        // Absolute paths inside. See the file comment.
+        if (!Array.isArray(operand)) throw new SqlDBQueryError(`${op} needs an array`);
+        items.push({
+          type: op.substring(1) as 'and' | 'or' | 'nor',
+          items: operand.map((s: any) => parseSelector(table, s)),
+        });
+      } else if (op === '$not') {
+        items.push({ type: 'not', item: parseField(table, path, operand) });
+      } else if (COMPARISON_OPS[op]) {
+        items.push(fieldNode(table, path, COMPARISON_OPS[op], operand));
+      } else {
+        throw new SqlDBQueryError(`operator ${op} is not supported`);
+      }
+    });
+    return items.length === 1 ? items[0] : { type: 'and', items };
+  }
+  if (isPlainObject(value)) {
+    // `{channel: {id: 1}}` → `channel.id = 1`. Looser than Mongo's whole-object equality, and the
+    // only reading that is cheap on both sides.
+    const keys = Object.keys(value);
+    if (!keys.length) throw new SqlDBQueryError(`empty object for ${path}`);
+    const items = keys.map((k) => parseField(table, `${path}.${k}`, value[k]));
+    return items.length === 1 ? items[0] : { type: 'and', items };
+  }
+  if (Array.isArray(value)) throw new SqlDBQueryError(`equality to an array is not supported (${path})`);
+  return fieldNode(table, path, 'eq', value);
+};
+
+const fieldNode = (table: TableDef, path: string, op: Op, value: any): Node => {
+  const info = table.resolvePath(path);
+  if ((op === 'in' || op === 'nin') && !Array.isArray(value))
+    throw new SqlDBQueryError(`$${op} needs an array (${path})`);
+  if (op === 'size' && (info.kind !== 'array' || info.elementPath.length)) {
+    throw new SqlDBQueryError(`$size needs a path to an array (${path})`);
+  }
+  if (value instanceof RegExp) throw new SqlDBQueryError('$regex is not supported');
+  return { type: 'field', path, info, op, value };
+};
+
+// ---------------------------------------------------------------------------------------------
+// SQL
+// ---------------------------------------------------------------------------------------------
+
+const DATA = quoteIdent(DATA_COLUMN);
+
+const scalarExpr = (info: PathInfo): string => {
+  if (info.kind === 'column') return quoteIdent(info.field);
+  if (info.kind === 'json') return `json_extract(${DATA}, ${jsonPathLiteral(info.path)})`;
+  throw new Error('array path has no scalar expression');
+};
+
+/** Condition on one scalar expression. `params` is appended to in placeholder order. */
+const scalarSql = (expr: string, op: Op, value: any, params: SqlValue[]): string => {
+  switch (op) {
+    case 'eq':
+      if (value === null || value === undefined) return `${expr} IS NULL`;
+      params.push(toSqlValue(value));
+      return `${expr} = ?`;
+    case 'ne':
+      if (value === null || value === undefined) return `${expr} IS NOT NULL`;
+      params.push(toSqlValue(value));
+      return `(${expr} IS NULL OR ${expr} != ?)`;
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      params.push(toSqlValue(value));
+      const sign = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[op];
+      return `${expr} ${sign} ?`;
+    }
+    case 'in': {
+      const values = (value as any[]).filter((v) => v !== null && v !== undefined);
+      const hasNull = values.length !== (value as any[]).length;
+      const parts: string[] = [];
+      if (values.length) {
+        values.forEach((v) => params.push(toSqlValue(v)));
+        parts.push(`${expr} IN (${values.map(() => '?').join(', ')})`);
+      }
+      if (hasNull) parts.push(`${expr} IS NULL`);
+      return parts.length ? `(${parts.join(' OR ')})` : '0';
+    }
+    case 'nin': {
+      const values = (value as any[]).filter((v) => v !== null && v !== undefined);
+      const hasNull = values.length !== (value as any[]).length;
+      if (!values.length) return hasNull ? `${expr} IS NOT NULL` : '1';
+      values.forEach((v) => params.push(toSqlValue(v)));
+      const notIn = `${expr} NOT IN (${values.map(() => '?').join(', ')})`;
+      return hasNull ? `(${expr} IS NOT NULL AND ${notIn})` : `(${expr} IS NULL OR ${notIn})`;
+    }
+    case 'exists':
+      return value ? `${expr} IS NOT NULL` : `${expr} IS NULL`;
+    default:
+      throw new SqlDBQueryError(`operator ${op} on a scalar`);
+  }
+};
+
+const arraySql = (info: Extract<PathInfo, { kind: 'array' }>, op: Op, value: any, params: SqlValue[]): string => {
+  const source = `json_each(${DATA}, ${jsonPathLiteral(info.arrayPath)})`;
+  const element = info.elementPath.length ? `json_extract(value, ${jsonPathLiteral(info.elementPath)})` : 'value';
+  const any = (cond: string) => `EXISTS (SELECT 1 FROM ${source} WHERE ${cond})`;
+  const none = (cond: string) => `NOT EXISTS (SELECT 1 FROM ${source} WHERE ${cond})`;
+  const isNull = (v: any) => v === null || v === undefined;
+  switch (op) {
+    case 'eq':
+      return isNull(value) ? none(`${element} IS NOT NULL`) : any(scalarSql(element, 'eq', value, params));
+    case 'ne':
+      return isNull(value) ? any(`${element} IS NOT NULL`) : none(scalarSql(element, 'eq', value, params));
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte':
+      return any(scalarSql(element, op, value, params));
+    case 'in': {
+      const values = (value as any[]).filter((v) => !isNull(v));
+      const parts: string[] = [];
+      if (values.length) parts.push(any(scalarSql(element, 'in', values, params)));
+      if (values.length !== (value as any[]).length) parts.push(none(`${element} IS NOT NULL`));
+      return parts.length ? `(${parts.join(' OR ')})` : '0';
+    }
+    case 'nin': {
+      const values = (value as any[]).filter((v) => !isNull(v));
+      const parts: string[] = [];
+      if (values.length) parts.push(none(scalarSql(element, 'in', values, params)));
+      if (values.length !== (value as any[]).length) parts.push(any(`${element} IS NOT NULL`));
+      return parts.length ? `(${parts.join(' AND ')})` : '1';
+    }
+    case 'exists':
+      return value ? any(`${element} IS NOT NULL`) : none(`${element} IS NOT NULL`);
+    case 'size':
+      params.push(toSqlValue(value));
+      return `COALESCE(json_array_length(${DATA}, ${jsonPathLiteral(info.arrayPath)}), 0) = ?`;
+  }
+};
+
+const nodeSql = (node: Node, params: SqlValue[]): string => {
+  switch (node.type) {
+    case 'and':
+      return node.items.length ? `(${node.items.map((n) => nodeSql(n, params)).join(' AND ')})` : '1';
+    case 'or':
+      return node.items.length ? `(${node.items.map((n) => nodeSql(n, params)).join(' OR ')})` : '0';
+    case 'nor':
+      return node.items.length ? `NOT (${node.items.map((n) => nodeSql(n, params)).join(' OR ')})` : '1';
+    case 'not':
+      // NULL counts as "did not match", so a missing field satisfies $not as it does in Mongo.
+      return `NOT COALESCE(${nodeSql(node.item, params)}, 0)`;
+    case 'field':
+      return node.info.kind === 'array'
+        ? arraySql(node.info, node.op, node.value, params)
+        : scalarSql(scalarExpr(node.info), node.op, node.value, params);
+  }
+};
+
+// ---------------------------------------------------------------------------------------------
+// JS — the same semantics, evaluated on the stored document
+// ---------------------------------------------------------------------------------------------
+
+const getPath = (value: any, path: string[]): any => {
+  let current = value;
+  for (const key of path) {
+    if (current === null || current === undefined || typeof current !== 'object' || Array.isArray(current)) {
+      return undefined;
+    }
+    current = current[key];
+  }
+  return current;
+};
+
+/** What SQLite would see: booleans as 0/1, missing as NULL, objects as their JSON text. */
+const normalize = (value: any): any => {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'object') return JSON.stringify(value);
+  return value;
+};
+
+/** SQLite's cross-type order: NULL < numbers < text. */
+const typeRank = (value: any): number => (value === null ? 0 : typeof value === 'number' ? 1 : 2);
+
+/** Three-way compare of two normalized values in SQLite order (BINARY collation for text). */
+export const compareSqlValues = (a: any, b: any): number => {
+  const ra = typeRank(a);
+  const rb = typeRank(b);
+  if (ra !== rb) return ra - rb;
+  if (ra === 0) return 0;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+
+const scalarMatch = (actual: any, op: Op, value: any): boolean => {
+  switch (op) {
+    case 'eq':
+      if (value === null || value === undefined) return actual === null;
+      return actual !== null && compareSqlValues(actual, normalize(value)) === 0;
+    case 'ne':
+      if (value === null || value === undefined) return actual !== null;
+      return actual === null || compareSqlValues(actual, normalize(value)) !== 0;
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      // Any comparison with NULL is NULL in SQL, so false on either side.
+      const expected = normalize(value);
+      if (actual === null || expected === null) return false;
+      const c = compareSqlValues(actual, expected);
+      return op === 'gt' ? c > 0 : op === 'gte' ? c >= 0 : op === 'lt' ? c < 0 : c <= 0;
+    }
+    case 'in':
+      return (value as any[]).some((v) => scalarMatch(actual, 'eq', v));
+    case 'nin':
+      return !(value as any[]).some((v) => scalarMatch(actual, 'eq', v));
+    case 'exists':
+      return value ? actual !== null : actual === null;
+    default:
+      return false;
+  }
+};
+
+/** Elements the way json_each yields them: an array's items, an object's values, a scalar itself. */
+const eachElement = (value: any): any[] => {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'object') return Object.keys(value).map((k) => value[k]);
+  return [value];
+};
+
+const arrayMatch = (doc: any, info: Extract<PathInfo, { kind: 'array' }>, op: Op, value: any): boolean => {
+  const raw = getPath(doc, info.arrayPath);
+  const elements = eachElement(raw).map((e) => normalize(info.elementPath.length ? getPath(e, info.elementPath) : e));
+  const isNull = (v: any) => v === null || v === undefined;
+  const anyNotNull = elements.some((e) => e !== null);
+  switch (op) {
+    case 'eq':
+      return isNull(value) ? !anyNotNull : elements.some((e) => scalarMatch(e, 'eq', value));
+    case 'ne':
+      return isNull(value) ? anyNotNull : !elements.some((e) => scalarMatch(e, 'eq', value));
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte':
+      return elements.some((e) => scalarMatch(e, op, value));
+    case 'in': {
+      const values = (value as any[]).filter((v) => !isNull(v));
+      const hit = values.length > 0 && elements.some((e) => scalarMatch(e, 'in', values));
+      const nullHit = values.length !== (value as any[]).length && !anyNotNull;
+      return hit || nullHit;
+    }
+    case 'nin': {
+      const values = (value as any[]).filter((v) => !isNull(v));
+      const clear = !values.length || !elements.some((e) => scalarMatch(e, 'in', values));
+      const nullClear = values.length === (value as any[]).length || anyNotNull;
+      return clear && nullClear;
+    }
+    case 'exists':
+      return value ? anyNotNull : !anyNotNull;
+    case 'size':
+      return (Array.isArray(raw) ? raw.length : 0) === value;
+  }
+};
+
+const nodeMatcher = (node: Node): ((doc: any) => boolean) => {
+  switch (node.type) {
+    case 'and': {
+      const parts = node.items.map(nodeMatcher);
+      return (doc) => parts.every((p) => p(doc));
+    }
+    case 'or': {
+      const parts = node.items.map(nodeMatcher);
+      return (doc) => parts.some((p) => p(doc));
+    }
+    case 'nor': {
+      const parts = node.items.map(nodeMatcher);
+      return (doc) => !parts.some((p) => p(doc));
+    }
+    case 'not': {
+      const inner = nodeMatcher(node.item);
+      return (doc) => !inner(doc);
+    }
+    case 'field': {
+      const { info, op, value } = node;
+      if (info.kind === 'array') return (doc) => arrayMatch(doc, info, op, value);
+      const path = info.kind === 'column' ? [info.field] : info.path;
+      return (doc) => scalarMatch(normalize(getPath(doc, path)), op, value);
+    }
+  }
+};
+
+// ---------------------------------------------------------------------------------------------
+// Compiled query
+// ---------------------------------------------------------------------------------------------
+
+export type CompiledQuery = {
+  where: string;
+  params: SqlValue[];
+  orderBy: string;
+  limit?: number;
+  skip: number;
+  match: (doc: any) => boolean;
+  /** Same order as the SQL ORDER BY, primary key last as the tie-break. */
+  compare: (a: any, b: any) => number;
+};
+
+export const compileSelector = (table: TableDef, selector: any) => {
+  const node = parseSelector(table, selector);
+  const params: SqlValue[] = [];
+  const where = nodeSql(node, params);
+  return { where, params, match: nodeMatcher(node) };
+};
+
+export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
+  const { where, params, match } = compileSelector(table, query.selector);
+  const sortParts: { path: string[]; expr: string; desc: boolean }[] = [];
+  (query.sort || []).forEach((entry: any) => {
+    Object.keys(entry).forEach((field) => {
+      const info = table.resolvePath(field);
+      if (info.kind === 'array') throw new SqlDBQueryError(`cannot sort by a path through an array (${field})`);
+      sortParts.push({
+        path: info.kind === 'column' ? [info.field] : info.path,
+        expr: scalarExpr(info),
+        desc: String(entry[field]).toLowerCase() === 'desc',
+      });
+    });
+  });
+  if (!sortParts.some((p) => p.path.length === 1 && p.path[0] === table.primaryPath)) {
+    // Same direction as the last term, so an index ending in the primary key (every index does,
+    // see TableDef) satisfies the whole ORDER BY in either direction and LIMIT can stop early.
+    // A mixed direction here would force SQLite to collect every match and sort it.
+    const desc = sortParts.length ? sortParts[sortParts.length - 1].desc : false;
+    sortParts.push({ path: [table.primaryPath], expr: quoteIdent(table.primaryPath), desc });
+  }
+  const orderBy = sortParts.map((p) => `${p.expr} ${p.desc ? 'DESC' : 'ASC'}`).join(', ');
+  const compare = (a: any, b: any): number => {
+    for (const part of sortParts) {
+      const c = compareSqlValues(normalize(getPath(a, part.path)), normalize(getPath(b, part.path)));
+      if (c !== 0) return part.desc ? -c : c;
+    }
+    return 0;
+  };
+  return {
+    where,
+    params,
+    orderBy,
+    limit: query.limit === undefined || query.limit === null ? undefined : query.limit,
+    skip: query.skip || 0,
+    match,
+    compare,
+  };
+};
+
+/** Rows come back as `{k: primary key, d: document JSON}`. */
+export const selectStatement = (table: TableDef, compiled: CompiledQuery): SqlStatement => {
+  let sql =
+    `SELECT ${quoteIdent(table.primaryPath)} AS k, ${DATA} AS d FROM ${quoteIdent(table.name)} ` +
+    `WHERE ${compiled.where} ORDER BY ${compiled.orderBy}`;
+  const params = compiled.params.slice();
+  if (compiled.limit !== undefined || compiled.skip) {
+    sql += ' LIMIT ? OFFSET ?';
+    params.push(compiled.limit === undefined ? -1 : compiled.limit, compiled.skip);
+  }
+  return { sql, params };
+};

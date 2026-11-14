@@ -1,0 +1,260 @@
+import type { ChangeMap, SqlDBStats, SqlRow, SqlStatement } from './types';
+import type { CompiledQuery } from './query';
+
+export type LiveQueryHost = {
+  read(statement: SqlStatement): Promise<SqlRow[]>;
+  stats: SqlDBStats;
+};
+
+export type LiveQueryOptions = {
+  throttleMs?: number;
+  /**
+   * After every answer the live query worked out by itself, run the query anyway and compare.
+   * A disagreement is counted in `stats.verifyMismatches`, logged, and the database's answer wins.
+   * For tests and the benchmark app — it costs one query per change.
+   */
+  verify?: boolean;
+};
+
+type Entry = { raw: string; doc: any };
+
+/**
+ * A query whose result is kept current as writes commit.
+ *
+ * Every committed transaction hands it the final state of each document it touched (see
+ * {@link ChangeMap}). Most of the time that is enough to work out the new result without the
+ * database — a typical write changes one document X, which only moves X:
+ *
+ * - X does not match and was not in the result: nothing to do.
+ * - X matches: take it out if it was there, insert it at its sorted position, trim to `limit`.
+ * - X was in the result and no longer matches, or moved past the last row of a full page: a row
+ *   from beyond the page has to take its place, and only the database knows which. Re-run.
+ *
+ * A re-run is a single indexed `SELECT ... LIMIT`. Changes that arrive while one is in flight are
+ * held and applied to its answer afterwards. Applying a document's latest state is idempotent, so
+ * it does not matter whether the read already saw that write.
+ *
+ * Documents that did not change keep their object identity from one emission to the next, so a
+ * memoized row component can skip them. Observers must treat what they receive as read-only.
+ */
+export class LiveQuery {
+  private result: any[] = [];
+  private entries = new Map<string, Entry>();
+  private running = false;
+  private destroyed = false;
+  private held: ChangeMap | undefined;
+  private emitted: any[] | undefined;
+  private throttleTimer: any;
+  private lastEmitAt = 0;
+  private trailing = false;
+  /** Bumped whenever the result is replaced, so a verify can tell its answer went stale. */
+  private revision = 0;
+
+  constructor(
+    private readonly host: LiveQueryHost,
+    private readonly compiled: CompiledQuery,
+    private readonly select: SqlStatement,
+    private readonly primaryPath: string,
+    private readonly observer: (docs: any[]) => void,
+    private readonly onError: ((err: any) => void) | undefined,
+    private readonly options: LiveQueryOptions = {}
+  ) {}
+
+  start() {
+    this.host.stats.liveQueries++;
+    this.rerun(false);
+  }
+
+  stop() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.host.stats.liveQueries--;
+    if (this.throttleTimer) clearTimeout(this.throttleTimer);
+  }
+
+  onChanges(changes: ChangeMap) {
+    if (this.destroyed) return;
+    if (this.running) {
+      if (!this.held) this.held = new Map();
+      const held = this.held;
+      changes.forEach((value, key) => held.set(key, value));
+      return;
+    }
+    this.apply(changes);
+  }
+
+  /** Works out the new result from `changes`, or falls back to a re-run when it cannot. */
+  private apply(changes: ChangeMap) {
+    const { match, compare, limit, skip } = this.compiled;
+    const pk = this.primaryPath;
+    let work: any[] | undefined;
+    let needsRerun = false;
+    // Whether the result holds every matching row. A page shorter than its limit does; a full one
+    // may have rows beyond it, and so does any page this pass trims.
+    let complete = limit === undefined || this.result.length < limit;
+
+    changes.forEach((change, key) => {
+      if (needsRerun) return;
+      const current = work || this.result;
+      const index = this.entries.has(key) ? current.findIndex((d) => d[pk] === key) : -1;
+      const matches = change !== null && match(change.doc);
+      if (index < 0 && !matches) return;
+      if (skip) {
+        // With an offset, a change before the window shifts every row: nothing to work out locally.
+        needsRerun = true;
+        return;
+      }
+      if (!work) work = this.result.slice();
+      if (index >= 0) work.splice(index, 1);
+      if (!matches) {
+        // A row left. If there are rows beyond the page, one of them moves up — the database knows which.
+        if (!complete) needsRerun = true;
+        return;
+      }
+      const doc = change!.doc;
+      // First position whose row sorts after the document.
+      let lo = 0;
+      let hi = work.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (compare(work[mid], doc) <= 0) lo = mid + 1;
+        else hi = mid;
+      }
+      if (!complete && lo >= work.length) {
+        // After every row we hold, on a page with rows beyond it: we cannot tell where it lands
+        // among those. A newcomer is simply not on the page. A row that was on it may have been
+        // overtaken by a row from beyond — only the database knows.
+        if (index >= 0) needsRerun = true;
+        return;
+      }
+      if (limit !== undefined && lo >= limit) {
+        // A complete page that is already full: the newcomer becomes the first row beyond it.
+        complete = false;
+        return;
+      }
+      work.splice(lo, 0, doc);
+      if (limit !== undefined && work.length > limit) {
+        work.length = limit;
+        complete = false;
+      }
+    });
+
+    if (needsRerun) {
+      this.rerun(true);
+      return;
+    }
+    if (!work) return;
+    this.host.stats.fastPath++;
+    this.setResult(work, changes);
+    this.emit();
+    if (this.options.verify) this.verify();
+  }
+
+  private setResult(result: any[], changes?: ChangeMap) {
+    this.revision++;
+    this.result = result;
+    const entries = new Map<string, Entry>();
+    const pk = this.primaryPath;
+    for (const doc of result) {
+      const key = doc[pk];
+      const changed = changes?.get(key);
+      entries.set(key, changed && changed.doc === doc ? changed : this.entries.get(key) || { raw: '', doc });
+    }
+    this.entries = entries;
+  }
+
+  private async rerun(countAsRequery: boolean) {
+    if (this.destroyed) return;
+    this.running = true;
+    const started = performance.now();
+    let rows: SqlRow[];
+    try {
+      rows = await this.host.read(this.select);
+    } catch (err) {
+      this.running = false;
+      this.onError?.(err);
+      return;
+    }
+    if (countAsRequery) {
+      this.host.stats.requery++;
+      this.host.stats.requeryTotalMs += performance.now() - started;
+    }
+    if (this.destroyed) return;
+    this.adoptRows(rows);
+    this.running = false;
+    const held = this.held;
+    this.held = undefined;
+    this.emit();
+    if (held && held.size) this.apply(held);
+  }
+
+  /** Takes a database answer, reusing the object of every row whose stored JSON did not change. */
+  private adoptRows(rows: SqlRow[]) {
+    const entries = new Map<string, Entry>();
+    const result: any[] = new Array(rows.length);
+    rows.forEach((row, i) => {
+      const key = String(row.k);
+      const previous = this.entries.get(key);
+      const entry = previous && previous.raw === row.d ? previous : { raw: row.d, doc: JSON.parse(row.d) };
+      entries.set(key, entry);
+      result[i] = entry.doc;
+    });
+    this.entries = entries;
+    this.result = result;
+    this.revision++;
+  }
+
+  private async verify() {
+    const revision = this.revision;
+    const expected = await this.host.read(this.select);
+    if (this.destroyed || this.running || revision !== this.revision) return;
+    const got = this.result.map((d) => String(d[this.primaryPath]));
+    const want = expected.map((r) => String(r.k));
+    if (got.length !== want.length || got.some((k, i) => k !== want[i])) {
+      this.host.stats.verifyMismatches++;
+      console.warn('[sqldb] live query fast path disagreed with the database', { got, want });
+      this.adoptRows(expected);
+      this.emit();
+    }
+  }
+
+  private emit() {
+    const throttleMs = this.options.throttleMs;
+    if (!throttleMs) {
+      this.deliver();
+      return;
+    }
+    const now = Date.now();
+    const wait = this.lastEmitAt + throttleMs - now;
+    if (wait <= 0 && !this.throttleTimer) {
+      this.deliver();
+      return;
+    }
+    this.trailing = true;
+    if (!this.throttleTimer) {
+      this.throttleTimer = setTimeout(
+        () => {
+          this.throttleTimer = undefined;
+          if (this.trailing) this.deliver();
+        },
+        Math.max(wait, 0)
+      );
+    }
+  }
+
+  private deliver() {
+    this.trailing = false;
+    if (this.destroyed) return;
+    const result = this.result;
+    const previous = this.emitted;
+    if (previous && previous.length === result.length && previous.every((d, i) => d === result[i])) return;
+    this.emitted = result;
+    this.lastEmitAt = Date.now();
+    this.host.stats.emissions++;
+    try {
+      this.observer(result);
+    } catch (err) {
+      this.onError?.(err);
+    }
+  }
+}
