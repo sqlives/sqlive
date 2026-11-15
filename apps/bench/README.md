@@ -1,0 +1,46 @@
+# sqlive bench
+
+An issue tracker on fake data, used to measure sqlive and to try changes by hand. Tasks and comments
+stand in for any list with a child list: a new comment moves its task to the top of the list.
+
+## Browser playground
+
+```bash
+pnpm --filter @sqlive/bench dev
+```
+
+Opens on port 5199 with the sqlite-wasm worker driver on OPFS (`?mem=1` for an in-memory database).
+Seed some data, then:
+
+- scroll the task list: it is virtualized, and its live query covers only the pages on screen
+- pick a filter preset, or let filters change at random under load
+- start a sustained load and watch the metrics panel: write latency, fast path against requery,
+  write-to-render latency, frame rate
+
+`__bench` in the console exposes `db`, `driver`, `sim` and `metrics`.
+
+## Headless benchmark
+
+```bash
+pnpm --filter @sqlive/bench bench --tasks 20000 --name my-run
+```
+
+Runs on the `node:sqlite` driver and writes `bench-results/<name>.json` at the repository root:
+seeding, file size per table and index, the first page of every filter preset, window moves, writes
+(awaited and grouped) and live queries under load. Names ending in `.local` are ignored by git.
+
+| Option                          | Default |                                                |
+| ------------------------------- | ------- | ---------------------------------------------- |
+| `--tasks`                       | 20000   | tasks to seed                                  |
+| `--with-comments`, `--per-task` | 300, 50 | tasks that get comments, and how many          |
+| `--events`                      | 3000    | events per write and live query measurement    |
+| `--pragma "<pragma>"`           |         | run a PRAGMA after opening; repeatable         |
+| `--memory`                      |         | in-memory database instead of a temporary file |
+
+It measures the storage layer alone. Worker round trips, OPFS and rendering are only visible in the
+browser playground.
+
+## Baselines
+
+`bench-results/baseline-node-20k.json` and `baseline-node-1m.json` were recorded before the schema
+and index work. Numbers depend on the machine, so compare runs taken on the same one.

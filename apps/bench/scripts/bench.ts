@@ -1,0 +1,276 @@
+/**
+ * Headless benchmark on the node:sqlite driver. Writes one JSON file per run so later changes can
+ * be compared with an earlier run:
+ *
+ *   pnpm bench --tasks 20000 --name baseline-20k
+ *   pnpm bench --tasks 1000000 --name baseline-1m --pragma "locking_mode=EXCLUSIVE"
+ *
+ * It measures the storage layer only: no worker round trip, no OPFS, no rendering. The browser app
+ * covers those.
+ */
+import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SqlDB } from 'sqlive';
+import type { Query } from 'sqlive';
+import { NodeSqliteDriver } from 'sqlive/node';
+import { createRandom, Generator, schemas } from '../src/data';
+import type { Task } from '../src/data';
+import { buildTaskSelector, FILTER_PRESETS } from '../src/filters';
+import { Simulator } from '../src/sim';
+
+const args = process.argv.slice(2);
+const arg = (name: string, fallback: string) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback;
+};
+const flag = (name: string) => args.includes(`--${name}`);
+
+const TASKS = Number(arg('tasks', '20000'));
+const WITH_COMMENTS = Number(arg('with-comments', '300'));
+const PER_TASK = Number(arg('per-task', '50'));
+const EVENTS = Number(arg('events', '3000'));
+const NAME = arg('name', `run-${TASKS}.local`);
+const PRAGMAS = args.flatMap((a, i) => (a === '--pragma' ? [args[i + 1]] : []));
+const MEMORY = flag('memory');
+const PAGE = 20;
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const file = MEMORY ? ':memory:' : join(tmpdir(), `sqlive-bench-${process.pid}.sqlite3`);
+
+const round = (n: number, digits = 2) => Number(n.toFixed(digits));
+const percentile = (values: number[], p: number) => {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+};
+const summary = (values: number[]) => ({
+  p50: round(percentile(values, 0.5), 3),
+  p95: round(percentile(values, 0.95), 3),
+  max: round(Math.max(0, ...values), 3),
+});
+/** Runs `fn` `times` times and reports per-call latency. The first call is a warm-up. */
+const time = async (times: number, fn: () => Promise<unknown>) => {
+  await fn();
+  const samples: number[] = [];
+  for (let i = 0; i < times; i++) {
+    const t = performance.now();
+    await fn();
+    samples.push(performance.now() - t);
+  }
+  return summary(samples);
+};
+const log = (line: string) => process.stderr.write(`${line}\n`);
+
+const driver = new NodeSqliteDriver({ filename: file });
+const db = new SqlDB({ schemas, driverGetter: async () => driver });
+await db.init();
+for (const pragma of PRAGMAS) await driver.execute([{ sql: `PRAGMA ${pragma}` }]);
+
+const sql = async (text: string) => (await driver.execute([{ sql: text }]))[0];
+const pragmaValue = async (name: string) => Object.values((await sql(`PRAGMA ${name}`))[0] || {})[0];
+
+/** Bytes on disk, per table and index where SQLite was built with the dbstat table. */
+const storage = async (tasks: number) => {
+  await sql('PRAGMA wal_checkpoint(TRUNCATE)').catch(() => undefined);
+  const pageSize = Number(await pragmaValue('page_size'));
+  const pages = Number(await pragmaValue('page_count'));
+  const free = Number(await pragmaValue('freelist_count'));
+  const bytes = pages * pageSize;
+  let objects: Record<string, number> | undefined;
+  try {
+    const rows = await sql('SELECT name, SUM(pgsize) AS bytes FROM dbstat GROUP BY name ORDER BY bytes DESC');
+    objects = Object.fromEntries(rows.map((r) => [String(r.name), Number(r.bytes)]));
+  } catch {
+    // dbstat is a compile-time option.
+  }
+  return {
+    bytes,
+    fileBytes: MEMORY ? undefined : statSync(file).size,
+    freeBytes: free * pageSize,
+    bytesPerTask: tasks ? round(bytes / tasks, 1) : 0,
+    objects,
+  };
+};
+
+let visible: number[] = [];
+const sim = new Simulator(
+  db,
+  { getOpenTask: () => 1, getVisibleTaskIds: () => visible },
+  {},
+  new Generator(createRandom(1))
+);
+
+// ---------------------------------------------------------------- seed
+log(`seeding ${TASKS.toLocaleString()} tasks…`);
+const seeded = await sim.seed(TASKS, WITH_COMMENTS, PER_TASK);
+const seed = {
+  ms: round(seeded.ms, 0),
+  tasks: seeded.tasks,
+  comments: seeded.comments,
+  rowsPerSecond: Math.round(((seeded.tasks + seeded.comments) / seeded.ms) * 1000),
+};
+const storageAfterSeed = await storage(TASKS);
+
+// ---------------------------------------------------------------- reads
+const listQuery = (selector: any, limit = PAGE + 1): Query => ({ selector, sort: [{ sort_key: 'asc' }], limit });
+
+log('reads…');
+const filters: Record<string, unknown> = {};
+for (const preset of FILTER_PRESETS) {
+  const selector = buildTaskSelector(preset.filters);
+  const first = (await sim.tasks.findDocs(listQuery(selector))) as Task[];
+  // A slow filter is sampled a few times only, or the run takes minutes on a million rows.
+  const probe = performance.now();
+  await sim.tasks.findDocs(listQuery(selector));
+  const times = performance.now() - probe > 50 ? 3 : 30;
+  const t = performance.now();
+  const count = await sim.countTasksCapped(selector, 10_000);
+  filters[preset.key] = {
+    rows: first.length,
+    firstPage: await time(times, () => sim.tasks.findDocs(listQuery(selector))),
+    countCapped: { ...count, ms: round(performance.now() - t, 2) },
+  };
+}
+
+// Moving the window: page N starts after the last row of page N - 1, found by its sort key.
+const base = buildTaskSelector({});
+const deep = (await sim.tasks.findDocs(listQuery(base, Math.min(TASKS, 2000)))) as Task[];
+const cursor = deep.at(-1)?.sort_key;
+const windowMove = cursor
+  ? await time(100, () => sim.tasks.findDocs(listQuery({ ...base, sort_key: { $gt: cursor } }, PAGE * 3 + 1)))
+  : undefined;
+const ids = deep.slice(0, 100).map((task) => task.pk);
+const reads = {
+  findOne: await time(200, () => sim.tasks.findDoc(ids[0])),
+  findByIds100: await time(50, () => sim.tasks.findDocsByIds(ids)),
+  windowMove,
+  comments: await time(100, () =>
+    sim.comments.findDocs({ selector: { task_id: 1 }, sort: [{ created_desc: 'asc' }], limit: 30 })
+  ),
+  countAll: await time(3, () => sim.tasks.countDocs({ selector: {} })),
+};
+
+// ---------------------------------------------------------------- writes
+log('writes…');
+const config = { rate: 0, seconds: 0, awaitWrites: true, hotTasks: 300, openShare: 0 };
+const runEvents = async (count: number, awaited: boolean, step: () => Promise<unknown>) => {
+  db.resetStats();
+  const t = performance.now();
+  if (awaited) {
+    for (let i = 0; i < count; i++) await step();
+  } else {
+    // Issued in bursts of 50 per turn, the way events arrive from a socket: group commit merges them.
+    for (let i = 0; i < count; i += 50) {
+      const burst: Promise<unknown>[] = [];
+      for (let j = i; j < Math.min(i + 50, count); j++) burst.push(step());
+      await Promise.all(burst);
+    }
+  }
+  const ms = performance.now() - t;
+  return {
+    events: count,
+    ms: round(ms, 0),
+    eventsPerSecond: Math.round((count / ms) * 1000),
+    transactions: db.stats.transactions,
+    opsPerTransaction: round(db.stats.writeOps / Math.max(1, db.stats.transactions), 1),
+  };
+};
+const comment = () => sim.randomCommentEvent(config);
+const writes = {
+  commentAwaited: await runEvents(EVENTS, true, comment),
+  commentGrouped: await runEvents(EVENTS, false, comment),
+  patchAwaited: await runEvents(EVENTS, true, () => sim.patchEvent()),
+  replay1000: round(await sim.replay(1000), 1),
+};
+
+// ---------------------------------------------------------------- live query
+log('live query…');
+const live = async (key: string, step: () => Promise<unknown>) => {
+  const preset = FILTER_PRESETS.find((p) => p.key === key)!;
+  let emissions = 0;
+  let pending: number | undefined;
+  const latency: number[] = [];
+  const subscription = sim.tasks.subscribe(listQuery(buildTaskSelector(preset.filters)), (docs: Task[]) => {
+    emissions++;
+    visible = docs.map((d) => d.id);
+    if (pending !== undefined) latency.push(performance.now() - pending);
+    pending = undefined;
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  db.resetStats();
+  emissions = 0;
+  const t = performance.now();
+  for (let i = 0; i < EVENTS; i += 10) {
+    pending ??= performance.now();
+    const burst: Promise<unknown>[] = [];
+    for (let j = 0; j < 10; j++) burst.push(step());
+    await Promise.all(burst);
+    // Lets the live query settle, as a frame would.
+    await new Promise((r) => setImmediate(r));
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  const ms = performance.now() - t;
+  subscription.unsubscribe();
+  return {
+    events: EVENTS,
+    eventsPerSecond: Math.round((EVENTS / ms) * 1000),
+    emissions,
+    fastPath: db.stats.fastPath,
+    requery: db.stats.requery,
+    avgRequeryMs: round(db.stats.requeryTotalMs / Math.max(1, db.stats.requery), 3),
+    verifyMismatches: db.stats.verifyMismatches,
+    writeToEmit: summary(latency),
+  };
+};
+const liveQuery = {
+  commentsNoFilter: await live('none', comment),
+  commentsLabelFilter: await live('label', comment),
+  patchNoFilter: await live('none', () => sim.patchEvent()),
+  archiveNoFilter: await live('none', async () => {
+    const id = visible[sim.gen.rand(visible.length)] ?? 1;
+    await sim.tasks.updateDoc(String(id), { archived: true });
+    await sim.tasks.updateDoc(String(id), { archived: false });
+  }),
+};
+
+// ---------------------------------------------------------------- delete and reclaim
+log('delete…');
+const tDelete = performance.now();
+await sim.tasks.removeDocs({ selector: { project_id: 1, status: 'done' } });
+const removal = { removeDoneMs: round(performance.now() - tDelete, 0), storage: await storage(TASKS) };
+
+const result = {
+  name: NAME,
+  date: new Date().toISOString(),
+  env: {
+    node: process.version,
+    sqlite: String(Object.values((await sql('SELECT sqlite_version() AS v'))[0])[0]),
+    platform: `${process.platform} ${process.arch}`,
+    driver: driver.name,
+    file: MEMORY ? 'memory' : 'file',
+    journalMode: await pragmaValue('journal_mode'),
+    lockingMode: await pragmaValue('locking_mode'),
+    synchronous: await pragmaValue('synchronous'),
+    pragmas: PRAGMAS,
+  },
+  config: { tasks: TASKS, withComments: WITH_COMMENTS, perTask: PER_TASK, events: EVENTS, pageSize: PAGE },
+  seed,
+  storage: storageAfterSeed,
+  filters,
+  reads,
+  writes,
+  liveQuery,
+  removal,
+};
+
+await driver.destroy();
+if (!MEMORY) for (const suffix of ['', '-wal', '-shm']) rmSync(file + suffix, { force: true });
+
+const outDir = join(root, 'bench-results');
+mkdirSync(outDir, { recursive: true });
+const out = join(outDir, `${NAME}.json`);
+writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
+log(`wrote ${out}`);
+console.log(JSON.stringify(result, null, 2));
