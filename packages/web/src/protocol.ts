@@ -1,4 +1,4 @@
-import type { ExecuteOptions, SqlRow, SqlStatement } from '../types';
+import type { ExecuteOptions, SqlRow, SqlStatement } from '@sqlive/core';
 
 /** Messages between WorkerSqlDriver (main thread) and startSqliteWasmWorker (inside the worker). */
 

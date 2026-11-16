@@ -1,0 +1,45 @@
+{
+  "name": "@sqlive/web",
+  "version": "0.0.0",
+  "description": "sqlive in the browser: sqlite-wasm in a worker, stored in OPFS",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "./dist/worker.js"
+  ],
+  "keywords": [
+    "sqlive",
+    "sqlite",
+    "wasm",
+    "opfs",
+    "live-query"
+  ],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "default": "./dist/worker.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "default": "./dist/runtime.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@sqlite.org/sqlite-wasm": "3.53.4-build2",
+    "@sqlive/core": "workspace:*"
+  }
+}

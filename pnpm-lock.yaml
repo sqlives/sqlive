@@ -190,9 +190,12 @@ importers:
 
   apps/bench:
     dependencies:
-      '@sqlite.org/sqlite-wasm':
-        specifier: 3.53.4-build2
-        version: 3.53.4-build2
+      '@sqlive/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@sqlive/web':
+        specifier: workspace:*
+        version: link:../../packages/web
       '@tanstack/react-virtual':
         specifier: 3.14.25
         version: 3.14.25(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -202,9 +205,6 @@ importers:
       react-dom:
         specifier: 18.3.1
         version: 18.3.1(react@18.3.1)
-      sqlive:
-        specifier: workspace:*
-        version: link:../../packages/core
     devDependencies:
       '@types/react':
         specifier: 18.3.28
@@ -223,6 +223,15 @@ importers:
         version: 6.4.5(@types/node@24.10.1)(lightningcss@1.33.0)(tsx@4.23.15)
 
   packages/core: {}
+
+  packages/web:
+    dependencies:
+      '@sqlite.org/sqlite-wasm':
+        specifier: 3.53.4-build2
+        version: 3.53.4-build2
+      '@sqlive/core':
+        specifier: workspace:*
+        version: link:../core
 
 packages:
 

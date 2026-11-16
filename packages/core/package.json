@@ -1,5 +1,5 @@
 {
-  "name": "sqlive",
+  "name": "@sqlive/core",
   "version": "0.0.0",
   "description": "Live queries for SQLite: a document store whose query results stay current as writes commit",
   "license": "MIT",
@@ -10,9 +10,7 @@
     "live-query",
     "reactive",
     "local-first",
-    "offline",
-    "opfs",
-    "wasm"
+    "offline"
   ],
   "files": [
     "dist"
@@ -21,14 +19,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./wasm": {
-      "types": "./dist/wasm/index.d.ts",
-      "default": "./dist/wasm/index.js"
-    },
-    "./wasm/worker": {
-      "types": "./dist/wasm/worker.d.ts",
-      "default": "./dist/wasm/worker.js"
     },
     "./node": {
       "types": "./dist/node/index.d.ts",
@@ -39,5 +29,8 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

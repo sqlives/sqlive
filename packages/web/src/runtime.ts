@@ -1,16 +1,14 @@
-import type { SqlRow, SqlStatement, SqlValue } from '../types';
+import type { SqlRow, SqlStatement, SqlValue } from '@sqlive/core';
 import type { WorkerOpenOptions, WorkerOpenResult, WorkerRequest, WorkerResponse } from './protocol';
 
 /**
- * Worker side of the web driver. Call it from the app's own worker file, handing in sqlite-wasm's
- * init function:
+ * Worker side of the web driver. Most apps never call it: importing `@sqlive/web/worker` in the
+ * app's worker file starts it with the sqlite-wasm build this package depends on. Call it directly
+ * (from `@sqlive/web/runtime`) to run on another build of sqlite-wasm:
  *
- *     import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
- *     import { startSqliteWasmWorker } from 'sqlive/wasm/worker';
+ *     import sqlite3InitModule from './my-sqlite-build';
+ *     import { startSqliteWasmWorker } from '@sqlive/web/runtime';
  *     startSqliteWasmWorker(self, { sqlite3InitModule });
- *
- * The init function is injected rather than imported so this package carries no dependency on
- * sqlite-wasm, and the app decides which build of it to ship.
  *
  * Storage is the OPFS "SAH pool" VFS. Unlike the default OPFS VFS it needs no COOP/COEP headers and
  * works on Safari 16.4+, at the price of one connection per origin: a second tab cannot open the

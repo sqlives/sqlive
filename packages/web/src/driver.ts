@@ -1,4 +1,4 @@
-import type { ExecuteOptions, SqlDriver, SqlRow, SqlStatement } from '../types';
+import type { ExecuteOptions, SqlDriver, SqlRow, SqlStatement } from '@sqlive/core';
 import type { WorkerOpenOptions, WorkerOpenResult, WorkerRequest, WorkerResponse } from './protocol';
 
 /** Omit that keeps each member of the request union apart. */
@@ -8,7 +8,7 @@ type Pending = { resolve: (value: any) => void; reject: (err: any) => void };
 
 /**
  * Main-thread side of the web driver: forwards every call to a worker running
- * {@link startSqliteWasmWorker}. The worker answers in order, which is what makes a read issued
+ * `@sqlive/web/worker`. The worker answers in order, which is what makes a read issued
  * after a write observe it.
  */
 export class WorkerSqlDriver implements SqlDriver {
