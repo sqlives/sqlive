@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Query } from 'sqlive';
+import type { Query } from '@sqlive/core';
+import { COMMENT_SORT } from './data';
 import type { Comment, Task } from './data';
 import type { OpenedDB } from './db';
 import { FilterPanel } from './FilterPanel';
@@ -97,7 +98,7 @@ export function App({ opened }: { opened: OpenedDB }) {
   }, []);
 
   useEffect(() => {
-    // Console access for ad-hoc measurements: __bench.db.stats, __bench.sim.tasks.findDocs(...)
+    // Console access for ad-hoc measurements: __bench.db.stats, __bench.sim.tasks.find(...)
     (window as any).__bench = { db, driver, sim, metrics };
     sim.onChange = () => forceRender((n) => n + 1);
     void sim
@@ -118,7 +119,7 @@ export function App({ opened }: { opened: OpenedDB }) {
   const refreshCounts = useCallback(async () => {
     setCounts('…');
     const t = performance.now();
-    const [i, m] = await Promise.all([sim.tasks.countDocs({ selector: {} }), sim.comments.countDocs({ selector: {} })]);
+    const [i, m] = await Promise.all([sim.tasks.count(), sim.comments.count()]);
     setCounts(
       `${i.toLocaleString()} tasks · ${m.toLocaleString()} comments (${(performance.now() - t).toFixed(0)} ms)`
     );
@@ -185,10 +186,10 @@ export function App({ opened }: { opened: OpenedDB }) {
   });
   const { query: taskQuery, tasks, error: taskError, win } = taskWindow;
 
-  const commentQuery = useMemo<Query>(
+  const commentQuery = useMemo<Query<Comment>>(
     () => ({
       selector: { task_id: selectedId ?? -1 },
-      sort: [{ created_desc: 'asc' }],
+      sort: COMMENT_SORT,
       limit: COMMENT_PAGE * commentPages,
     }),
     [selectedId, commentPages]
@@ -299,7 +300,7 @@ export function App({ opened }: { opened: OpenedDB }) {
             <button
               disabled={busy}
               onClick={() =>
-                run('Replay 1000 tasks', async () => `${(await sim.replay(1000)).toFixed(0)} ms (one addDocs)`)
+                run('Replay 1000 tasks', async () => `${(await sim.replay(1000)).toFixed(0)} ms (one bulkUpsert)`)
               }
             >
               Replay 1000 tasks
@@ -309,11 +310,11 @@ export function App({ opened }: { opened: OpenedDB }) {
               onClick={() =>
                 run('Mark all read', async () => {
                   const r = await sim.markAllRead();
-                  return `${r.changed} tasks in ${r.ms.toFixed(0)} ms (updateDocs)`;
+                  return `${r.changed} tasks in ${r.ms.toFixed(0)} ms (update)`;
                 })
               }
             >
-              Mark all read (updateDocs)
+              Mark all read (update)
             </button>
             <button onClick={() => void refreshCounts()}>Count rows (COUNT over both tables)</button>
             <button
@@ -321,12 +322,12 @@ export function App({ opened }: { opened: OpenedDB }) {
               onClick={() =>
                 run('Query x100', async () => {
                   const t = performance.now();
-                  for (let i = 0; i < 100; i++) await sim.tasks.findDocs(taskQuery);
-                  return `findDocs task list ${((performance.now() - t) / 100).toFixed(2)} ms each`;
+                  for (let i = 0; i < 100; i++) await sim.tasks.find(taskQuery);
+                  return `find task list ${((performance.now() - t) / 100).toFixed(2)} ms each`;
                 })
               }
             >
-              findDocs x100
+              find x100
             </button>
           </div>
         </section>
@@ -447,9 +448,11 @@ export function App({ opened }: { opened: OpenedDB }) {
           firstResultMs={firstResultMs}
         />
         {taskError && <div className="error">{taskError}</div>}
-        <div className="window-status" title={JSON.stringify(taskQuery.selector.sort_key ?? null)}>
+        <div className="window-status" title={JSON.stringify(win.after?.cursor ?? null)}>
           {windowMode} · pages {win.firstPage}–{win.firstPage + win.pageCount - 1} · limit {taskQuery.limit} ·{' '}
-          {win.after ? `sort_key ${win.after.op} …${win.after.key.slice(-12)}` : 'from the top (live head)'}
+          {win.after
+            ? `${win.after.inclusive ? 'startAt' : 'startAfter'} ${JSON.stringify(win.after.cursor)}`
+            : 'from the top (live head)'}
         </div>
         <TaskList
           rowCount={taskWindow.rowCount}

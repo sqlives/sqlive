@@ -12,10 +12,10 @@ import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SqlDB } from 'sqlive';
-import type { Query } from 'sqlive';
-import { NodeSqliteDriver } from 'sqlive/node';
-import { createRandom, Generator, schemas } from '../src/data';
+import { createDatabase } from '@sqlive/core';
+import type { Query } from '@sqlive/core';
+import { NodeSqliteDriver } from '@sqlive/core/node';
+import { collections, COMMENT_SORT, createRandom, Generator, TASK_SORT } from '../src/data';
 import type { Task } from '../src/data';
 import { buildTaskSelector, FILTER_PRESETS } from '../src/filters';
 import { Simulator } from '../src/sim';
@@ -64,8 +64,7 @@ const time = async (times: number, fn: () => Promise<unknown>) => {
 const log = (line: string) => process.stderr.write(`${line}\n`);
 
 const driver = new NodeSqliteDriver({ filename: file });
-const db = new SqlDB({ schemas, driverGetter: async () => driver });
-await db.init();
+const db = await createDatabase({ driver, collections });
 for (const pragma of PRAGMAS) await driver.execute([{ sql: `PRAGMA ${pragma}` }]);
 
 const sql = async (text: string) => (await driver.execute([{ sql: text }]))[0];
@@ -114,42 +113,42 @@ const seed = {
 const storageAfterSeed = await storage(TASKS);
 
 // ---------------------------------------------------------------- reads
-const listQuery = (selector: any, limit = PAGE + 1): Query => ({ selector, sort: [{ sort_key: 'asc' }], limit });
+const listQuery = (selector: any, limit = PAGE + 1): Query<Task> => ({ selector, sort: TASK_SORT, limit });
 
 log('reads…');
 const filters: Record<string, unknown> = {};
 for (const preset of FILTER_PRESETS) {
   const selector = buildTaskSelector(preset.filters);
-  const first = (await sim.tasks.findDocs(listQuery(selector))) as Task[];
+  const first = await sim.tasks.find(listQuery(selector));
   // A slow filter is sampled a few times only, or the run takes minutes on a million rows.
   const probe = performance.now();
-  await sim.tasks.findDocs(listQuery(selector));
+  await sim.tasks.find(listQuery(selector));
   const times = performance.now() - probe > 50 ? 3 : 30;
   const t = performance.now();
   const count = await sim.countTasksCapped(selector, 10_000);
   filters[preset.key] = {
     rows: first.length,
-    firstPage: await time(times, () => sim.tasks.findDocs(listQuery(selector))),
+    firstPage: await time(times, () => sim.tasks.find(listQuery(selector))),
     countCapped: { ...count, ms: round(performance.now() - t, 2) },
   };
 }
 
-// Moving the window: page N starts after the last row of page N - 1, found by its sort key.
+// Moving the window: page N starts after the cursor of the last row of page N - 1.
 const base = buildTaskSelector({});
-const deep = (await sim.tasks.findDocs(listQuery(base, Math.min(TASKS, 2000)))) as Task[];
-const cursor = deep.at(-1)?.sort_key;
-const windowMove = cursor
-  ? await time(100, () => sim.tasks.findDocs(listQuery({ ...base, sort_key: { $gt: cursor } }, PAGE * 3 + 1)))
+const deep = await sim.tasks.find(listQuery(base, Math.min(TASKS, 2000)));
+const last = deep.at(-1);
+const windowMove = last
+  ? await time(100, () =>
+      sim.tasks.find({ ...listQuery(base, PAGE * 3 + 1), startAfter: sim.tasks.cursorOf(last, TASK_SORT) })
+    )
   : undefined;
-const ids = deep.slice(0, 100).map((task) => task.pk);
+const ids = deep.slice(0, 100).map((task) => task.id);
 const reads = {
-  findOne: await time(200, () => sim.tasks.findDoc(ids[0])),
-  findByIds100: await time(50, () => sim.tasks.findDocsByIds(ids)),
+  findOne: await time(200, () => sim.tasks.get(ids[0])),
+  findByIds100: await time(50, () => sim.tasks.findByIds(ids)),
   windowMove,
-  comments: await time(100, () =>
-    sim.comments.findDocs({ selector: { task_id: 1 }, sort: [{ created_desc: 'asc' }], limit: 30 })
-  ),
-  countAll: await time(3, () => sim.tasks.countDocs({ selector: {} })),
+  comments: await time(100, () => sim.comments.find({ selector: { task_id: 1 }, sort: COMMENT_SORT, limit: 30 })),
+  countAll: await time(3, () => sim.tasks.count()),
 };
 
 // ---------------------------------------------------------------- writes
@@ -192,7 +191,7 @@ const live = async (key: string, step: () => Promise<unknown>) => {
   let emissions = 0;
   let pending: number | undefined;
   const latency: number[] = [];
-  const subscription = sim.tasks.subscribe(listQuery(buildTaskSelector(preset.filters)), (docs: Task[]) => {
+  const stop = sim.tasks.live(listQuery(buildTaskSelector(preset.filters))).subscribe((docs) => {
     emissions++;
     visible = docs.map((d) => d.id);
     if (pending !== undefined) latency.push(performance.now() - pending);
@@ -212,7 +211,7 @@ const live = async (key: string, step: () => Promise<unknown>) => {
   }
   await new Promise((r) => setTimeout(r, 50));
   const ms = performance.now() - t;
-  subscription.unsubscribe();
+  stop();
   return {
     events: EVENTS,
     eventsPerSecond: Math.round((EVENTS / ms) * 1000),
@@ -230,16 +229,25 @@ const liveQuery = {
   patchNoFilter: await live('none', () => sim.patchEvent()),
   archiveNoFilter: await live('none', async () => {
     const id = visible[sim.gen.rand(visible.length)] ?? 1;
-    await sim.tasks.updateDoc(String(id), { archived: true });
-    await sim.tasks.updateDoc(String(id), { archived: false });
+    await sim.tasks.patch(id, { archived: true });
+    await sim.tasks.patch(id, { archived: false });
   }),
 };
 
 // ---------------------------------------------------------------- delete and reclaim
 log('delete…');
 const tDelete = performance.now();
-await sim.tasks.removeDocs({ selector: { project_id: 1, status: 'done' } });
-const removal = { removeDoneMs: round(performance.now() - tDelete, 0), storage: await storage(TASKS) };
+await sim.tasks.removeWhere({ selector: { project_id: 1, status: 'done' } });
+const removeDoneMs = round(performance.now() - tDelete, 0);
+const afterRemove = await storage(TASKS);
+const tCompact = performance.now();
+await db.compact();
+const removal = {
+  removeDoneMs,
+  storage: afterRemove,
+  compactMs: round(performance.now() - tCompact, 0),
+  storageAfterCompact: await storage(TASKS),
+};
 
 const result = {
   name: NAME,

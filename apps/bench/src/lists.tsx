@@ -138,7 +138,7 @@ export const TaskList = memo(function TaskList({
             const task = row.index < rowCount ? getTask(row.index) : undefined;
             return (
               <div
-                key={task ? task.pk : `row-${row.index}`}
+                key={task ? task.id : `row-${row.index}`}
                 className="virtual-row"
                 style={{ transform: `translateY(${row.start}px)` }}
               >
@@ -185,10 +185,10 @@ export const CommentList = memo(function CommentList({
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
-  const prev = useRef<{ oldest?: string; height: number }>({ height: 0 });
+  const prev = useRef<{ oldest?: number; height: number }>({ height: 0 });
   // Newest first from the query; shown oldest at the top like a thread.
   const ordered = [...comments].reverse();
-  const oldest = ordered[0]?.pk;
+  const oldest = ordered[0]?.id;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -219,7 +219,7 @@ export const CommentList = memo(function CommentList({
       >
         {header && <div className="list-footer">{header}</div>}
         {ordered.map((comment) => (
-          <CommentRow key={comment.pk} comment={comment} mine={comment.author_id === me} />
+          <CommentRow key={comment.id} comment={comment} mine={comment.author_id === me} />
         ))}
       </div>
     </Profiler>

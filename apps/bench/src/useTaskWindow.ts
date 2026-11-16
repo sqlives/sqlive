@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Query } from 'sqlive';
+import type { Query } from '@sqlive/core';
+import { TASK_SORT } from './data';
 import type { Task } from './data';
 import { metrics } from './metrics';
 import type { Simulator } from './sim';
@@ -9,7 +10,7 @@ import { LiveQueryOptions, useLiveQuery } from './useLiveQuery';
  * - `grow`: one live query from the top whose LIMIT grows as the list scrolls (what this app did
  *   before). Page N costs N pages of rows, in the query and in the live result.
  * - `range`: the virtualizer reports the rows on screen, they become pages, and the live query
- *   covers only those pages: `sort_key` after the last task of the page before them, LIMIT
+ *   covers only those pages: it starts after the cursor of the last task of the page before, LIMIT
  *   pages × size + 1. Page 500 costs what page 1 does. Once scrolled away from the top the head of
  *   the list is pinned to the task that was newest then, so new activity does not shift the rows
  *   being read.
@@ -19,14 +20,15 @@ export type WindowMode = 'grow' | 'range';
 type Window = {
   firstPage: number;
   pageCount: number;
-  after?: { op: '$gt' | '$gte'; key: string };
+  /** Where the window starts: the sort values and key of a task, and whether that task is included. */
+  after?: { inclusive: boolean; cursor: unknown[] };
 };
 
 const sameWindow = (a: Window, b: Window) =>
   a.firstPage === b.firstPage &&
   a.pageCount === b.pageCount &&
-  a.after?.op === b.after?.op &&
-  a.after?.key === b.after?.key;
+  a.after?.inclusive === b.after?.inclusive &&
+  JSON.stringify(a.after?.cursor) === JSON.stringify(b.after?.cursor);
 
 /** How long scrolling has to settle before the live query moves to the new range. */
 export const RANGE_DEBOUNCE_MS = 200;
@@ -46,10 +48,11 @@ export function useTaskWindow({
 }) {
   const initial: Window = { firstPage: 0, pageCount: 1 };
   const [win, setWin] = useState<Window>(initial);
-  // Per page, the sort_key of its last task: where the next page starts. Kept across moves.
-  const pageEnds = useRef<string[]>([]);
-  const newestKey = useRef<string>();
-  const pinnedHead = useRef<string>();
+  // Per page, the cursor of its last task: where the next page starts. Kept across moves.
+  const pageEnds = useRef<unknown[][]>([]);
+  const newestKey = useRef<unknown[]>();
+  const pinnedHead = useRef<unknown[]>();
+  const cursorOf = useCallback((task: Task | undefined) => task && sim.tasks.cursorOf(task, TASK_SORT), [sim]);
   const [loadedCount, setLoadedCount] = useState(0);
   const generation = useRef(0);
   const resetKey = JSON.stringify([baseSelector, pageSize, mode]);
@@ -67,8 +70,8 @@ export function useTaskWindow({
   // whichever one is current by the time it arrives.
   const windowOf = useRef(new Map<string, Window>());
   const query = useMemo<Query>(() => {
-    const selector = win.after ? { ...baseSelector, sort_key: { [win.after.op]: win.after.key } } : baseSelector;
-    const q: Query = { selector, sort: [{ sort_key: 'asc' }], limit: win.pageCount * pageSize + 1 };
+    const q: Query<Task> = { selector: baseSelector, sort: TASK_SORT, limit: win.pageCount * pageSize + 1 };
+    if (win.after) q[win.after.inclusive ? 'startAt' : 'startAfter'] = win.after.cursor;
     if (windowOf.current.size > 50) windowOf.current.clear();
     windowOf.current.set(JSON.stringify(q), win);
     return q;
@@ -87,10 +90,10 @@ export function useTaskWindow({
       const w = windowOf.current.get(key);
       if (!w) return;
       const size = pageSize;
-      if (w.firstPage === 0 && !w.after) newestKey.current = rows[0]?.sort_key;
+      if (w.firstPage === 0 && !w.after) newestKey.current = cursorOf(rows[0]);
       for (let i = 0; i < w.pageCount; i++) {
         const last = rows[(i + 1) * size - 1];
-        if (last) pageEnds.current[w.firstPage + i] = last.sort_key;
+        if (last) pageEnds.current[w.firstPage + i] = cursorOf(last)!;
       }
       live.onEmit?.(rows.slice(0, w.pageCount * size), key);
     },
@@ -129,40 +132,41 @@ export function useTaskWindow({
         pinnedHead.current ??= newestKey.current;
         let after: Window['after'];
         if (firstPage === 0) {
-          after = pinnedHead.current ? { op: '$gte', key: pinnedHead.current } : undefined;
+          after = pinnedHead.current ? { inclusive: true, cursor: pinnedHead.current } : undefined;
         } else {
           if (pageEnds.current[firstPage - 1] === undefined) {
             // Jumped past pages never loaded (a drag on the scrollbar): read them once to find where
             // the window starts, from the last page whose end is known.
             let known = firstPage - 1;
             while (known >= 0 && pageEnds.current[known] === undefined) known--;
-            const from =
+            const from: Query<Task> =
               known >= 0
-                ? { sort_key: { $gt: pageEnds.current[known] } }
+                ? { startAfter: pageEnds.current[known] }
                 : pinnedHead.current
-                  ? { sort_key: { $gte: pinnedHead.current } }
+                  ? { startAt: pinnedHead.current }
                   : {};
-            const rows = await sim.tasks.findDocs({
-              selector: { ...baseSelector, ...from },
-              sort: [{ sort_key: 'asc' }],
+            const rows = await sim.tasks.find({
+              ...from,
+              selector: baseSelector,
+              sort: TASK_SORT,
               limit: (firstPage - 1 - known) * pageSize,
             });
             if (gen !== generation.current) return;
             for (let p = known + 1; p < firstPage; p++) {
               const last = rows[(p - known) * pageSize - 1];
-              if (last) pageEnds.current[p] = last.sort_key;
+              if (last) pageEnds.current[p] = cursorOf(last)!;
             }
           }
           const key = pageEnds.current[firstPage - 1];
           // Past the end of the list: keep the window where it is.
           if (key === undefined) return;
-          after = { op: '$gt', key };
+          after = { inclusive: false, cursor: key };
         }
         next = { firstPage, pageCount: lastPage - firstPage + 1, after };
       }
       setWin((w) => (sameWindow(w, next) ? w : next));
     },
-    [mode, pageSize, sim, baseSelector]
+    [mode, pageSize, sim, baseSelector, cursorOf]
   );
 
   return {

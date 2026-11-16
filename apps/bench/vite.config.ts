@@ -3,16 +3,16 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
-const core = here('../../packages/core/src');
+const packages = here('../../packages');
 
 export default defineConfig({
   plugins: [react()],
   resolve: {
-    // Straight to the package source: no build step, and edits to the core show up on reload.
+    // Straight to the package sources: no build step, and edits to them show up on reload.
     alias: [
-      { find: 'sqlive/wasm/worker', replacement: `${core}/wasm/worker.ts` },
-      { find: 'sqlive/wasm', replacement: `${core}/wasm/index.ts` },
-      { find: /^sqlive$/, replacement: `${core}/index.ts` },
+      { find: '@sqlive/web/worker', replacement: `${packages}/web/src/worker.ts` },
+      { find: /^@sqlive\/web$/, replacement: `${packages}/web/src/index.ts` },
+      { find: /^@sqlive\/core$/, replacement: `${packages}/core/src/index.ts` },
     ],
   },
   // sqlite-wasm loads its .wasm relative to its own module URL, which pre-bundling would break.

@@ -1,4 +1,5 @@
-import type { SqlJsonSchema } from 'sqlive';
+import { defineCollection, t } from '@sqlive/core';
+import type { DocOf } from '@sqlive/core';
 
 /**
  * The bench dataset: an issue tracker. Tasks are listed by latest activity and filtered every way a
@@ -43,84 +44,45 @@ export const LABELS: Named[] = [
 
 export const nameOf = (list: Named[], id: number | null | undefined) => list.find((item) => item.id === id)?.name;
 
-export type Task = {
-  pk: string;
-  id: number;
-  project_id: number;
-  archived: boolean;
-  updated_at: number;
-  sort_key: string;
-  title: string;
-  status: Status;
-  priority: number;
-  unread: boolean;
-  assignee_id: number | null;
-  milestone_id: number | null;
-  label_ids: number[];
-  watcher_ids: number[];
-  comment_count: number;
-  last_comment: string;
-};
-
-export type Comment = {
-  pk: string;
-  id: number;
-  task_id: number;
-  created_at: number;
-  /** `-created_at`, so the newest comments come first from an ascending index. */
-  created_desc: number;
-  author_id: number;
-  body: string;
-};
-
-/** Sorts newest first as a plain ascending string: the timestamp counted down, then the id. */
-export const sortKey = (timestamp: number, id: number): string =>
-  `${String(9_999_999_999_999 - timestamp).padStart(13, '0')}:${String(id).padStart(10, '0')}`;
-
-export const taskSchema: SqlJsonSchema = {
-  version: 0,
-  primaryKey: 'pk',
-  type: 'object',
-  properties: {
-    pk: { type: 'string', maxLength: 16 },
-    id: { type: 'integer' },
-    project_id: { type: 'integer' },
-    archived: { type: 'boolean' },
-    updated_at: { type: 'integer' },
-    sort_key: { type: 'string', maxLength: 24 },
-    title: { type: 'string' },
-    status: { type: 'string', maxLength: 16 },
-    priority: { type: 'integer' },
-    unread: { type: 'boolean' },
-    assignee_id: { type: ['integer', 'null'] },
-    milestone_id: { type: ['integer', 'null'] },
-    label_ids: { type: 'array', items: { type: 'integer' } },
-    watcher_ids: { type: 'array', items: { type: 'integer' } },
-    comment_count: { type: 'integer' },
-    last_comment: { type: 'string' },
+/**
+ * Integer keys are the rowid. The only index is the list's: project, archived, latest activity.
+ * Everything else lives in the document alone and is filtered through the JSON.
+ */
+export const taskSchema = defineCollection({
+  fields: {
+    id: t.int(),
+    project_id: t.int(),
+    archived: t.boolean(),
+    updated_at: t.int(),
+    title: t.string(),
+    status: t.string<Status>(),
+    priority: t.int(),
+    unread: t.boolean(),
+    assignee_id: t.int().nullable(),
+    milestone_id: t.int().nullable(),
+    label_ids: t.array(t.int()),
+    watcher_ids: t.array(t.int()),
+    comment_count: t.int(),
+    last_comment: t.string(),
   },
-  required: ['pk', 'id', 'project_id'],
-  indexes: [['project_id', 'archived', 'sort_key']],
-};
+  primaryKey: 'id',
+  indexes: [['project_id', 'archived', 'updated_at']],
+});
+export type Task = DocOf<typeof taskSchema>;
 
-export const commentSchema: SqlJsonSchema = {
-  version: 0,
-  primaryKey: 'pk',
-  type: 'object',
-  properties: {
-    pk: { type: 'string', maxLength: 16 },
-    id: { type: 'integer' },
-    task_id: { type: 'integer' },
-    created_at: { type: 'integer' },
-    created_desc: { type: 'integer' },
-    author_id: { type: 'integer' },
-    body: { type: 'string' },
-  },
-  required: ['pk', 'id', 'task_id'],
-  indexes: [['task_id', 'created_desc']],
-};
+export const commentSchema = defineCollection({
+  fields: { id: t.int(), task_id: t.int(), created_at: t.int(), author_id: t.int(), body: t.string() },
+  primaryKey: 'id',
+  indexes: [['task_id', 'created_at']],
+});
+export type Comment = DocOf<typeof commentSchema>;
 
-export const schemas = { tasks: taskSchema, comments: commentSchema };
+export const collections = { tasks: taskSchema, comments: commentSchema };
+export type Collections = typeof collections;
+
+/** Latest activity first. The primary key breaks ties, so the order is total. */
+export const TASK_SORT = [{ updated_at: 'desc' as const }];
+export const COMMENT_SORT = [{ created_at: 'desc' as const }];
 
 const VERBS = [
   'Fix',
@@ -171,9 +133,6 @@ export const createRandom = (seed: number): Random => {
   };
 };
 
-export const taskPk = (id: number) => String(id);
-export const commentPk = (id: number) => id.toString(36);
-
 export class Generator {
   private commentSeq = 1;
   private lastTs = 0;
@@ -204,12 +163,10 @@ export class Generator {
 
   task(id: number, updatedAt: number): Task {
     return {
-      pk: taskPk(id),
       id,
       project_id: PROJECT_ID,
       archived: false,
       updated_at: updatedAt,
-      sort_key: sortKey(updatedAt, id),
       title: `${this.pick(VERBS)} ${this.pick(NOUNS)}`,
       // Skewed like a real tracker: most tasks are open or done, few in review.
       status: this.pick([
@@ -238,11 +195,9 @@ export class Generator {
   comment(taskId: number, createdAt: number, body = this.remark()): Comment {
     const id = this.commentSeq++;
     return {
-      pk: commentPk(id),
       id,
       task_id: taskId,
       created_at: createdAt,
-      created_desc: -createdAt,
       author_id: this.pick(USERS).id,
       body,
     };

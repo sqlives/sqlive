@@ -7,10 +7,10 @@
     "verbatimModuleSyntax": false,
     "baseUrl": ".",
     "paths": {
-      "sqlive": ["../../packages/core/src/index.ts"],
-      "sqlive/wasm": ["../../packages/core/src/wasm/index.ts"],
-      "sqlive/wasm/worker": ["../../packages/core/src/wasm/worker.ts"],
-      "sqlive/node": ["../../packages/core/src/node/index.ts"]
+      "@sqlive/core": ["../../packages/core/src/index.ts"],
+      "@sqlive/core/node": ["../../packages/core/src/node/index.ts"],
+      "@sqlive/web": ["../../packages/web/src/index.ts"],
+      "@sqlive/web/worker": ["../../packages/web/src/worker.ts"]
     }
   },
   "include": ["src", "scripts", "vite.config.ts"]

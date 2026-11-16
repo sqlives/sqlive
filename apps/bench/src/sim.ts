@@ -1,7 +1,7 @@
-import type { SqlCollection, SqlDB } from 'sqlive';
-import { compileQuery, TableDef } from 'sqlive';
-import { Generator, PROJECT_ID, sortKey, taskPk, taskSchema } from './data';
-import type { Comment, Task } from './data';
+import { compileQuery, TableDef } from '@sqlive/core';
+import type { Collection, Database } from '@sqlive/core';
+import { Generator, PROJECT_ID, taskSchema } from './data';
+import type { Collections, Comment, Task } from './data';
 
 export type LoadKind = 'comments' | 'openTask' | 'patch' | 'archive' | 'remove';
 
@@ -33,21 +33,21 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Drives the database the way an app would: seeding, single events, and sustained load. */
 export class Simulator {
-  readonly tasks: SqlCollection<Task>;
-  readonly comments: SqlCollection<Comment>;
+  readonly tasks: Collection<Task>;
+  readonly comments: Collection<Comment>;
   /** Highest task id that exists. Ids are dense from 1. */
   taskCount = 0;
   private loads = new Map<LoadKind, { stop: () => void; state: LoadState }>();
   onChange?: () => void;
 
   constructor(
-    readonly db: SqlDB,
+    readonly db: Database<Collections>,
     private readonly ctx: SimContext,
     private readonly hooks: SimHooks = {},
     readonly gen = new Generator()
   ) {
-    this.tasks = db.getCollection<Task>('tasks');
-    this.comments = db.getCollection<Comment>('comments');
+    this.tasks = db.collection('tasks');
+    this.comments = db.collection('comments');
   }
 
   /**
@@ -55,12 +55,9 @@ export class Simulator {
    * needs the highest task id to pick existing tasks and the highest comment id to mint new ones.
    */
   async restore(): Promise<void> {
-    // Last rowid, not ORDER BY id: id has no index, and on a million rows that sort reads the whole
-    // file. Seeding writes ids in ascending order, and upserts keep rowids.
+    // The id is the rowid, so this reads one row from the end of the table.
     const lastIdOf = async (table: string) => {
-      const [rows] = await this.db
-        .getDriver()
-        .execute([{ sql: `SELECT id FROM "${table}" ORDER BY rowid DESC LIMIT 1` }], {});
+      const [rows] = await this.db.driver.execute([{ sql: `SELECT id FROM "${table}" ORDER BY id DESC LIMIT 1` }]);
       return Number(rows[0]?.id || 0);
     };
     this.taskCount = await lastIdOf('tasks');
@@ -76,7 +73,7 @@ export class Simulator {
    */
   async countTasksCapped(selector: any, cap: number): Promise<{ count: number; capped: boolean }> {
     const compiled = compileQuery(this.taskTable, { selector });
-    const [rows] = await this.db.getDriver().execute(
+    const [rows] = await this.db.driver.execute(
       [
         {
           sql: `SELECT COUNT(*) AS c FROM (SELECT 1 FROM "tasks" WHERE ${compiled.where} LIMIT ?)`,
@@ -119,13 +116,8 @@ export class Simulator {
     const body = this.gen.remark();
     return this.track(
       Promise.all([
-        this.comments.addDoc(this.gen.comment(taskId, ts, body)),
-        this.tasks.updateDoc(taskPk(taskId), {
-          updated_at: ts,
-          sort_key: sortKey(ts, taskId),
-          unread: true,
-          last_comment: body,
-        }),
+        this.comments.upsert(this.gen.comment(taskId, ts, body)),
+        this.tasks.patch(taskId, { updated_at: ts, unread: true, last_comment: body }),
       ]),
       t
     );
@@ -154,7 +146,7 @@ export class Simulator {
         ? visible[this.gen.rand(visible.length)]
         : 1 + this.gen.rand(Math.max(1, this.taskCount));
     const t = this.begin();
-    return this.track(this.tasks.updateDoc(taskPk(id), { unread: Math.random() < 0.5, priority: this.gen.rand(4) }), t);
+    return this.track(this.tasks.patch(id, { unread: Math.random() < 0.5, priority: this.gen.rand(4) }), t);
   }
 
   /** Archives a visible task and restores it a second later: rows leave and re-enter the page. */
@@ -165,9 +157,9 @@ export class Simulator {
     const t = this.begin();
     setTimeout(() => {
       const t2 = this.begin();
-      void this.track(this.tasks.updateDoc(taskPk(id), { archived: false }), t2);
+      void this.track(this.tasks.patch(id, { archived: false }), t2);
     }, 1000);
-    return this.track(this.tasks.updateDoc(taskPk(id), { archived: true }), t);
+    return this.track(this.tasks.patch(id, { archived: true }), t);
   }
 
   /** Deletes a visible task and re-creates it fresh: removal plus insert at the top. */
@@ -177,7 +169,7 @@ export class Simulator {
     const id = visible[this.gen.rand(visible.length)];
     const t = this.begin();
     return this.track(
-      this.tasks.removeDoc(taskPk(id)).then(() => this.tasks.addDoc(this.gen.task(id, this.gen.nextTimestamp()))),
+      this.tasks.remove(id).then(() => this.tasks.upsert(this.gen.task(id, this.gen.nextTimestamp()))),
       t
     );
   }
@@ -195,8 +187,8 @@ export class Simulator {
     onProgress?: (done: number) => void
   ) {
     const started = performance.now();
-    await this.comments.removeDocs({ selector: {} });
-    await this.tasks.removeDocs({ selector: {} });
+    await this.comments.removeWhere();
+    await this.tasks.removeWhere();
     const CHUNK = 5000;
     const base = Date.now() - taskCount * 60_000;
     const updatedAtOf = (id: number) => base + (taskCount - id) * 60_000;
@@ -205,7 +197,7 @@ export class Simulator {
       for (let id = start; id < Math.min(start + CHUNK, taskCount + 1); id++) {
         docs.push(this.gen.task(id, updatedAtOf(id)));
       }
-      await this.tasks.addDocs(docs);
+      await this.tasks.bulkUpsert(docs);
       onProgress?.(start + docs.length - 1);
     }
     this.taskCount = taskCount;
@@ -215,12 +207,12 @@ export class Simulator {
       const last = updatedAtOf(id);
       for (let i = commentsPerTask - 1; i >= 0; i--) batch.push(this.gen.comment(id, last - i * 30_000));
       if (batch.length >= CHUNK) {
-        await this.comments.addDocs(batch);
+        await this.comments.bulkUpsert(batch);
         commentCount += batch.length;
         batch = [];
       }
     }
-    if (batch.length) await this.comments.addDocs(batch);
+    if (batch.length) await this.comments.bulkUpsert(batch);
     commentCount += batch.length;
     return { ms: performance.now() - started, tasks: taskCount, comments: commentCount };
   }
@@ -232,26 +224,26 @@ export class Simulator {
     for (let i = 0; i < Math.min(count, this.taskCount); i++) {
       docs.push(this.gen.task(1 + this.gen.rand(this.taskCount), this.gen.nextTimestamp()));
     }
-    await this.track(this.tasks.addDocs(docs), t);
+    await this.track(this.tasks.bulkUpsert(docs), t);
     return performance.now() - t;
   }
 
   async markAllRead() {
     const t = this.begin();
     const changed = await this.track(
-      this.tasks.updateDocs({ selector: { project_id: PROJECT_ID, unread: true } }, { $set: { unread: false } }),
+      this.tasks.update({ selector: { project_id: PROJECT_ID, unread: true } }, { $set: { unread: false } }),
       t
     );
     return { ms: performance.now() - t, changed: changed?.length || 0 };
   }
 
   async ensureComments(taskId: number, count: number) {
-    const existing = await this.comments.countDocs({ selector: { task_id: taskId } });
+    const existing = await this.comments.count({ selector: { task_id: taskId } });
     if (existing) return;
     const now = this.gen.nextTimestamp();
     const docs: Comment[] = [];
     for (let i = count - 1; i >= 0; i--) docs.push(this.gen.comment(taskId, now - i * 30_000));
-    await this.comments.addDocs(docs);
+    await this.comments.bulkUpsert(docs);
   }
 
   // ------------------------------------------------------------------ sustained load

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SqlDB, SqlDBStats } from 'sqlive';
-import type { WorkerSqlDriver } from 'sqlive/wasm';
+import type { Stats } from '@sqlive/core';
+import type { WorkerSqlDriver } from '@sqlive/web';
+import type { BenchDB } from './db';
 import { average, metrics, percentile } from './metrics';
 
 const INTERVAL = 1000;
 
 type Snapshot = {
   at: number;
-  stats: SqlDBStats;
+  stats: Stats;
   eventsIssued: number;
   renders: { task: number; comment: number };
   rowRenders: { task: number; comment: number };
@@ -17,7 +18,7 @@ type Snapshot = {
   longTaskMs: number;
 };
 
-const take = (db: SqlDB): Snapshot => ({
+const take = (db: BenchDB): Snapshot => ({
   at: performance.now(),
   stats: { ...db.stats },
   eventsIssued: metrics.eventsIssued,
@@ -33,7 +34,7 @@ type Row = [label: string, value: string, warn?: boolean];
 
 const f = (n: number, digits = 1) => (Number.isFinite(n) ? n.toFixed(digits) : '–');
 
-export function MetricsPanel({ db, driver, counts }: { db: SqlDB; driver: WorkerSqlDriver; counts: string }) {
+export function MetricsPanel({ db, driver, counts }: { db: BenchDB; driver: WorkerSqlDriver; counts: string }) {
   const prev = useRef<Snapshot>(take(db));
   const [rows, setRows] = useState<{ title: string; rows: Row[] }[]>([]);
 
@@ -115,7 +116,7 @@ export function MetricsPanel({ db, driver, counts }: { db: SqlDB; driver: Worker
         {
           title: 'DB',
           rows: [
-            ['driver', db.driverName],
+            ['driver', db.driver.name],
             ['sqlite', driver.info?.sqliteVersion || '?'],
             ['fallback', driver.info?.fallbackReason || '–', !!driver.info?.fallbackReason],
             ['rows', counts],

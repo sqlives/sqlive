@@ -1,14 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Query } from 'sqlive';
-
-type Subscribable<T> = {
-  subscribe(
-    query: Query,
-    observer: (docs: T[]) => void,
-    onError?: (err: any) => void,
-    options?: { throttleMs?: number; verify?: boolean }
-  ): { unsubscribe(): void };
-};
+import type { Collection, Query } from '@sqlive/core';
 
 export type LiveQueryOptions = {
   throttleMs?: number;
@@ -24,7 +15,7 @@ export type LiveQueryOptions = {
  * Subscribes to a live query and hands back its current result. The array is replaced on every
  * emission, but rows the change did not touch keep their object identity, so memoised rows skip.
  */
-export function useLiveQuery<T>(collection: Subscribable<T>, query: Query, options: LiveQueryOptions = {}) {
+export function useLiveQuery<T>(collection: Collection<T>, query: Query<T>, options: LiveQueryOptions = {}) {
   const [docs, setDocs] = useState<T[]>([]);
   const [error, setError] = useState<string>();
   /** The query in effect has not emitted yet; `docs` still holds the previous query's result. */
@@ -45,8 +36,8 @@ export function useLiveQuery<T>(collection: Subscribable<T>, query: Query, optio
     setLoading(true);
     const subscribedAt = performance.now();
     let first = true;
-    const sub = collection.subscribe(
-      JSON.parse(key),
+    const live = collection.live(JSON.parse(key), { throttleMs: options.throttleMs, verify: options.verify });
+    return live.subscribe(
       (result) => {
         if (first) {
           first = false;
@@ -56,10 +47,8 @@ export function useLiveQuery<T>(collection: Subscribable<T>, query: Query, optio
         setDocs(result);
         setLoading(false);
       },
-      (err) => setError(String(err?.message || err)),
-      { throttleMs: options.throttleMs, verify: options.verify }
+      (err: any) => setError(String(err?.message || err))
     );
-    return () => sub.unsubscribe();
   }, [collection, key, options.throttleMs, options.verify, enabled]);
 
   return { docs, error, loading };
