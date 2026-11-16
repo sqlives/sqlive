@@ -1,0 +1,511 @@
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import { compileQuery, createDatabase, defineCollection, t, TableDef } from '../src';
+import type { DocOf, Query } from '../src';
+import { NodeSqliteDriver } from '../src/node';
+import { collections, tasks as taskSchema } from './fixtures';
+import type { Task } from './fixtures';
+
+// Deterministic data, so a failure reproduces.
+const rng = (seed: number) => () => {
+  seed = (seed * 1664525 + 1013904223) % 4294967296;
+  return seed / 4294967296;
+};
+
+const makeTask = (id: number, random: () => number): Task => {
+  const task: Task = {
+    id,
+    project_id: 1 + (id % 2),
+    archived: random() < 0.1,
+    // A narrow range, so many tasks share a timestamp and the primary key has to break ties.
+    updated_at: 1_700_000_000_000 + Math.floor(random() * 400) * 1000,
+    title: `Task ${id}`,
+    status: (['open', 'review', 'done'] as const)[Math.floor(random() * 3)],
+    priority: Math.floor(random() * 3),
+    unread: random() < 0.5,
+    assignee: random() < 0.7 ? { id: 1 + Math.floor(random() * 4) } : null,
+    labels: random() < 0.6 ? [{ id: 1 + Math.floor(random() * 5) }, { id: 6 + Math.floor(random() * 5) }] : [],
+    watcher_keys: [`team:${id % 3}`, `user:${id % 4}`],
+  };
+  if (random() < 0.3) task.starred = true;
+  if (random() < 0.5) task.milestone = { id: 1 + Math.floor(random() * 3) };
+  return task;
+};
+
+const open = async (driver = new NodeSqliteDriver()) => {
+  const db = await createDatabase({ driver, collections });
+  return { db, driver, tasks: db.collection('tasks'), comments: db.collection('comments') };
+};
+
+const ids = (docs: { id: number | string }[]) => docs.map((d) => d.id);
+const byActivity: Query<Task>['sort'] = [{ updated_at: 'desc' }];
+
+/** The selector shapes a filtered list builds. */
+const selectors: any[] = [
+  { project_id: 1, archived: { $eq: false } },
+  { project_id: 1, archived: { $eq: false }, updated_at: { $gt: 1_700_000_200_000 } },
+  { project_id: 1, archived: { $eq: false }, watcher_keys: { $in: ['team:1', 'user:3'] } },
+  { project_id: 1, archived: { $eq: false }, assignee: { $or: [{ 'assignee.id': 1 }, { 'assignee.id': 3 }] } },
+  { project_id: 2, archived: { $eq: false }, labels: { $or: [{ 'labels.id': 2 }, { 'labels.id': 7 }] } },
+  { project_id: 2, milestone: { $or: [{ 'milestone.id': 1 }] } },
+  { project_id: 1, archived: true },
+  { project_id: 1, $or: [{ 'assignee.id': { $eq: 2 } }, { 'assignee.id': { $eq: null } }] },
+  { project_id: 1, 'assignee.id': { $eq: null } },
+  { project_id: 2, unread: { $ne: true }, starred: true },
+  { project_id: 2, priority: 1 },
+  { project_id: 2, status: { $in: ['open', 'review'] } },
+  { project_id: 1, 'labels.id': { $nin: [1, 2] } },
+  { project_id: 1, labels: { $size: 0 } },
+  { project_id: 1, starred: { $exists: false } },
+  { project_id: 1, priority: { $not: { $in: [0, 2] } } },
+  { $nor: [{ project_id: 1 }, { archived: true }] },
+  { project_id: { $gte: 2 }, updated_at: { $lt: 1_700_000_300_000 } },
+  { title: { $gte: 'Task 2', $lt: 'Task 3' } },
+];
+
+describe('query semantics', () => {
+  it('SQL and the JS matcher agree on every selector', async () => {
+    const { tasks } = await open();
+    const random = rng(42);
+    const docs = Array.from({ length: 400 }, (_, i) => makeTask(i + 1, random));
+    await tasks.bulkUpsert(docs);
+    const def = new TableDef('tasks', taskSchema);
+    for (const selector of selectors) {
+      const query = { selector, sort: byActivity };
+      const fromSql = ids(await tasks.find(query));
+      const compiled = compileQuery(def, query);
+      // JSON round trip: the matcher sees documents as stored, where undefined fields are gone.
+      const stored: Task[] = docs.map((d) => JSON.parse(JSON.stringify(d)));
+      const fromJs = ids(stored.filter(compiled.match).sort(compiled.compare));
+      expect({ selector, rows: fromJs }).toEqual({ selector, rows: fromSql });
+      expect(fromSql.length).toBeGreaterThan(0);
+    }
+  });
+
+  // The primary key tie-break takes the direction of the last sort term, so an index ending in
+  // the primary key can serve a descending sort too.
+  it('sorts, limits and skips like the SQL order, primary key breaking ties', async () => {
+    const { tasks } = await open();
+    await tasks.bulkUpsert([
+      { ...makeTask(3, rng(1)), priority: 1 },
+      { ...makeTask(1, rng(2)), priority: 1 },
+      { ...makeTask(2, rng(3)), priority: 0 },
+    ]);
+    expect(ids(await tasks.find({ sort: [{ priority: 'desc' }] }))).toEqual([3, 1, 2]);
+    expect(ids(await tasks.find({ sort: [{ priority: 'desc' }], limit: 1, skip: 1 }))).toEqual([1]);
+    expect(ids(await tasks.find({ sort: [{ priority: 'asc' }] }))).toEqual([2, 1, 3]);
+    expect((await tasks.findOne({ sort: [{ priority: 'asc' }] }))?.id).toBe(2);
+  });
+
+  it.each([
+    ['one direction', [{ updated_at: 'desc' }]],
+    ['ascending', [{ updated_at: 'asc' }]],
+    ['mixed directions', [{ priority: 'asc' }, { updated_at: 'desc' }]],
+    ['a JSON path', [{ 'assignee.id': 'desc' }, { updated_at: 'asc' }]],
+  ] as const)('pages through a list with cursors: %s', async (_name, sort) => {
+    const { tasks } = await open();
+    const random = rng(8);
+    await tasks.bulkUpsert(
+      Array.from({ length: 150 }, (_, i) => ({ ...makeTask(i + 1, random), assignee: { id: 1 + (i % 4) } }))
+    );
+    const query: Query<Task> = { selector: { project_id: 1 }, sort: sort as any };
+    const all = await tasks.find(query);
+    const def = new TableDef('tasks', taskSchema);
+    const paged: Task[] = [];
+    let cursor: unknown[] | undefined;
+    for (;;) {
+      const page = await tasks.find({ ...query, limit: 7, startAfter: cursor });
+      if (cursor) {
+        // The matcher draws the same line as SQL.
+        const { match } = compileQuery(def, { ...query, startAfter: cursor });
+        expect(ids(all.filter(match)).slice(0, 7)).toEqual(ids(page));
+      }
+      if (!page.length) break;
+      paged.push(...page);
+      cursor = tasks.cursorOf(page[page.length - 1], query.sort);
+    }
+    expect(ids(paged)).toEqual(ids(all));
+    expect(all.length).toBeGreaterThan(50);
+    // startAt includes the row at the cursor.
+    const from = await tasks.find({ ...query, limit: 2, startAt: tasks.cursorOf(all[10], query.sort) });
+    expect(ids(from)).toEqual([all[10].id, all[11].id]);
+  });
+
+  it('serves list queries in index order, so LIMIT stops early', async () => {
+    const { driver, tasks } = await open();
+    const random = rng(5);
+    await tasks.bulkUpsert(Array.from({ length: 50 }, (_, i) => makeTask(i + 1, random)));
+    const plan = async (collection: keyof typeof collections, query: Query) => {
+      const compiled = compileQuery(new TableDef(collection, collections[collection]), query);
+      const sql = `EXPLAIN QUERY PLAN SELECT 1 FROM "${collection}" WHERE ${compiled.where} ORDER BY ${compiled.orderBy}`;
+      const [rows] = await driver.execute([{ sql, params: compiled.params }]);
+      return rows.map((r) => r.detail).join(' | ');
+    };
+    const list = { project_id: 1, archived: { $eq: false }, labels: { $or: [{ 'labels.id': 1 }] } };
+    for (const direction of ['asc', 'desc'] as const) {
+      const listPlan = await plan('tasks', { selector: list, sort: [{ updated_at: direction }] });
+      expect(listPlan).toContain('idx_tasks_project_id_archived_updated_at_id');
+      expect(listPlan).not.toContain('TEMP B-TREE');
+      const commentPlan = await plan('comments', { selector: { task_id: 3 }, sort: [{ created_at: direction }] });
+      expect(commentPlan).not.toContain('TEMP B-TREE');
+    }
+    // A cursor is a range on the same index, not a filter over a scan.
+    const cursorPlan = await plan('tasks', {
+      selector: list,
+      sort: [{ updated_at: 'desc' }],
+      startAfter: [1_700_000_100_000, 20],
+    });
+    expect(cursorPlan).toContain('idx_tasks_project_id_archived_updated_at_id');
+    expect(cursorPlan).toMatch(/updated_at[<>]/);
+    expect(cursorPlan).not.toContain('TEMP B-TREE');
+  });
+
+  it('rejects what it cannot express instead of guessing', async () => {
+    const { tasks } = await open();
+    await expect(tasks.find({ selector: { title: { $regex: 'a' } as any } })).rejects.toThrow('not supported');
+    await expect(tasks.find({ sort: byActivity, startAfter: [1, 2, 3] })).rejects.toThrow('cursor');
+  });
+});
+
+describe('schema', () => {
+  const columnsOf = async (driver: NodeSqliteDriver, table: string) => {
+    const [rows] = await driver.execute([{ sql: `PRAGMA table_info("${table}")` }]);
+    return rows.map((r) => r.name);
+  };
+
+  it('keeps a column only for fields an index or .column() needs', async () => {
+    const { driver } = await open();
+    expect(await columnsOf(driver, 'tasks')).toEqual([
+      'id',
+      'project_id',
+      'archived',
+      'updated_at',
+      'status',
+      'priority',
+      '_data',
+    ]);
+    expect(await columnsOf(driver, 'jobs')).toEqual(['id', 'name', 'status', 'run_at', '_data']);
+  });
+
+  it('uses an integer primary key as the rowid, with no index of its own', async () => {
+    const { driver, tasks } = await open();
+    await tasks.upsert(makeTask(7, rng(1)));
+    const [rows, indexes] = await driver.execute([
+      { sql: 'SELECT rowid AS r FROM tasks' },
+      { sql: `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('tasks', 'comments')` },
+    ]);
+    expect(rows).toEqual([{ r: 7 }]);
+    const names = indexes.map((r) => r.name);
+    expect(names.some((n) => n.startsWith('sqlite_autoindex_tasks'))).toBe(false);
+    expect(names.some((n) => n.startsWith('sqlite_autoindex_comments'))).toBe(true);
+    await expect(tasks.get('nope')).rejects.toThrow('integer key');
+  });
+
+  it('infers the document type from the fields', () => {
+    const schema = defineCollection({
+      fields: {
+        id: t.string(),
+        count: t.int().nullable(),
+        note: t.string().optional(),
+        tags: t.array(t.string()),
+        author: t.object({ id: t.int(), name: t.string().optional() }),
+        meta: t.json<{ source: string }>(),
+        size: t.computed(t.int(), (doc: { tags: string[] }) => doc.tags.length),
+      },
+      primaryKey: 'id',
+    });
+    expect(Object.keys(schema.fields)).toContain('size');
+    expectTypeOf<DocOf<typeof schema>>().toEqualTypeOf<{
+      id: string;
+      count: number | null;
+      tags: string[];
+      author: { id: number; name?: string };
+      meta: { source: string };
+      note?: string;
+    }>();
+  });
+
+  it('rejects schemas it cannot store', () => {
+    const fields = { id: t.int(), tags: t.array(t.string()), maybe: t.int().optional() };
+    expect(() => new TableDef('x', defineCollection({ fields, primaryKey: 'id', indexes: [['tags']] }))).toThrow(
+      'not a scalar'
+    );
+    expect(() => new TableDef('x', { ...defineCollection({ fields, primaryKey: 'id' }), primaryKey: 'maybe' })).toThrow(
+      'primary key'
+    );
+  });
+
+  it('fills computed columns on every write and queries them like fields', async () => {
+    const { db, driver } = await open();
+    const contacts = db.collection('contacts');
+    await contacts.bulkUpsert([
+      { id: 1, name: '  Ada Lovelace', visits: 1, tags: ['a', 'b'] },
+      { id: 2, name: 'Grace Hopper ', visits: 5, tags: [] },
+      { id: 3, name: 'Alan Turing', visits: 2, tags: ['c'] },
+    ]);
+    expect(ids(await contacts.find({ selector: { name_key: 'ada lovelace' } }))).toEqual([1]);
+    expect(ids(await contacts.find({ selector: { tag_count: { $gte: 1 } }, sort: [{ name_key: 'desc' }] }))).toEqual([
+      3, 1,
+    ]);
+    // Not part of the document.
+    expect(await contacts.get(1)).toEqual({ id: 1, name: '  Ada Lovelace', visits: 1, tags: ['a', 'b'] });
+
+    // A patch cannot be done in SQL here: the computed columns have to follow the new document.
+    expect(await contacts.patch(2, { name: 'Ada Byron', tags: ['x'] })).toBe(true);
+    expect(await contacts.patch(99, { name: 'Nobody' })).toBe(false);
+    expect(ids(await contacts.find({ selector: { name_key: { $gte: 'ada', $lt: 'adb' } } }))).toEqual([1, 2]);
+    const updated = await contacts.update({ selector: { tag_count: 1 } }, { $inc: { visits: 10 }, $set: { tags: [] } });
+    expect(updated.map((c) => [c.id, c.visits])).toEqual([
+      [2, 15],
+      [3, 12],
+    ]);
+    expect(await contacts.count({ selector: { tag_count: 0 } })).toBe(2);
+
+    // Writes issued together must not build on a stale read of the same document.
+    driver.calls = [];
+    await Promise.all([
+      contacts.upsert({ id: 4, name: 'New', visits: 0, tags: [] }),
+      contacts.patch(4, { visits: 1 }),
+      contacts.patch(4, { name: 'Renamed' }),
+      contacts.patch(1, { visits: 7 }),
+    ]);
+    expect(await contacts.get(4)).toEqual({ id: 4, name: 'Renamed', visits: 1, tags: [] });
+    expect(ids(await contacts.find({ selector: { name_key: 'renamed' } }))).toEqual([4]);
+    expect((await contacts.get(1))?.visits).toBe(7);
+  });
+});
+
+describe('writes', () => {
+  it('upsert replaces the whole document; patch merges shallowly', async () => {
+    const { tasks } = await open();
+    await tasks.upsert({ ...makeTask(1, rng(1)), milestone: { id: 9 } });
+    await tasks.upsert({ ...makeTask(1, rng(1)), title: 'Replaced', milestone: undefined, unread: false });
+    let doc = (await tasks.get(1))!;
+    expect(doc.title).toBe('Replaced');
+    expect(doc.milestone).toBeUndefined();
+    expect(await tasks.patch(1, { unread: true, assignee: { id: 2 }, status: 'done' })).toBe(true);
+    doc = (await tasks.get(1))!;
+    expect([doc.unread, doc.assignee, doc.title]).toEqual([true, { id: 2 }, 'Replaced']);
+    // The column copy is kept in step with the JSON: a filter on status reads the column.
+    expect(await tasks.count({ selector: { status: 'done' } })).toBe(1);
+    expect(await tasks.count({ selector: { unread: true } })).toBe(1);
+    expect(await tasks.patch(404, { unread: true })).toBe(false);
+  });
+
+  it('update supports $set, $inc and $unset over a query', async () => {
+    const { db } = await open();
+    const jobs = db.collection('jobs');
+    const job = (id: string, runAt: number, taskId: number) => ({
+      id,
+      name: 'notify',
+      status: 'pending',
+      run_at: runAt,
+      args: { target: { task_id: taskId } },
+    });
+    await jobs.bulkUpsert([job('j1', 100, 5), job('j2', 200, 5), job('j3', 300, 6)]);
+    const updated = await jobs.update(
+      { selector: { $and: [{ name: 'notify' }, { 'args.target.task_id': 5 }, { id: { $ne: 'j1' } }] } },
+      { $inc: { run_at: 50 }, $set: { status: 'waiting' }, $unset: { args: '' } }
+    );
+    expect(updated.map((j) => [j.id, j.run_at, j.status, j.args])).toEqual([['j2', 250, 'waiting', undefined]]);
+    expect(await jobs.count({ selector: { run_at: 250 } })).toBe(1);
+    await expect(jobs.update({}, { $push: { x: 1 } } as any)).rejects.toThrow('not supported');
+  });
+
+  it('removes by key and by query', async () => {
+    const { tasks } = await open();
+    const random = rng(7);
+    await tasks.bulkUpsert(Array.from({ length: 20 }, (_, i) => makeTask(i + 1, random)));
+    await tasks.remove(1);
+    await tasks.removeByIds([2, 3]);
+    await tasks.removeWhere({ selector: { project_id: 2 } });
+    // Odd ids are project 2 (gone with the query), so what is left is the even ids but 2.
+    expect(ids(await tasks.find({ sort: [{ id: 'asc' }] }))).toEqual([4, 6, 8, 10, 12, 14, 16, 18, 20]);
+    await tasks.removeWhere({ sort: [{ id: 'asc' }], limit: 2 });
+    expect(await tasks.count()).toBe(7);
+  });
+
+  it('groups concurrent writes into one transaction and isolates a failing one', async () => {
+    const { tasks, driver } = await open();
+    driver.calls = [];
+    const random = rng(9);
+    await Promise.all(Array.from({ length: 50 }, (_, i) => tasks.upsert(makeTask(i + 1, random))));
+    expect(driver.calls.filter((c) => c.transaction)).toEqual([{ statements: 50, transaction: true }]);
+
+    driver.failOn = 'json_set';
+    const results = await Promise.allSettled([
+      tasks.upsert(makeTask(100, random)),
+      tasks.patch(1, { unread: true }),
+      tasks.upsert(makeTask(101, random)),
+    ]);
+    driver.failOn = undefined;
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
+    expect(await tasks.findByIds([100, 101])).toHaveLength(2);
+  });
+
+  it('commits a batch across collections together, or not at all', async () => {
+    const { db, driver, tasks, comments } = await open();
+    await tasks.upsert(makeTask(1, rng(1)));
+    driver.calls = [];
+    await db.batch((tx) => {
+      tx.collection('comments').upsert({ id: 'c1', task_id: 1, created_at: 5, body: 'First' });
+      tx.collection('tasks').patch(1, { updated_at: 5, title: 'Commented' });
+    });
+    expect(driver.calls).toEqual([{ statements: 2, transaction: true }]);
+    expect((await tasks.get(1))?.title).toBe('Commented');
+
+    driver.failOn = 'json_set';
+    const other = tasks.upsert(makeTask(2, rng(2)));
+    const failed = db.batch((tx) => {
+      tx.collection('comments').upsert({ id: 'c2', task_id: 1, created_at: 6, body: 'Second' });
+      tx.collection('tasks').patch(1, { title: 'Never' });
+    });
+    await expect(failed).rejects.toThrow('forced failure');
+    driver.failOn = undefined;
+    // The write that shared the commit window still went through; nothing of the batch did.
+    await other;
+    expect(await tasks.count()).toBe(2);
+    expect(await comments.count()).toBe(1);
+    expect((await tasks.get(1))?.title).toBe('Commented');
+    // A document that cannot be stored fails the batch before anything is sent.
+    const invalid = db.batch((tx) => {
+      tx.collection('tasks').patch(1, { title: 'Not this either' });
+      tx.collection('comments').upsert({ task_id: 1, created_at: 7, body: 'No key' } as any);
+    });
+    await expect(invalid).rejects.toThrow('no primary key');
+    expect((await tasks.get(1))?.title).toBe('Commented');
+    await expect(db.batch((async () => undefined) as any)).rejects.toThrow('synchronous');
+  });
+
+  it('recreates a table whose schema changed', async () => {
+    const driver = new NodeSqliteDriver();
+    const first = await createDatabase({ driver, collections: { tasks: taskSchema } });
+    await first.collection('tasks').upsert(makeTask(1, rng(1)));
+    const second = await createDatabase({ driver, collections: { tasks: { ...taskSchema, version: 1 } } });
+    expect(await second.collection('tasks').count()).toBe(0);
+  });
+
+  it('gives freed pages back to the file on compact', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sqlive-test-'));
+    const filename = join(dir, 'db.sqlite3');
+    const { db, tasks, driver } = await open(new NodeSqliteDriver({ filename }));
+    const random = rng(3);
+    await tasks.bulkUpsert(Array.from({ length: 3000 }, (_, i) => makeTask(i + 1, random)));
+    await db.compact();
+    expect(await db.sql`PRAGMA auto_vacuum`).toEqual([{ auto_vacuum: 2 }]);
+    const full = statSync(filename).size;
+    await tasks.removeWhere({ selector: { id: { $gt: 100 } } });
+    await db.compact();
+    expect(statSync(filename).size).toBeLessThan(full / 4);
+    expect(await db.sql`SELECT COUNT(*) AS n FROM tasks WHERE id <= ${100}`).toEqual([{ n: 100 }]);
+    await driver.destroy();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('live queries', () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it.each([1234, 99, 7, 2026, 31337])('stays equal to the query result under random writes (seed %i)', async (seed) => {
+    const { db, tasks } = await open();
+    const random = rng(seed);
+    await tasks.bulkUpsert(Array.from({ length: 300 }, (_, i) => makeTask(i + 1, random)));
+    const queries: Query<Task>[] = [
+      { selector: { project_id: 1, archived: { $eq: false } }, sort: byActivity, limit: 20 },
+      { selector: { project_id: 2, unread: { $ne: true } }, sort: [{ updated_at: 'asc' }], limit: 15 },
+      { selector: { project_id: 1, labels: { $or: [{ 'labels.id': 3 }] } }, sort: byActivity },
+      { selector: { project_id: 2 }, sort: byActivity, limit: 10, skip: 5 },
+      { selector: { project_id: 1 }, sort: byActivity, limit: 10, startAfter: [1_700_000_200_000, 150] },
+      { selector: { project_id: 2 }, sort: [{ priority: 'asc' }, { updated_at: 'desc' }], limit: 12 },
+    ];
+    const latest: Task[][] = queries.map(() => []);
+    const stops = queries.map((q, i) => tasks.live(q).subscribe((docs) => (latest[i] = docs)));
+    await flush();
+
+    for (let round = 0; round < 60; round++) {
+      const writes: Promise<unknown>[] = [];
+      for (let n = 0; n < 8; n++) {
+        const id = 1 + Math.floor(random() * 320);
+        const action = random();
+        if (action < 0.45) {
+          const updatedAt = 1_700_000_000_000 + Math.floor(random() * 800) * 1000;
+          writes.push(tasks.patch(id, { updated_at: updatedAt, unread: true }));
+        } else if (action < 0.65) writes.push(tasks.patch(id, { archived: random() < 0.5, unread: false }));
+        else if (action < 0.85) writes.push(tasks.upsert(makeTask(id, random)));
+        else if (action < 0.95) writes.push(tasks.remove(id));
+        else
+          writes.push(tasks.update({ selector: { project_id: 2, priority: 1 } }, { $set: { unread: random() < 0.5 } }));
+      }
+      await Promise.all(writes);
+      await flush();
+      await flush();
+      for (let i = 0; i < queries.length; i++) {
+        expect({ query: i, round, rows: ids(latest[i]) }).toEqual({
+          query: i,
+          round,
+          rows: ids(await tasks.find(queries[i])),
+        });
+      }
+    }
+    stops.forEach((stop) => stop());
+    // This workload is deliberately heavy on removals, archiving and an offset query, which all
+    // need a re-run, so only check the fast path was taken at all. The bench has the real ratio.
+    expect(db.stats.fastPath).toBeGreaterThan(0);
+    expect(db.stats.liveQueries).toBe(0);
+  });
+
+  it('keeps unchanged rows as the same objects and emits once per transaction', async () => {
+    const { tasks } = await open();
+    const random = rng(5);
+    await tasks.bulkUpsert(
+      Array.from({ length: 30 }, (_, i) => ({ ...makeTask(i + 1, random), project_id: 1, archived: false }))
+    );
+    const emissions: Task[][] = [];
+    const live = tasks.live({ selector: { project_id: 1, archived: { $eq: false } }, sort: byActivity, limit: 10 });
+    expect(live.getState()).toEqual({ docs: [], status: 'loading' });
+    const stop = live.subscribe((docs) => emissions.push(docs));
+    await flush();
+    const first = emissions[emissions.length - 1];
+    expect(live.getSnapshot()).toBe(first);
+    expect(live.getState().status).toBe('ready');
+    const target = first[5];
+    // Ten writes in one tick share one transaction, so the query answers once.
+    await Promise.all(Array.from({ length: 10 }, (_, i) => tasks.patch(target.id, { title: `Renamed ${i}` })));
+    await flush();
+    expect(emissions.length).toBe(2);
+    const second = emissions[1];
+    expect(second[5].title).toBe('Renamed 9');
+    expect(second[5]).not.toBe(target);
+    second.forEach((doc, i) => {
+      if (i !== 5) expect(doc).toBe(first[i]);
+    });
+    // A second subscriber shares the query and starts from the current result.
+    const late: Task[][] = [];
+    const stopLate = live.subscribe((docs) => late.push(docs));
+    expect(late).toEqual([second]);
+    stop();
+    await tasks.patch(target.id, { title: 'Again' });
+    await flush();
+    expect(late).toHaveLength(2);
+    expect(emissions).toHaveLength(2);
+    stopLate();
+    expect(live.getSnapshot()).toEqual([]);
+  });
+
+  it('throttles emissions without losing the last result', async () => {
+    const { tasks } = await open();
+    const emissions: Task[][] = [];
+    const stop = tasks
+      .live({ selector: { project_id: 1 }, sort: byActivity }, { throttleMs: 40 })
+      .subscribe((docs) => emissions.push(docs));
+    await flush();
+    const random = rng(11);
+    for (let i = 0; i < 10; i++) await tasks.upsert({ ...makeTask(i * 2 + 2, random), project_id: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(emissions.length).toBeLessThan(6);
+    expect(emissions[emissions.length - 1]).toHaveLength(10);
+    stop();
+  });
+});

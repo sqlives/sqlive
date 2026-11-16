@@ -1,9 +1,9 @@
-import type { ChangeMap, SqlDBStats, SqlRow, SqlStatement } from './types';
+import type { ChangeMap, SqlRow, SqlStatement, Stats } from './types';
 import type { CompiledQuery } from './query';
 
 export type LiveQueryHost = {
   read(statement: SqlStatement): Promise<SqlRow[]>;
-  stats: SqlDBStats;
+  stats: Stats;
 };
 
 export type LiveQueryOptions = {
@@ -96,7 +96,7 @@ export class LiveQuery {
     changes.forEach((change, key) => {
       if (needsRerun) return;
       const current = work || this.result;
-      const index = this.entries.has(key) ? current.findIndex((d) => d[pk] === key) : -1;
+      const index = this.entries.has(key) ? current.findIndex((d) => String(d[pk]) === key) : -1;
       const matches = change !== null && match(change.doc);
       if (index < 0 && !matches) return;
       if (skip) {
@@ -156,7 +156,7 @@ export class LiveQuery {
     const entries = new Map<string, Entry>();
     const pk = this.primaryPath;
     for (const doc of result) {
-      const key = doc[pk];
+      const key = String(doc[pk]);
       const changed = changes?.get(key);
       entries.set(key, changed && changed.doc === doc ? changed : this.entries.get(key) || { raw: '', doc });
     }
@@ -212,7 +212,7 @@ export class LiveQuery {
     const want = expected.map((r) => String(r.k));
     if (got.length !== want.length || got.some((k, i) => k !== want[i])) {
       this.host.stats.verifyMismatches++;
-      console.warn('[sqldb] live query fast path disagreed with the database', { got, want });
+      console.warn('[sqlive] live query fast path disagreed with the database', { got, want });
       this.adoptRows(expected);
       this.emit();
     }

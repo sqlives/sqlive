@@ -1,0 +1,144 @@
+/**
+ * Collection schemas, written in TypeScript:
+ *
+ *   const tasks = defineCollection({
+ *     fields: { id: t.int(), project_id: t.int(), title: t.string(), label_ids: t.array(t.int()) },
+ *     primaryKey: 'id',
+ *     indexes: [['project_id', 'updated_at']],
+ *   });
+ *
+ * The document type is inferred from `fields`. What a field costs in storage is decided by how it
+ * is used, not by its type: see {@link TableDef}.
+ */
+
+export type ScalarKind = 'string' | 'int' | 'float' | 'boolean';
+export type FieldKind = ScalarKind | 'json' | 'array' | 'object';
+
+/** The plain description a {@link Field} builds. This is what the storage layer reads. */
+export type FieldDef = {
+  kind: FieldKind;
+  nullable?: boolean;
+  optional?: boolean;
+  /** Keep a real column for this scalar even though no index needs one. */
+  column?: boolean;
+  /** Element type of an array. */
+  item?: FieldDef;
+  /** Members of an object. */
+  fields?: Record<string, FieldDef>;
+  /** Derives the value from the document. A computed field is stored as a column only. */
+  compute?: (doc: any) => unknown;
+};
+
+export class Field<T, Computed extends boolean = false> {
+  declare readonly _type: T;
+  declare readonly _computed: Computed;
+
+  constructor(readonly def: FieldDef) {}
+
+  nullable(): Field<T | null, Computed> {
+    return new Field({ ...this.def, nullable: true });
+  }
+
+  /** The key may be missing from the document. */
+  optional(): Field<T | undefined, Computed> {
+    return new Field({ ...this.def, optional: true });
+  }
+
+  /**
+   * Stores this scalar in its own column as well as in the document. Fields used by an index get a
+   * column on their own; ask for one when a field is filtered on often but not worth an index.
+   */
+  column(): Field<T, Computed> {
+    return new Field({ ...this.def, column: true });
+  }
+}
+
+type AnyField = Field<any, boolean>;
+type Fields = Record<string, AnyField>;
+
+type TypeOf<F> = F extends Field<infer T, boolean> ? T : never;
+type StoredKeys<F extends Fields> = { [K in keyof F]: F[K] extends Field<any, true> ? never : K }[keyof F];
+type OptionalKeys<F extends Fields> = {
+  [K in StoredKeys<F>]: undefined extends TypeOf<F[K]> ? K : never;
+}[StoredKeys<F>];
+type Simplify<T> = { [K in keyof T]: T[K] } & {};
+
+/** The document type a `fields` object describes. Computed fields are not part of the document. */
+export type InferDoc<F extends Fields> = Simplify<
+  { [K in Exclude<StoredKeys<F>, OptionalKeys<F>>]: TypeOf<F[K]> } & {
+    [K in OptionalKeys<F>]?: Exclude<TypeOf<F[K]>, undefined>;
+  }
+>;
+
+// Overloads rather than a defaulted type parameter: called without one inside `fields: {...}`, a
+// defaulted parameter would be inferred from the surrounding type and come out as `any`.
+function string(): Field<string>;
+function string<T extends string>(): Field<T>;
+function string(): Field<string> {
+  return new Field({ kind: 'string' });
+}
+
+function json(): Field<unknown>;
+function json<T>(): Field<T>;
+function json(): Field<unknown> {
+  return new Field({ kind: 'json' });
+}
+
+export const t = {
+  /** `t.string<'open' | 'done'>()` narrows the type to a union. */
+  string,
+  int: () => new Field<number>({ kind: 'int' }),
+  float: () => new Field<number>({ kind: 'float' }),
+  boolean: () => new Field<boolean>({ kind: 'boolean' }),
+  /** Anything JSON can hold. Stored in the document; paths into it can still be queried. */
+  json,
+  array: <T>(item: Field<T, false>) => new Field<T[]>({ kind: 'array', item: item.def }),
+  object: <F extends Fields>(fields: F) =>
+    new Field<InferDoc<F>>({
+      kind: 'object',
+      fields: Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.def])),
+    }),
+  /**
+   * A value derived from the document on every write, for indexing or filtering on something the
+   * document does not hold as a plain field: a sort key built from two fields, a flag, a name with
+   * its accents removed. The application writes the document once; this is filled in for it.
+   *
+   * The function must be pure and synchronous. Its result lives in a column, not in the document,
+   * so it never comes back from a read. Changing the function changes what is stored: bump the
+   * collection's `version` when you do.
+   */
+  computed: <T, Doc = any>(type: Field<T, false>, compute: (doc: Doc) => T) =>
+    new Field<T, true>({ ...type.def, compute: compute as (doc: any) => unknown, column: true }),
+};
+
+/** Fields of one index, in order. The primary key is appended when it is not already last. */
+export type IndexDef = string[];
+
+/** A collection schema in its plain form. `Doc` is carried in the type only. */
+export type CollectionSchema<Doc = any> = {
+  /** Bump when stored data must be rebuilt for a reason the layout does not show. */
+  version: number;
+  primaryKey: string;
+  /** Builds the primary key from other fields when a document does not carry one. */
+  compositeKey?: { fields: string[]; separator: string };
+  fields: Record<string, FieldDef>;
+  indexes: IndexDef[];
+  /** Type-level only; never set. */
+  readonly _doc?: Doc;
+};
+
+export type DocOf<S> = S extends CollectionSchema<infer Doc> ? Doc : never;
+
+export function defineCollection<F extends Fields>(input: {
+  version?: number;
+  fields: F;
+  primaryKey: Exclude<StoredKeys<F>, OptionalKeys<F>> & string;
+  indexes?: (keyof F & string)[][];
+}): CollectionSchema<InferDoc<F>> {
+  return {
+    version: input.version ?? 0,
+    primaryKey: input.primaryKey,
+    fields: Object.fromEntries(Object.entries(input.fields).map(([key, field]) => [key, field.def])),
+    indexes: (input.indexes || []).map((index) => index.slice()),
+  };
+}

@@ -1,18 +1,33 @@
-import { SqlCollection } from './collection';
+import { Collection } from './collection';
 import type { CollectionHost, WriteOp } from './collection';
-import { quoteIdent, TableDef } from './schema';
-import { createEmptyStats } from './types';
-import type { ChangeMap, SqlDBStats, SqlDriver, SqlDriverGetter, SqlJsonSchema, SqlRow, SqlStatement } from './types';
+import type { CollectionSchema, DocOf } from './schema';
+import { quoteIdent, TableDef } from './table';
+import { createEmptyStats, SqliveError } from './types';
+import type { ChangeMap, SqlDriver, SqlRow, SqlStatement, SqlValue, Stats } from './types';
 
-export type SqlDBOptions = {
-  driverGetter: SqlDriverGetter;
+export type DatabaseOptions<C extends Record<string, CollectionSchema>> = {
+  /** The SQLite backend, or a function that opens it. */
+  driver: SqlDriver | (() => Promise<SqlDriver>);
   /** One table per entry. */
-  schemas: Record<string, SqlJsonSchema>;
+  collections: C;
   /** Most write calls folded into one transaction. */
   maxOpsPerTransaction?: number;
 };
 
-type QueuedOp = WriteOp & { resolve: (value: any) => void; reject: (err: any) => void };
+/** Writes that commit together or not at all. A single write call is a unit of one. */
+type Unit = { ops: WriteOp[]; resolve: (values: any[]) => void; reject: (err: unknown) => void };
+
+const BATCH_METHODS = ['upsert', 'bulkUpsert', 'patch', 'update', 'remove', 'removeByIds', 'removeWhere'] as const;
+
+/** The writes of a collection inside a batch. They return nothing: the batch settles for all of them. */
+export type BatchCollection<Doc> = {
+  [M in (typeof BATCH_METHODS)[number]]: (...args: Parameters<Collection<Doc>[M]>) => void;
+};
+
+/** What `Database.batch` hands its callback. */
+export type BatchScope<C extends Record<string, CollectionSchema>> = {
+  collection<K extends keyof C & string>(name: K): BatchCollection<DocOf<C[K]>>;
+};
 
 const META_TABLE = quoteIdent('_sqlive_meta');
 
@@ -22,30 +37,30 @@ const META_TABLE = quoteIdent('_sqlive_meta');
  * **Writes are group committed.** Every write call becomes an op on a queue. While a transaction is
  * in flight, new ops wait; when it commits, everything that queued up behind it goes into the next
  * transaction together. Under a quiet load that is one op per transaction and no added latency;
- * under a burst — a socket replay, many customers writing at once — hundreds of calls share one
- * commit and one round trip, without any caller batching on purpose.
+ * under a burst — a sync replay, many events arriving at once — hundreds of calls share one commit
+ * and one round trip to the driver, without any caller batching on purpose.
  *
  * Ops in a transaction succeed or fail together at the SQL level, which would let one bad write
- * fail its neighbours. So a failed group is retried one op per transaction, and only the op that
- * fails on its own is rejected.
+ * fail its neighbours. So a failed group is retried one unit per transaction, and only the unit
+ * that fails on its own is rejected.
  *
  * After a commit, each collection's live queries get one change set for the whole transaction.
  *
  * A table whose layout differs from the schema (see {@link TableDef.signature}) is dropped and
- * rebuilt on init. That is right for a cache of server data and wrong for anything else; real
- * migrations are a plugin's job.
+ * rebuilt when the database opens. That is right for a cache of server data and wrong for anything
+ * else; real migrations are a plugin's job.
  */
-export class SqlDB {
-  private driver?: SqlDriver;
-  private readonly collections = new Map<string, SqlCollection<any>>();
-  private readonly queue: QueuedOp[] = [];
+export class Database<C extends Record<string, CollectionSchema> = Record<string, CollectionSchema>> {
+  private sqlDriver?: SqlDriver;
+  private readonly collections = new Map<string, Collection<any>>();
+  private readonly queue: Unit[] = [];
   private flushing = false;
   private flushScheduled = false;
   private readonly maxOps: number;
-  readonly stats: SqlDBStats = createEmptyStats();
+  readonly stats: Stats = createEmptyStats();
   private readonly host: CollectionHost;
 
-  constructor(private readonly options: SqlDBOptions) {
+  constructor(private readonly options: DatabaseOptions<C>) {
     this.maxOps = options.maxOpsPerTransaction || 1000;
     this.host = {
       read: (statement) => this.read(statement),
@@ -54,18 +69,28 @@ export class SqlDB {
     };
   }
 
-  get driverName(): string {
-    return this.driver?.name || 'closed';
+  /** The driver, for SQL the collections do not cover. Writes made through it bypass live queries. */
+  get driver(): SqlDriver {
+    if (!this.sqlDriver) throw new SqliveError('the database is not open');
+    return this.sqlDriver;
   }
 
-  getDriver(): SqlDriver {
-    if (!this.driver) throw new Error('SqlDB is not initialised');
-    return this.driver;
-  }
-
-  async init(): Promise<SqlDB> {
-    const driver = await this.options.driverGetter();
-    const defs = Object.keys(this.options.schemas).map((name) => new TableDef(name, this.options.schemas[name]));
+  /** Opens the driver and brings the tables in line with the schemas. `createDatabase` calls this. */
+  async open(): Promise<this> {
+    const driver = typeof this.options.driver === 'function' ? await this.options.driver() : this.options.driver;
+    const schemas = this.options.collections;
+    const defs = Object.keys(schemas).map((name) => new TableDef(name, schemas[name]));
+    const [[objects], [vacuum]] = await driver.execute([
+      { sql: 'SELECT COUNT(*) AS c FROM sqlite_master' },
+      { sql: 'PRAGMA auto_vacuum' },
+    ]);
+    // Only a database with no tables yet can switch: with it, deleted rows give their pages back
+    // through compact() instead of the file staying at its high-water mark.
+    if (Number(objects.c) === 0 && Number(Object.values(vacuum || {})[0]) === 0) {
+      // The VACUUM is what applies it: a driver that already switched the journal mode has written
+      // the file header, and from then on the pragma alone is only a request.
+      await driver.execute([{ sql: 'PRAGMA auto_vacuum=INCREMENTAL' }, { sql: 'VACUUM' }]);
+    }
     const [, stored] = await driver.execute([
       { sql: `CREATE TABLE IF NOT EXISTS ${META_TABLE} (name TEXT PRIMARY KEY, signature TEXT NOT NULL)` },
       { sql: `SELECT name, signature FROM ${META_TABLE}` },
@@ -84,32 +109,132 @@ export class SqlDB {
       statements.push(...def.createStatements());
     });
     await driver.execute(statements, { transaction: true });
-    this.driver = driver;
-    defs.forEach((def) => this.collections.set(def.name, new SqlCollection(this.host, def)));
+    this.sqlDriver = driver;
+    defs.forEach((def) => this.collections.set(def.name, new Collection(this.host, def)));
     return this;
   }
 
-  haveCollection(collection: string): boolean {
-    return this.collections.has(collection);
+  hasCollection(name: string): boolean {
+    return this.collections.has(name);
   }
 
-  getCollection<DocType>(collection: string): SqlCollection<DocType> {
-    const found = this.collections.get(collection);
-    if (!found) throw new Error(`SqlDB: unknown collection ${collection}`);
+  collection<K extends keyof C & string>(name: K): Collection<DocOf<C[K]>> {
+    const found = this.collections.get(name);
+    if (!found) throw new SqliveError(`unknown collection ${name}`);
     return found;
   }
 
-  /** Closes the database and deletes its file. */
-  async drop(): Promise<void> {
-    await this.drain();
-    if (this.driver) await this.driver.destroy();
-    this.driver = undefined;
+  /**
+   * Commits every write issued inside `fn` in one transaction: all of them, or none. The writes
+   * may span collections.
+   *
+   *   await db.batch((tx) => {
+   *     tx.collection('comments').upsert(comment);
+   *     tx.collection('tasks').patch(comment.task_id, { updated_at: comment.created_at });
+   *   });
+   *
+   * `fn` must be synchronous and must not await the writes: they are sent when it returns. Reads
+   * are not part of the transaction.
+   */
+  batch(fn: (tx: BatchScope<C>) => void): Promise<void> {
+    const ops: WriteOp[] = [];
+    const settlers: { resolve: (value: any) => void; reject: (err: unknown) => void }[] = [];
+    // Calls that queued nothing: a no-op, or a document that failed validation.
+    const checks: Promise<unknown>[] = [];
+    let open = true;
+    const host: CollectionHost = {
+      read: this.host.read,
+      stats: this.stats,
+      write: <T>(op: WriteOp) => {
+        if (!open) return Promise.reject(new SqliveError('this batch has already been sent'));
+        ops.push(op);
+        return new Promise<T>((resolve, reject) => settlers.push({ resolve, reject }));
+      },
+    };
+    const scope: BatchScope<C> = {
+      collection: (name) => {
+        const bound: any = this.collection(name).withHost(host);
+        const call =
+          (method: string) =>
+          (...args: unknown[]) => {
+            const before = ops.length;
+            const result: Promise<unknown> = bound[method](...args);
+            if (ops.length === before) checks.push(result);
+            // The batch's own promise reports a failure.
+            result.catch(() => undefined);
+          };
+        return Object.fromEntries(BATCH_METHODS.map((method) => [method, call(method)])) as any;
+      },
+    };
+    const fail = (error: unknown) => {
+      settlers.forEach((s) => s.reject(error));
+      return Promise.reject(error);
+    };
+    let returned: unknown;
+    try {
+      returned = fn(scope);
+    } finally {
+      open = false;
+    }
+    if (returned && typeof (returned as any).then === 'function') {
+      return fail(new SqliveError('the batch callback must be synchronous'));
+    }
+    const send = () => {
+      if (!ops.length) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        this.queue.push({
+          ops,
+          resolve: (values) => {
+            settlers.forEach((s, i) => s.resolve(values[i]));
+            resolve();
+          },
+          reject: (err) => {
+            settlers.forEach((s) => s.reject(err));
+            reject(err);
+          },
+        });
+        this.scheduleFlush();
+      });
+    };
+    // Queued in the same tick as the call whenever possible, so it keeps its place among other writes.
+    if (!checks.length) return send();
+    return Promise.allSettled(checks).then((results) => {
+      const bad = results.find((r) => r.status === 'rejected');
+      return bad ? fail((bad as PromiseRejectedResult).reason) : send();
+    });
   }
 
+  /**
+   * Runs a read-only SQL statement: `` db.sql`SELECT COUNT(*) AS n FROM tasks WHERE status = ${s}` ``.
+   * Interpolated values become bound parameters.
+   */
+  async sql(strings: TemplateStringsArray, ...values: SqlValue[]): Promise<SqlRow[]> {
+    return this.read({ sql: strings.join('?'), params: values });
+  }
+
+  /**
+   * Gives the pages freed by deletes back to the file system. Deleting rows alone never shrinks
+   * the file.
+   */
+  async compact(): Promise<void> {
+    await this.drain();
+    await this.driver.execute([{ sql: 'PRAGMA incremental_vacuum' }]);
+    // Only meaningful in WAL mode; other journal modes answer without doing anything.
+    await this.driver.execute([{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
+  }
+
+  /** Waits for queued writes, then closes the driver. */
+  async close(): Promise<void> {
+    await this.drain();
+    if (this.sqlDriver) await this.sqlDriver.close();
+    this.sqlDriver = undefined;
+  }
+
+  /** Closes the database and deletes its file. */
   async destroy(): Promise<void> {
     await this.drain();
-    if (this.driver) await this.driver.close();
-    this.driver = undefined;
+    if (this.sqlDriver) await this.sqlDriver.destroy();
+    this.sqlDriver = undefined;
   }
 
   resetStats() {
@@ -120,13 +245,13 @@ export class SqlDB {
   // ------------------------------------------------------------------ internals
 
   private async read(statement: SqlStatement): Promise<SqlRow[]> {
-    const [rows] = await this.getDriver().execute([statement]);
+    const [rows] = await this.driver.execute([statement]);
     return rows;
   }
 
   private write<T>(op: WriteOp): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      this.queue.push({ ...op, resolve, reject });
+      this.queue.push({ ops: [op], resolve: (values) => resolve(values[0]), reject });
       this.scheduleFlush();
     });
   }
@@ -137,7 +262,7 @@ export class SqlDB {
     // A microtask, so writes issued in the same tick (a loop, a Promise.all) start out together.
     queueMicrotask(() => {
       this.flushScheduled = false;
-      this.flush();
+      void this.flush();
     });
   }
 
@@ -145,13 +270,39 @@ export class SqlDB {
     if (this.flushing) return;
     this.flushing = true;
     try {
-      while (this.queue.length) {
-        const batch = this.queue.splice(0, this.maxOps);
-        await this.runBatch(batch);
-      }
+      while (this.queue.length) await this.runBatch(this.takeBatch());
     } finally {
       this.flushing = false;
     }
+  }
+
+  /**
+   * The next units to commit together. A prepared write reads before the transaction starts, so
+   * it must not share one with an earlier write to the rows it reads: it would build on the old
+   * document and undo that write. Such a unit waits for the next transaction.
+   */
+  private takeBatch(): Unit[] {
+    const batch: Unit[] = [];
+    const touched = new Map<string, Set<string> | 'any'>();
+    let count = 0;
+    while (this.queue.length && count < this.maxOps) {
+      const unit = this.queue[0];
+      const conflicts = unit.ops.some((op) => {
+        const seen = op.prepare && touched.get(op.collection);
+        return !!seen && (seen === 'any' || !op.keys || op.keys.some((key) => seen.has(key)));
+      });
+      if (conflicts && batch.length) break;
+      for (const op of unit.ops) {
+        if (!op.tracked) continue;
+        const seen = touched.get(op.collection);
+        if (!op.keys || seen === 'any') touched.set(op.collection, 'any');
+        else if (seen) op.keys.forEach((key) => seen.add(key));
+        else touched.set(op.collection, new Set(op.keys));
+      }
+      batch.push(this.queue.shift()!);
+      count += unit.ops.length;
+    }
+    return batch;
   }
 
   /** Resolves once every queued write has been attempted. */
@@ -162,39 +313,76 @@ export class SqlDB {
     }
   }
 
-  private async runBatch(batch: QueuedOp[]): Promise<void> {
-    const statements: SqlStatement[] = [];
-    batch.forEach((op) => statements.push(...op.statements));
+  /** Runs the reads of every prepared op in one round trip and returns each op's statements. */
+  private async prepare(units: Unit[]): Promise<{ units: Unit[]; statements: Map<WriteOp, SqlStatement[]> }> {
+    const statements = new Map<WriteOp, SqlStatement[]>();
+    const prepared = units.flatMap((unit) => unit.ops.filter((op) => op.prepare));
+    const reads = prepared.flatMap((op) => op.prepare!.reads);
+    const rows = reads.length ? await this.driver.execute(reads) : [];
+    let offset = 0;
+    const failed = new Set<Unit>();
+    for (const unit of units) {
+      for (const op of unit.ops) {
+        if (!op.prepare) {
+          statements.set(op, op.statements || []);
+          continue;
+        }
+        const results = rows.slice(offset, offset + op.prepare.reads.length);
+        offset += op.prepare.reads.length;
+        if (failed.has(unit)) continue;
+        try {
+          statements.set(op, op.prepare.build(results));
+        } catch (err) {
+          failed.add(unit);
+          unit.reject(err);
+        }
+      }
+    }
+    return { units: units.filter((unit) => !failed.has(unit)), statements };
+  }
+
+  private async runBatch(input: Unit[]): Promise<void> {
+    let units = input;
+    let byOp: Map<WriteOp, SqlStatement[]>;
     const started = performance.now();
     let results: SqlRow[][];
+    const statements: SqlStatement[] = [];
     try {
-      results = await this.getDriver().execute(statements, { transaction: true });
+      ({ units, statements: byOp } = await this.prepare(input));
+      units.forEach((unit) => unit.ops.forEach((op) => statements.push(...byOp.get(op)!)));
+      results = statements.length ? await this.driver.execute(statements, { transaction: true }) : [];
     } catch (err) {
-      if (batch.length === 1) {
-        batch[0].reject(err);
+      if (units.length === 1) {
+        units[0].reject(err);
         return;
       }
-      // Isolate the op that broke the group: every other op commits on its own.
-      for (const op of batch) await this.runBatch([op]);
+      // Isolate the unit that broke the group: every other one commits on its own.
+      for (const unit of units) await this.runBatch([unit]);
       return;
     }
     const elapsed = performance.now() - started;
+    const opCount = units.reduce((n, unit) => n + unit.ops.length, 0);
     this.stats.transactions++;
-    this.stats.writeOps += batch.length;
+    this.stats.writeOps += opCount;
     this.stats.statements += statements.length;
     this.stats.txnTotalMs += elapsed;
     this.stats.lastTxnMs = elapsed;
-    if (batch.length > 1) this.stats.groupedOps += batch.length;
+    if (opCount > 1) this.stats.groupedOps += opCount;
 
     const changesByCollection = new Map<string, ChangeMap>();
     const settle: (() => void)[] = [];
     let offset = 0;
-    batch.forEach((op) => {
-      const rows = results.slice(offset, offset + op.statements.length);
-      offset += op.statements.length;
-      try {
-        const { changes, value } = op.finish(rows);
-        if (changes && changes.size) {
+    units.forEach((unit) => {
+      const values: any[] = [];
+      let failure: { err: unknown } | undefined;
+      unit.ops.forEach((op) => {
+        const length = byOp.get(op)!.length;
+        const rows = results.slice(offset, offset + length);
+        offset += length;
+        try {
+          const { changes, value } = op.finish(rows);
+          values.push(value);
+          if (!changes || !changes.size) return;
           let merged = changesByCollection.get(op.collection);
           if (!merged) {
             merged = new Map();
@@ -206,13 +394,20 @@ export class SqlDB {
             target.delete(key);
             target.set(key, change);
           });
+        } catch (err) {
+          failure ??= { err };
         }
-        settle.push(() => op.resolve(value));
-      } catch (err) {
-        settle.push(() => op.reject(err));
-      }
+      });
+      settle.push(() => (failure ? unit.reject(failure.err) : unit.resolve(values)));
     });
     changesByCollection.forEach((changes, name) => this.collections.get(name)?.notify(changes));
     settle.forEach((fn) => fn());
   }
+}
+
+/** Opens a database: connects the driver and creates or updates the tables of every collection. */
+export async function createDatabase<C extends Record<string, CollectionSchema>>(
+  options: DatabaseOptions<C>
+): Promise<Database<C>> {
+  return new Database(options).open();
 }

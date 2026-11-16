@@ -43,16 +43,6 @@ export interface SqlDriver {
 
 export type SqlDriverGetter = () => Promise<SqlDriver>;
 
-/** The JSON schema shape this storage reads: the RxDB schema format. */
-export type SqlJsonSchema = {
-  version: number;
-  primaryKey: string | { key: string; fields: string[]; separator?: string };
-  type?: string;
-  properties: Record<string, any>;
-  required?: string[];
-  indexes?: (string | string[])[];
-};
-
 /**
  * What one committed transaction did to one collection, keyed by primary key: the stored document
  * after the write, or `null` when it was removed. Only the latest state of each key is kept.
@@ -60,7 +50,7 @@ export type SqlJsonSchema = {
 export type ChangedDoc = { raw: string; doc: any } | null;
 export type ChangeMap = Map<string, ChangedDoc>;
 
-export type SqlDBStats = {
+export type Stats = {
   transactions: number;
   writeOps: number;
   statements: number;
@@ -80,7 +70,7 @@ export type SqlDBStats = {
   verifyMismatches: number;
 };
 
-export const createEmptyStats = (): SqlDBStats => ({
+export const createEmptyStats = (): Stats => ({
   transactions: 0,
   writeOps: 0,
   statements: 0,
@@ -95,9 +85,74 @@ export const createEmptyStats = (): SqlDBStats => ({
   verifyMismatches: 0,
 });
 
-export class SqlDBQueryError extends Error {
+export class SqliveError extends Error {
   constructor(message: string) {
-    super(`SqlDB query: ${message}`);
-    this.name = 'SqlDBQueryError';
+    super(`sqlive: ${message}`);
+    this.name = 'SqliveError';
   }
 }
+
+/** A query or update the compiler cannot express. Thrown instead of guessing a meaning. */
+export class SqliveQueryError extends SqliveError {
+  constructor(message: string) {
+    super(`query: ${message}`);
+    this.name = 'SqliveQueryError';
+  }
+}
+
+type Comparable<T> = {
+  $eq?: T | null;
+  $ne?: T | null;
+  $gt?: T;
+  $gte?: T;
+  $lt?: T;
+  $lte?: T;
+  $in?: readonly (T | null)[];
+  $nin?: readonly (T | null)[];
+  $exists?: boolean;
+  $not?: Condition<T>;
+};
+
+/** What a field can be compared with: a value, operators, or for an array field one of its elements. */
+export type Condition<T> =
+  | (T extends readonly (infer E)[] ? E | Comparable<E> | { $size?: number } : T | null | Comparable<NonNullable<T>>)
+  | NestedLogic;
+
+/** `{ author: { $or: [{ 'author.id': 1 }, { 'author.id': 2 }] } }`: whole selectors, absolute paths. */
+type NestedLogic = { $and?: Selector[]; $or?: Selector[]; $nor?: Selector[] };
+
+/**
+ * A Mango-style selector. It is plain JSON, so the same description compiles to SQL and to the
+ * JavaScript matcher a live query runs. Known fields are type-checked; dotted paths
+ * (`'author.id'`) are accepted as they are.
+ */
+export type Selector<Doc = any> = { [K in keyof Doc]?: Condition<Doc[K]> } & {
+  $and?: Selector<Doc>[];
+  $or?: Selector<Doc>[];
+  $nor?: Selector<Doc>[];
+} & { [path: string]: any };
+
+export type SortDirection = 'asc' | 'desc';
+
+export type Query<Doc = any> = {
+  selector?: Selector<Doc>;
+  /** `[{ updated_at: 'desc' }, { id: 'desc' }]`. The primary key is always the last tie-break. */
+  sort?: Partial<Record<keyof Doc & string, SortDirection>>[] | Record<string, SortDirection>[];
+  limit?: number;
+  skip?: number;
+  /**
+   * Starts right after the row with these sort values: one per `sort` term, in order, then the
+   * primary key. This is how a list pages without OFFSET: pass the values of the last row of the
+   * page before (see `Collection.cursorOf`). Fewer values compare a prefix. Rows whose compared
+   * sort value is null never match a cursor, as in SQL.
+   */
+  startAfter?: unknown[];
+  /** Like `startAfter`, but includes the row at the cursor. */
+  startAt?: unknown[];
+};
+
+export type UpdateQuery<Doc = any> = {
+  $set?: Partial<Doc> & Record<string, any>;
+  $unset?: Partial<Record<keyof Doc, any>> & Record<string, any>;
+  $inc?: Partial<Record<keyof Doc, number>> & Record<string, number>;
+};

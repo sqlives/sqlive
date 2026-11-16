@@ -1,8 +1,7 @@
-import type { Query } from './base';
-import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './schema';
-import type { PathInfo, TableDef } from './schema';
-import { SqlDBQueryError } from './types';
-import type { SqlStatement, SqlValue } from './types';
+import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
+import type { PathInfo, TableDef } from './table';
+import { SqliveQueryError } from './types';
+import type { Query, SqlStatement, SqlValue } from './types';
 
 /**
  * Mango selector → SQL, plus a JS predicate and comparator with the same meaning.
@@ -13,12 +12,12 @@ import type { SqlStatement, SqlValue } from './types';
  * both decide "is this an array" from the schema rather than from the data.
  *
  * Supported: `$and $or $nor $not $eq $ne $gt $gte $lt $lte $in $nin $exists $size`, dotted paths,
- * and paths through one array the schema declares (`tags.id`, `channel_keys`), matched the Mongo
+ * and paths through one array the schema declares (`labels.id`, `label_ids`), matched the Mongo
  * way: true when any element matches. Not supported: `$regex`, `$elemMatch`, equality to a whole
  * array or object. Those throw rather than quietly mean something else.
  *
- * A logical operator nested under a field, `{seller: {$or: [...]}}`, takes whole selectors with
- * absolute paths (`'seller.id'`), not paths relative to `seller`. RxDB's SQLite storage reads it
+ * A logical operator nested under a field, `{author: {$or: [...]}}`, takes whole selectors with
+ * absolute paths (`'author.id'`), not paths relative to `author`. RxDB's SQLite storage reads it
  * that way, and selectors written for it keep working.
  */
 
@@ -54,17 +53,17 @@ const isOperatorObject = (value: any): boolean => {
 const parseSelector = (table: TableDef, selector: any): Node => {
   const items: Node[] = [];
   if (!selector) return { type: 'and', items };
-  if (!isPlainObject(selector)) throw new SqlDBQueryError('selector must be an object');
+  if (!isPlainObject(selector)) throw new SqliveQueryError('selector must be an object');
   Object.keys(selector).forEach((key) => {
     const value = selector[key];
     if (key === '$and' || key === '$or' || key === '$nor') {
-      if (!Array.isArray(value)) throw new SqlDBQueryError(`${key} needs an array`);
+      if (!Array.isArray(value)) throw new SqliveQueryError(`${key} needs an array`);
       items.push({
         type: key.substring(1) as 'and' | 'or' | 'nor',
         items: value.map((s: any) => parseSelector(table, s)),
       });
     } else if (key.startsWith('$')) {
-      throw new SqlDBQueryError(`operator ${key} is not allowed at the top level`);
+      throw new SqliveQueryError(`operator ${key} is not allowed at the top level`);
     } else {
       items.push(parseField(table, key, value));
     }
@@ -79,7 +78,7 @@ const parseField = (table: TableDef, path: string, value: any): Node => {
       const operand = value[op];
       if (op === '$or' || op === '$and' || op === '$nor') {
         // Absolute paths inside. See the file comment.
-        if (!Array.isArray(operand)) throw new SqlDBQueryError(`${op} needs an array`);
+        if (!Array.isArray(operand)) throw new SqliveQueryError(`${op} needs an array`);
         items.push({
           type: op.substring(1) as 'and' | 'or' | 'nor',
           items: operand.map((s: any) => parseSelector(table, s)),
@@ -89,7 +88,7 @@ const parseField = (table: TableDef, path: string, value: any): Node => {
       } else if (COMPARISON_OPS[op]) {
         items.push(fieldNode(table, path, COMPARISON_OPS[op], operand));
       } else {
-        throw new SqlDBQueryError(`operator ${op} is not supported`);
+        throw new SqliveQueryError(`operator ${op} is not supported`);
       }
     });
     return items.length === 1 ? items[0] : { type: 'and', items };
@@ -98,22 +97,22 @@ const parseField = (table: TableDef, path: string, value: any): Node => {
     // `{channel: {id: 1}}` → `channel.id = 1`. Looser than Mongo's whole-object equality, and the
     // only reading that is cheap on both sides.
     const keys = Object.keys(value);
-    if (!keys.length) throw new SqlDBQueryError(`empty object for ${path}`);
+    if (!keys.length) throw new SqliveQueryError(`empty object for ${path}`);
     const items = keys.map((k) => parseField(table, `${path}.${k}`, value[k]));
     return items.length === 1 ? items[0] : { type: 'and', items };
   }
-  if (Array.isArray(value)) throw new SqlDBQueryError(`equality to an array is not supported (${path})`);
+  if (Array.isArray(value)) throw new SqliveQueryError(`equality to an array is not supported (${path})`);
   return fieldNode(table, path, 'eq', value);
 };
 
 const fieldNode = (table: TableDef, path: string, op: Op, value: any): Node => {
   const info = table.resolvePath(path);
   if ((op === 'in' || op === 'nin') && !Array.isArray(value))
-    throw new SqlDBQueryError(`$${op} needs an array (${path})`);
+    throw new SqliveQueryError(`$${op} needs an array (${path})`);
   if (op === 'size' && (info.kind !== 'array' || info.elementPath.length)) {
-    throw new SqlDBQueryError(`$size needs a path to an array (${path})`);
+    throw new SqliveQueryError(`$size needs a path to an array (${path})`);
   }
-  if (value instanceof RegExp) throw new SqlDBQueryError('$regex is not supported');
+  if (value instanceof RegExp) throw new SqliveQueryError('$regex is not supported');
   return { type: 'field', path, info, op, value };
 };
 
@@ -170,7 +169,7 @@ const scalarSql = (expr: string, op: Op, value: any, params: SqlValue[]): string
     case 'exists':
       return value ? `${expr} IS NOT NULL` : `${expr} IS NULL`;
     default:
-      throw new SqlDBQueryError(`operator ${op} on a scalar`);
+      throw new SqliveQueryError(`operator ${op} on a scalar`);
   }
 };
 
@@ -336,29 +335,36 @@ const arrayMatch = (doc: any, info: Extract<PathInfo, { kind: 'array' }>, op: Op
   }
 };
 
-const nodeMatcher = (node: Node): ((doc: any) => boolean) => {
+/** Reads a scalar path from a document: a column (which may be computed) or a JSON path. */
+const reader = (table: TableDef, info: Exclude<PathInfo, { kind: 'array' }>): ((doc: any) => unknown) => {
+  if (info.kind === 'json') return (doc) => getPath(doc, info.path);
+  const field = info.field;
+  return (doc) => table.columnValue(doc, field);
+};
+
+const nodeMatcher = (table: TableDef, node: Node): ((doc: any) => boolean) => {
   switch (node.type) {
     case 'and': {
-      const parts = node.items.map(nodeMatcher);
+      const parts = node.items.map((item) => nodeMatcher(table, item));
       return (doc) => parts.every((p) => p(doc));
     }
     case 'or': {
-      const parts = node.items.map(nodeMatcher);
+      const parts = node.items.map((item) => nodeMatcher(table, item));
       return (doc) => parts.some((p) => p(doc));
     }
     case 'nor': {
-      const parts = node.items.map(nodeMatcher);
+      const parts = node.items.map((item) => nodeMatcher(table, item));
       return (doc) => !parts.some((p) => p(doc));
     }
     case 'not': {
-      const inner = nodeMatcher(node.item);
+      const inner = nodeMatcher(table, node.item);
       return (doc) => !inner(doc);
     }
     case 'field': {
       const { info, op, value } = node;
       if (info.kind === 'array') return (doc) => arrayMatch(doc, info, op, value);
-      const path = info.kind === 'column' ? [info.field] : info.path;
-      return (doc) => scalarMatch(normalize(getPath(doc, path)), op, value);
+      const read = reader(table, info);
+      return (doc) => scalarMatch(normalize(read(doc)), op, value);
     }
   }
 };
@@ -376,40 +382,102 @@ export type CompiledQuery = {
   match: (doc: any) => boolean;
   /** Same order as the SQL ORDER BY, primary key last as the tie-break. */
   compare: (a: any, b: any) => number;
+  /** The sort values of a document, primary key last: what `startAfter` takes to continue after it. */
+  cursorOf: (doc: any) => unknown[];
 };
 
 export const compileSelector = (table: TableDef, selector: any) => {
   const node = parseSelector(table, selector);
   const params: SqlValue[] = [];
   const where = nodeSql(node, params);
-  return { where, params, match: nodeMatcher(node) };
+  return { where, params, match: nodeMatcher(table, node) };
+};
+
+type SortPart = { isKey: boolean; expr: string; desc: boolean; read: (doc: any) => unknown };
+
+/**
+ * A cursor: rows that sort after (or at) the given values. With one direction throughout it is a
+ * row-value comparison, `(a, b, pk) > (?, ?, ?)`, which SQLite turns into a range on an index that
+ * leads with those columns. Mixed directions fall back to the equivalent chain of ORs.
+ */
+const compileCursor = (parts: SortPart[], values: unknown[], inclusive: boolean) => {
+  if (values.length > parts.length) {
+    throw new SqliveQueryError(`cursor has ${values.length} values for ${parts.length} sort terms`);
+  }
+  if (!values.length) return undefined;
+  const used = parts.slice(0, values.length);
+  const expected = values.map(normalize);
+  const params: SqlValue[] = [];
+  let sql: string;
+  if (used.every((part) => part.desc === used[0].desc)) {
+    const sign = `${used[0].desc ? '<' : '>'}${inclusive ? '=' : ''}`;
+    const exprs = used.map((part) => part.expr).join(', ');
+    sql = used.length === 1 ? `${exprs} ${sign} ?` : `(${exprs}) ${sign} (${used.map(() => '?').join(', ')})`;
+    expected.forEach((value) => params.push(toSqlValue(value)));
+  } else {
+    const branches = used.map((part, i) => {
+      const terms = used.slice(0, i).map((prefix, j) => {
+        params.push(toSqlValue(expected[j]));
+        return `${prefix.expr} = ?`;
+      });
+      params.push(toSqlValue(expected[i]));
+      const last = i === used.length - 1;
+      terms.push(`${part.expr} ${part.desc ? '<' : '>'}${last && inclusive ? '=' : ''} ?`);
+      return `(${terms.join(' AND ')})`;
+    });
+    sql = `(${branches.join(' OR ')})`;
+  }
+  // A null on either side makes the comparison null in SQL, which is "no match".
+  const match = (doc: any): boolean => {
+    for (let i = 0; i < used.length; i++) {
+      const actual = normalize(used[i].read(doc));
+      if (actual === null || expected[i] === null) return false;
+      const c = compareSqlValues(actual, expected[i]);
+      if (c !== 0) return used[i].desc ? c < 0 : c > 0;
+    }
+    return inclusive;
+  };
+  return { sql, params, match };
 };
 
 export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
-  const { where, params, match } = compileSelector(table, query.selector);
-  const sortParts: { path: string[]; expr: string; desc: boolean }[] = [];
+  const selector = compileSelector(table, query.selector);
+  let { where, match } = selector;
+  const params = selector.params;
+  const sortParts: SortPart[] = [];
   (query.sort || []).forEach((entry: any) => {
     Object.keys(entry).forEach((field) => {
       const info = table.resolvePath(field);
-      if (info.kind === 'array') throw new SqlDBQueryError(`cannot sort by a path through an array (${field})`);
+      if (info.kind === 'array') throw new SqliveQueryError(`cannot sort by a path through an array (${field})`);
       sortParts.push({
-        path: info.kind === 'column' ? [info.field] : info.path,
+        isKey: info.kind === 'column' && info.field === table.primaryPath,
         expr: scalarExpr(info),
         desc: String(entry[field]).toLowerCase() === 'desc',
+        read: reader(table, info),
       });
     });
   });
-  if (!sortParts.some((p) => p.path.length === 1 && p.path[0] === table.primaryPath)) {
+  if (!sortParts.some((part) => part.isKey)) {
     // Same direction as the last term, so an index ending in the primary key (every index does,
     // see TableDef) satisfies the whole ORDER BY in either direction and LIMIT can stop early.
     // A mixed direction here would force SQLite to collect every match and sort it.
     const desc = sortParts.length ? sortParts[sortParts.length - 1].desc : false;
-    sortParts.push({ path: [table.primaryPath], expr: quoteIdent(table.primaryPath), desc });
+    const key = table.primaryPath;
+    sortParts.push({ isKey: true, expr: quoteIdent(key), desc, read: (doc) => doc[key] });
+  }
+  if (query.startAfter && query.startAt) throw new SqliveQueryError('use startAfter or startAt, not both');
+  const cursorValues = query.startAfter || query.startAt;
+  const cursor = cursorValues && compileCursor(sortParts, cursorValues, !!query.startAt);
+  if (cursor) {
+    where = `${where} AND ${cursor.sql}`;
+    cursor.params.forEach((param) => params.push(param));
+    const matchSelector = match;
+    match = (doc) => matchSelector(doc) && cursor.match(doc);
   }
   const orderBy = sortParts.map((p) => `${p.expr} ${p.desc ? 'DESC' : 'ASC'}`).join(', ');
   const compare = (a: any, b: any): number => {
     for (const part of sortParts) {
-      const c = compareSqlValues(normalize(getPath(a, part.path)), normalize(getPath(b, part.path)));
+      const c = compareSqlValues(normalize(part.read(a)), normalize(part.read(b)));
       if (c !== 0) return part.desc ? -c : c;
     }
     return 0;
@@ -422,6 +490,7 @@ export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
     skip: query.skip || 0,
     match,
     compare,
+    cursorOf: (doc) => sortParts.map((part) => part.read(doc)),
   };
 };
 

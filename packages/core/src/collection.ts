@@ -1,19 +1,33 @@
-import type { Observer, Query, SubscribeErrorHandler, SubscribeOptions, Subscription, UpdateQuery } from './base';
 import { LiveQuery } from './liveQuery';
 import type { LiveQueryHost, LiveQueryOptions } from './liveQuery';
 import { compileQuery, compileSelector, selectStatement } from './query';
 import type { CompiledQuery } from './query';
-import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './schema';
-import type { TableDef } from './schema';
-import { SqlDBQueryError } from './types';
-import type { ChangeMap, SqlRow, SqlStatement, SqlValue } from './types';
+import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
+import type { TableDef } from './table';
+import { SqliveQueryError } from './types';
+import type { ChangeMap, Query, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
 
 /** Keeps `IN (...)` lists well under SQLite's variable limit. */
 const IDS_PER_STATEMENT = 500;
 
+export type Key = string | number;
+
 export type WriteOp = {
   collection: string;
-  statements: SqlStatement[];
+  statements?: SqlStatement[];
+  /**
+   * For a write SQL cannot do alone: `reads` run first and `build` turns their rows into the
+   * statements to commit. The database runs the reads right before the transaction, with no other
+   * write in between.
+   */
+  prepare?: { reads: SqlStatement[]; build: (results: SqlRow[][]) => SqlStatement[] };
+  /**
+   * Set by collections that use `prepare`, so the database can keep a prepared write out of a
+   * transaction that already changes what it reads. `keys` are the rows the op writes when that
+   * is known up front; without them it may touch any row.
+   */
+  tracked?: boolean;
+  keys?: string[];
   /** Turns the rows its statements returned into the changes it made and the value it resolves to. */
   finish: (results: SqlRow[][]) => { changes?: ChangeMap; value: any };
 };
@@ -22,7 +36,74 @@ export type CollectionHost = LiveQueryHost & {
   write<T>(op: WriteOp): Promise<T>;
 };
 
-export type SqlSubscribeOptions = SubscribeOptions & Pick<LiveQueryOptions, 'verify'>;
+export type LiveOptions = LiveQueryOptions;
+
+export type LiveState<Doc> = {
+  docs: Doc[];
+  status: 'loading' | 'ready' | 'error';
+  error?: unknown;
+};
+
+/**
+ * A live query: its result, kept current as writes commit.
+ *
+ * The query runs while someone is subscribed. `getSnapshot` returns the same array until the
+ * result changes, and documents a change did not touch keep their identity across results, which
+ * is what `useSyncExternalStore` and memoised rows need. Treat results as read-only.
+ */
+export interface Live<Doc> {
+  /** Calls `listener` with every new result, starting with the current one. Returns the unsubscribe. */
+  subscribe(listener: (docs: Doc[]) => void, onError?: (err: unknown) => void): () => void;
+  getSnapshot(): Doc[];
+  getState(): LiveState<Doc>;
+}
+
+const EMPTY: any[] = [];
+const LOADING: LiveState<any> = { docs: EMPTY, status: 'loading' };
+
+class LiveHandle<Doc> implements Live<Doc> {
+  private readonly listeners = new Set<{ next: (docs: Doc[]) => void; error?: (err: unknown) => void }>();
+  private state: LiveState<Doc> = LOADING;
+  private query?: LiveQuery;
+
+  constructor(
+    private readonly start: (onDocs: (docs: any[]) => void, onError: (err: unknown) => void) => LiveQuery,
+    private readonly stop: (query: LiveQuery) => void
+  ) {}
+
+  subscribe(listener: (docs: Doc[]) => void, onError?: (err: unknown) => void): () => void {
+    const entry = { next: listener, error: onError };
+    this.listeners.add(entry);
+    if (!this.query) {
+      this.query = this.start(
+        (docs) => {
+          this.state = { docs, status: 'ready' };
+          this.listeners.forEach((l) => l.next(docs));
+        },
+        (error) => {
+          this.state = { docs: this.state.docs, status: 'error', error };
+          this.listeners.forEach((l) => l.error?.(error));
+        }
+      );
+    } else if (this.state.status === 'ready') {
+      listener(this.state.docs);
+    }
+    return () => {
+      if (!this.listeners.delete(entry) || this.listeners.size || !this.query) return;
+      this.stop(this.query);
+      this.query = undefined;
+      this.state = LOADING;
+    };
+  }
+
+  getSnapshot(): Doc[] {
+    return this.state.docs;
+  }
+
+  getState(): LiveState<Doc> {
+    return this.state;
+  }
+}
 
 const chunk = <T>(items: T[], size: number): T[][] => {
   const chunks: T[][] = [];
@@ -32,24 +113,71 @@ const chunk = <T>(items: T[], size: number): T[][] => {
 
 const placeholders = (count: number) => new Array(count).fill('?').join(', ');
 
+/** `$set` / `$inc` / `$unset` applied in JavaScript, with the meaning the SQL path gives them. */
+const applyUpdate = (doc: any, update: UpdateQuery): any => {
+  const next = { ...doc };
+  const walk = (path: string, create: boolean): { parent: any; key: string } | undefined => {
+    const segments = path.split('.');
+    let parent = next;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const child = parent[segments[i]];
+      if (child === null || typeof child !== 'object' || Array.isArray(child)) {
+        if (!create) return undefined;
+        parent[segments[i]] = {};
+      } else {
+        parent[segments[i]] = { ...child };
+      }
+      parent = parent[segments[i]];
+    }
+    return { parent, key: segments[segments.length - 1] };
+  };
+  (['$set', '$inc'] as const).forEach((op) => {
+    const fields: Record<string, any> = update[op] || {};
+    Object.keys(fields).forEach((path) => {
+      const { parent, key } = walk(path, true)!;
+      if (op === '$set') parent[key] = fields[path] === undefined ? null : fields[path];
+      else parent[key] = (typeof parent[key] === 'number' ? parent[key] : 0) + Number(fields[path]);
+    });
+  });
+  Object.keys(update.$unset || {}).forEach((path) => {
+    const target = walk(path, false);
+    if (target) delete target.parent[target.key];
+  });
+  return next;
+};
+
 /**
  * One collection over a SQLite table.
  *
- * Writes never read first. An upsert is one `INSERT ... ON CONFLICT DO UPDATE`; a patch is one
+ * Writes do not read first. An upsert is one `INSERT ... ON CONFLICT DO UPDATE`; a patch is one
  * `UPDATE ... SET _data = json_set(...)` that returns the new document through `RETURNING`. Live
- * queries learn what changed from those results, not from a read-back.
+ * queries learn what changed from those results, not from a read-back. The exception is a
+ * collection with computed fields: SQL cannot run their functions, so a patch there reads the
+ * document, applies the change in JavaScript and writes it back, inside the same commit window.
  */
-export class SqlCollection<DocType> {
+export class Collection<Doc = any> {
   private readonly liveQueries = new Set<LiveQuery>();
   private readonly table: string;
   private readonly pk: string;
+  private readonly data = quoteIdent(DATA_COLUMN);
 
   constructor(
-    private readonly host: CollectionHost,
+    private host: CollectionHost,
     readonly def: TableDef
   ) {
     this.table = quoteIdent(def.name);
     this.pk = quoteIdent(def.primaryPath);
+  }
+
+  get name(): string {
+    return this.def.name;
+  }
+
+  /** The same collection, writing through another host. Live queries stay shared. */
+  withHost(host: CollectionHost): Collection<Doc> {
+    const bound: Collection<Doc> = Object.create(this);
+    bound.host = host;
+    return bound;
   }
 
   /** Called by the database after a transaction that touched this collection commits. */
@@ -61,34 +189,45 @@ export class SqlCollection<DocType> {
     return this.liveQueries.size > 0;
   }
 
-  private parseRows(rows: SqlRow[]): DocType[] {
+  private parseRows(rows: SqlRow[]): Doc[] {
     return rows.map((row) => JSON.parse(row.d));
   }
 
-  private compile(query: Query): CompiledQuery {
+  private compile(query: Query<Doc> | undefined): CompiledQuery {
     return compileQuery(this.def, query || {});
+  }
+
+  private op(op: Omit<WriteOp, 'collection' | 'tracked'>): WriteOp {
+    return { collection: this.def.name, tracked: this.def.hasComputed, ...op };
   }
 
   // ------------------------------------------------------------------ reads
 
-  async findDoc(pk: string): Promise<DocType | null> {
+  async get(key: Key): Promise<Doc | null> {
     const rows = await this.host.read({
-      sql: `SELECT ${quoteIdent(DATA_COLUMN)} AS d FROM ${this.table} WHERE ${this.pk} = ?`,
-      params: [String(pk)],
+      sql: `SELECT ${this.data} AS d FROM ${this.table} WHERE ${this.pk} = ?`,
+      params: [this.def.keyParam(key)],
     });
     return rows.length ? JSON.parse(rows[0].d) : null;
   }
 
-  async findDocs(query: Query): Promise<DocType[]> {
+  async find(query?: Query<Doc>): Promise<Doc[]> {
     return this.parseRows(await this.host.read(selectStatement(this.def, this.compile(query))));
   }
 
-  /** Order follows the ids' storage order, not `ids`. */
-  async findDocsByIds(ids: string[]): Promise<DocType[]> {
-    const docs: DocType[] = [];
-    for (const part of chunk(ids.map(String), IDS_PER_STATEMENT)) {
+  async findOne(query?: Query<Doc>): Promise<Doc | null> {
+    return (await this.find({ ...query, limit: 1 }))[0] ?? null;
+  }
+
+  /** Order follows the keys' storage order, not `keys`. */
+  async findByIds(keys: Key[]): Promise<Doc[]> {
+    const docs: Doc[] = [];
+    for (const part of chunk(
+      keys.map((key) => this.def.keyParam(key)),
+      IDS_PER_STATEMENT
+    )) {
       const rows = await this.host.read({
-        sql: `SELECT ${quoteIdent(DATA_COLUMN)} AS d FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
+        sql: `SELECT ${this.data} AS d FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
         params: part,
       });
       for (const doc of this.parseRows(rows)) docs.push(doc);
@@ -96,46 +235,47 @@ export class SqlCollection<DocType> {
     return docs;
   }
 
-  async countDocs(query: Query): Promise<number> {
+  /** Counts every match. `limit`, `skip` and cursors are ignored. */
+  async count(query?: Pick<Query<Doc>, 'selector'>): Promise<number> {
     const { where, params } = compileSelector(this.def, query?.selector);
     const rows = await this.host.read({ sql: `SELECT COUNT(*) AS c FROM ${this.table} WHERE ${where}`, params });
     return Number(rows[0]?.c || 0);
   }
 
-  subscribe(
-    query: Query,
-    observer: Observer<DocType>,
-    onError?: SubscribeErrorHandler,
-    options?: SqlSubscribeOptions
-  ): Subscription {
+  /**
+   * The cursor of a document under a sort: what `startAfter` takes to continue right after it.
+   * `find({ ...query, startAfter: tasks.cursorOf(lastRow, query.sort) })` is the next page.
+   */
+  cursorOf(doc: Doc, sort?: Query<Doc>['sort']): unknown[] {
+    return this.compile({ sort }).cursorOf(doc);
+  }
+
+  /** A live query. Nothing runs until it is subscribed to. */
+  live(query?: Query<Doc>, options?: LiveOptions): Live<Doc> {
     const compiled = this.compile(query);
-    const liveQuery = new LiveQuery(
-      this.host,
-      compiled,
-      selectStatement(this.def, compiled),
-      this.def.primaryPath,
-      observer as (docs: any[]) => void,
-      onError,
-      { throttleMs: options?.throttleMs, verify: options?.verify }
-    );
-    this.liveQueries.add(liveQuery);
-    liveQuery.start();
-    return {
-      unsubscribe: () => {
+    const select = selectStatement(this.def, compiled);
+    return new LiveHandle<Doc>(
+      (onDocs, onError) => {
+        const liveQuery = new LiveQuery(this.host, compiled, select, this.def.primaryPath, onDocs, onError, options);
+        this.liveQueries.add(liveQuery);
+        liveQuery.start();
+        return liveQuery;
+      },
+      (liveQuery) => {
         liveQuery.stop();
         this.liveQueries.delete(liveQuery);
-      },
-    };
+      }
+    );
   }
 
   // ------------------------------------------------------------------ writes
 
-  async addDoc(doc: Partial<DocType>): Promise<void> {
-    await this.addDocs([doc as DocType]);
+  /** Inserts the document, or replaces the one with the same primary key. */
+  async upsert(doc: Doc): Promise<void> {
+    await this.bulkUpsert([doc]);
   }
 
-  /** Upsert: a document that exists is replaced whole. */
-  async addDocs(docs: DocType[]): Promise<void> {
+  async bulkUpsert(docs: Doc[]): Promise<void> {
     if (!docs.length) return;
     const batchParams: SqlValue[][] = [];
     const written: { key: string; raw: string }[] = [];
@@ -145,65 +285,114 @@ export class SqlCollection<DocType> {
       batchParams.push(this.def.upsertParams(doc, raw));
       written.push({ key: String(doc[this.def.primaryPath]), raw });
     }
-    await this.host.write({
-      collection: this.def.name,
-      statements: [{ sql: this.def.upsertSql(), batchParams }],
-      finish: () => {
-        if (!this.watched) return { value: undefined };
-        const changes: ChangeMap = new Map();
-        // Parsed from what was stored, never the caller's object: observers must not see later edits.
-        written.forEach(({ key, raw }) => changes.set(key, { raw, doc: JSON.parse(raw) }));
-        return { changes, value: undefined };
-      },
-    });
+    await this.host.write(
+      this.op({
+        keys: this.def.hasComputed ? written.map((w) => w.key) : undefined,
+        statements: [{ sql: this.def.upsertSql(), batchParams }],
+        finish: () => ({ changes: this.changesFromWritten(written), value: undefined }),
+      })
+    );
   }
 
-  /** Shallow merge of `patch` into the stored document. */
-  async updateDoc(pk: string, patch: Partial<DocType>): Promise<boolean> {
+  /** Shallow merge of `patch` into the stored document. Resolves to whether the document exists. */
+  async patch(key: Key, patch: Partial<Doc>): Promise<boolean> {
+    const fields = Object.keys(patch || {}).filter(
+      (field) => (patch as any)[field] !== undefined && field !== this.def.primaryPath
+    );
+    if (!fields.length) return (await this.get(key)) !== null;
+    const keyParam = this.def.keyParam(key);
+    if (this.def.hasComputed) {
+      let written: { key: string; raw: string }[] = [];
+      return this.host.write<boolean>(
+        this.op({
+          keys: [String(keyParam)],
+          prepare: {
+            reads: [{ sql: `SELECT ${this.data} AS d FROM ${this.table} WHERE ${this.pk} = ?`, params: [keyParam] }],
+            build: ([rows]) => {
+              written = [];
+              if (!rows.length) return [];
+              const doc = { ...JSON.parse(rows[0].d) };
+              fields.forEach((field) => (doc[field] = (patch as any)[field]));
+              const raw = JSON.stringify(doc);
+              written = [{ key: String(keyParam), raw }];
+              return [{ sql: this.def.upsertSql(), params: this.def.upsertParams(doc, raw) }];
+            },
+          },
+          finish: () => ({ changes: this.changesFromWritten(written), value: written.length > 0 }),
+        })
+      );
+    }
     const pairs: SqlValue[] = [];
     const columnSets: string[] = [];
     const columnParams: SqlValue[] = [];
-    Object.keys(patch || {}).forEach((key) => {
-      const value = (patch as any)[key];
-      if (value === undefined || key === this.def.primaryPath) return;
-      pairs.push(`$."${key.replace(/"/g, '\\"')}"`, JSON.stringify(value));
-      if (this.def.isColumn(key)) {
-        columnSets.push(`${quoteIdent(key)} = ?`);
+    fields.forEach((field) => {
+      const value = (patch as any)[field];
+      pairs.push(`$."${field.replace(/"/g, '\\"')}"`, JSON.stringify(value));
+      if (this.def.isColumn(field)) {
+        columnSets.push(`${quoteIdent(field)} = ?`);
         columnParams.push(toSqlValue(value));
       }
     });
-    if (!pairs.length) return (await this.findDoc(pk)) !== null;
-    const data = quoteIdent(DATA_COLUMN);
-    const jsonSet = `json_set(${data}${', ?, json(?)'.repeat(pairs.length / 2)})`;
-    const sets = [`${data} = ${jsonSet}`, ...columnSets];
-    return this.host.write<boolean>({
-      collection: this.def.name,
-      statements: [
-        {
-          sql: `UPDATE ${this.table} SET ${sets.join(', ')} WHERE ${this.pk} = ? RETURNING ${this.pk} AS k, ${data} AS d`,
-          params: [...pairs, ...columnParams, String(pk)],
-        },
-      ],
-      finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.length > 0 }),
-    });
+    const jsonSet = `json_set(${this.data}${', ?, json(?)'.repeat(pairs.length / 2)})`;
+    const sets = [`${this.data} = ${jsonSet}`, ...columnSets];
+    return this.host.write<boolean>(
+      this.op({
+        statements: [
+          {
+            sql: `UPDATE ${this.table} SET ${sets.join(', ')} WHERE ${this.pk} = ? RETURNING ${this.pk} AS k, ${this.data} AS d`,
+            params: [...pairs, ...columnParams, keyParam],
+          },
+        ],
+        finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.length > 0 }),
+      })
+    );
   }
 
-  /** Mongo-style update of every match. Supports `$set`, `$unset` and `$inc`. */
-  async updateDocs(query: Query, updateQuery: UpdateQuery<DocType>): Promise<DocType[]> {
-    const update: any = updateQuery || {};
-    const data = quoteIdent(DATA_COLUMN);
+  /** Mongo-style update of every match: `$set`, `$unset` and `$inc`. Resolves to the updated documents. */
+  async update(query: Query<Doc>, update: UpdateQuery<Doc>): Promise<Doc[]> {
+    const ops: any = update || {};
+    Object.keys(ops).forEach((op) => {
+      if (op !== '$set' && op !== '$unset' && op !== '$inc') {
+        throw new SqliveQueryError(`update operator ${op} is not supported`);
+      }
+      if (Object.keys(ops[op] || {}).includes(this.def.primaryPath)) {
+        throw new SqliveQueryError('cannot update the primary key');
+      }
+    });
+    if (!Object.keys(ops).some((op) => Object.keys(ops[op] || {}).length)) return [];
+    if (this.def.hasComputed) {
+      let written: { key: string; raw: string }[] = [];
+      return this.host.write<Doc[]>(
+        this.op({
+          prepare: {
+            reads: [selectStatement(this.def, this.compile(query))],
+            build: ([rows]) => {
+              written = [];
+              const batchParams = rows.map((row) => {
+                const doc = applyUpdate(JSON.parse(row.d), ops);
+                const raw = JSON.stringify(doc);
+                written.push({ key: String(row.k), raw });
+                return this.def.upsertParams(doc, raw);
+              });
+              return batchParams.length ? [{ sql: this.def.upsertSql(), batchParams }] : [];
+            },
+          },
+          finish: () => ({
+            changes: this.changesFromWritten(written),
+            value: written.map((w) => JSON.parse(w.raw)),
+          }),
+        })
+      );
+    }
+    const data = this.data;
     const setPairs: string[] = [];
     const setParams: SqlValue[] = [];
     const removePaths: string[] = [];
     const columnSets: string[] = [];
     const columnParams: SqlValue[] = [];
-    Object.keys(update).forEach((op) => {
-      const fields = update[op] || {};
-      if (op !== '$set' && op !== '$unset' && op !== '$inc') {
-        throw new SqlDBQueryError(`update operator ${op} is not supported`);
-      }
+    (['$set', '$inc', '$unset'] as const).forEach((op) => {
+      const fields = ops[op] || {};
       Object.keys(fields).forEach((field) => {
-        if (field === this.def.primaryPath) throw new SqlDBQueryError('cannot update the primary key');
         const path = jsonPathLiteral(field.split('.'));
         const isColumn = !field.includes('.') && this.def.isColumn(field);
         const value = fields[field];
@@ -230,47 +419,51 @@ export class SqlCollection<DocType> {
     let dataExpr = data;
     if (setPairs.length) dataExpr = `json_set(${dataExpr}, ${setPairs.join(', ')})`;
     if (removePaths.length) dataExpr = `json_remove(${dataExpr}, ${removePaths.join(', ')})`;
-    if (dataExpr === data) return [];
     const { sql: where, params: whereParams } = this.matchClause(query);
-    return this.host.write<DocType[]>({
-      collection: this.def.name,
-      statements: [
-        {
-          sql:
-            `UPDATE ${this.table} SET ${[`${data} = ${dataExpr}`, ...columnSets].join(', ')} ` +
-            `WHERE ${where} RETURNING ${this.pk} AS k, ${data} AS d`,
-          params: [...setParams, ...columnParams, ...whereParams],
-        },
-      ],
-      finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: this.parseRows(rows) }),
-    });
+    return this.host.write<Doc[]>(
+      this.op({
+        statements: [
+          {
+            sql:
+              `UPDATE ${this.table} SET ${[`${data} = ${dataExpr}`, ...columnSets].join(', ')} ` +
+              `WHERE ${where} RETURNING ${this.pk} AS k, ${data} AS d`,
+            params: [...setParams, ...columnParams, ...whereParams],
+          },
+        ],
+        finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: this.parseRows(rows) }),
+      })
+    );
   }
 
-  async removeDoc(pk: string): Promise<void> {
-    await this.removeDocsByIds([pk]);
+  async remove(key: Key): Promise<void> {
+    await this.removeByIds([key]);
   }
 
-  async removeDocsByIds(ids: string[]): Promise<void> {
-    if (!ids.length) return;
-    const statements = chunk(ids.map(String), IDS_PER_STATEMENT).map((part) => ({
+  async removeByIds(keys: Key[]): Promise<void> {
+    if (!keys.length) return;
+    const params = keys.map((key) => this.def.keyParam(key));
+    const statements = chunk(params, IDS_PER_STATEMENT).map((part) => ({
       sql: `DELETE FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)}) RETURNING ${this.pk} AS k`,
       params: part,
     }));
-    await this.host.write({
-      collection: this.def.name,
-      statements,
-      finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
-    });
+    await this.host.write(
+      this.op({
+        keys: this.def.hasComputed ? params.map(String) : undefined,
+        statements,
+        finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
+      })
+    );
   }
 
-  /** Removes every match. `limit`/`skip` narrow it like a find would; without them, all of them go. */
-  async removeDocs(query: Query): Promise<void> {
+  /** Removes every match. `limit`/`skip` narrow it like a find would; an empty query removes everything. */
+  async removeWhere(query?: Query<Doc>): Promise<void> {
     const { sql: where, params } = this.matchClause(query);
-    await this.host.write({
-      collection: this.def.name,
-      statements: [{ sql: `DELETE FROM ${this.table} WHERE ${where} RETURNING ${this.pk} AS k`, params }],
-      finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
-    });
+    await this.host.write(
+      this.op({
+        statements: [{ sql: `DELETE FROM ${this.table} WHERE ${where} RETURNING ${this.pk} AS k`, params }],
+        finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
+      })
+    );
   }
 
   // ------------------------------------------------------------------ helpers
@@ -279,11 +472,19 @@ export class SqlCollection<DocType> {
    * WHERE clause for a write that targets a query's matches. SQLite has no LIMIT on UPDATE/DELETE
    * in its default build, so a limited query goes through a sub-select on the primary key.
    */
-  private matchClause(query: Query): { sql: string; params: SqlValue[] } {
+  private matchClause(query: Query<Doc> | undefined): { sql: string; params: SqlValue[] } {
     const compiled = this.compile(query);
     if (compiled.limit === undefined && !compiled.skip) return { sql: compiled.where, params: compiled.params };
     const inner = selectStatement(this.def, compiled);
     return { sql: `${this.pk} IN (SELECT k FROM (${inner.sql}))`, params: inner.params || [] };
+  }
+
+  private changesFromWritten(written: { key: string; raw: string }[]): ChangeMap | undefined {
+    if (!this.watched || !written.length) return undefined;
+    const changes: ChangeMap = new Map();
+    // Parsed from what was stored, never the caller's object: observers must not see later edits.
+    written.forEach(({ key, raw }) => changes.set(key, { raw, doc: JSON.parse(raw) }));
+    return changes;
   }
 
   private changesFromRows(rows: SqlRow[]): ChangeMap | undefined {

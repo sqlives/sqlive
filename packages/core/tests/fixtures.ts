@@ -1,52 +1,39 @@
-import type { SqlJsonSchema } from '../src';
+import { defineCollection, fromJsonSchema, t } from '../src';
+import type { DocOf } from '../src';
 
-/** Sorts newest first as a plain ascending string: the timestamp counted down, then the id. */
-export const sortKey = (timestamp: number, id: number): string =>
-  `${String(9_999_999_999_999 - timestamp).padStart(13, '0')}:${String(id).padStart(10, '0')}`;
-
-/** A chat inbox: the list is sorted by latest activity and filtered by nested and array fields. */
-export const inboxSchema: SqlJsonSchema = {
-  version: 0,
-  primaryKey: 'pk',
-  type: 'object',
-  properties: {
-    pk: { type: 'string', maxLength: 32 },
-    id: { type: 'integer' },
-    company_id: { type: 'integer' },
-    is_block: { type: 'boolean' },
-    sort_timestamp: { type: 'integer' },
-    sort_key: { type: 'string', maxLength: 24 },
-    full_name: { type: 'string' },
-    is_read: { type: 'boolean' },
-    have_phone: { type: 'boolean' },
-    sentiment_score: { type: 'integer' },
-    seller: { type: ['object', 'null'], properties: { id: { type: 'integer' } } },
-    segment: { type: 'object', properties: { id: { type: 'integer' } } },
-    tags: { type: 'array', items: { type: 'object', properties: { id: { type: 'integer' } } } },
-    channel_keys: { type: 'array', items: { type: 'string' } },
+/** An issue tracker task: listed by latest activity, filtered by nested and array fields. */
+export const tasks = defineCollection({
+  fields: {
+    id: t.int(),
+    project_id: t.int(),
+    archived: t.boolean(),
+    updated_at: t.int(),
+    title: t.string(),
+    status: t.string<'open' | 'review' | 'done'>(),
+    priority: t.int().column(),
+    unread: t.boolean(),
+    starred: t.boolean().optional(),
+    assignee: t.object({ id: t.int() }).nullable(),
+    milestone: t.object({ id: t.int() }).optional(),
+    labels: t.array(t.object({ id: t.int() })),
+    watcher_keys: t.array(t.string()),
   },
-  required: ['pk', 'id', 'company_id'],
+  primaryKey: 'id',
   indexes: [
-    ['company_id', 'is_block', 'sort_key'],
-    ['company_id', 'sort_timestamp'],
+    ['project_id', 'archived', 'updated_at'],
+    ['project_id', 'status', 'updated_at'],
   ],
-};
+});
+export type Task = DocOf<typeof tasks>;
 
-export const messageSchema: SqlJsonSchema = {
-  version: 0,
-  primaryKey: 'pk',
-  type: 'object',
-  properties: {
-    pk: { type: 'string', maxLength: 32 },
-    inbox_id: { type: 'integer' },
-    sort_timestamp_desc: { type: 'integer' },
-    text: { type: 'string' },
-  },
-  required: ['pk', 'inbox_id'],
-  indexes: [['inbox_id', 'sort_timestamp_desc']],
-};
+export const comments = defineCollection({
+  fields: { id: t.string(), task_id: t.int(), created_at: t.int(), body: t.string() },
+  primaryKey: 'id',
+  indexes: [['task_id', 'created_at']],
+});
 
-export const taskSchema: SqlJsonSchema = {
+/** Written as a JSON schema, the way an RxDB collection would be. */
+export const jobs = fromJsonSchema({
   version: 0,
   primaryKey: 'id',
   type: 'object',
@@ -54,11 +41,25 @@ export const taskSchema: SqlJsonSchema = {
     id: { type: 'string', maxLength: 64 },
     name: { type: 'string', maxLength: 64 },
     status: { type: 'string', maxLength: 16 },
-    next_attempt_timestamp: { type: 'integer' },
-    kwargs: { type: 'object' },
+    run_at: { type: 'integer' },
+    args: { type: 'object' },
   },
   required: ['id', 'name'],
-  indexes: [['name', 'status', 'next_attempt_timestamp']],
-};
+  indexes: [['name', 'status', 'run_at']],
+});
 
-export const schemas = { inboxes: inboxSchema, messages: messageSchema, tasks: taskSchema };
+/** A collection with a computed column: contacts are searched by a folded name they do not store. */
+export const contacts = defineCollection({
+  fields: {
+    id: t.int(),
+    name: t.string(),
+    visits: t.int(),
+    tags: t.array(t.string()),
+    name_key: t.computed(t.string(), (doc: { name: string }) => doc.name.trim().toLowerCase()),
+    tag_count: t.computed(t.int(), (doc: { tags: string[] }) => doc.tags.length),
+  },
+  primaryKey: 'id',
+  indexes: [['name_key']],
+});
+
+export const collections = { tasks, comments, jobs, contacts };
