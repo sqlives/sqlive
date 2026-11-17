@@ -1,5 +1,15 @@
-import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
-import type { PathInfo, TableDef } from './table';
+import {
+  DATA_COLUMN,
+  eachElement,
+  getPath,
+  jsonPathLiteral,
+  quoteIdent,
+  SIDE_KEY,
+  SIDE_VALUE,
+  sideOrderColumn,
+  toSqlValue,
+} from './table';
+import type { MultiIndex, PathInfo, TableDef } from './table';
 import { SqliveQueryError } from './types';
 import type { Query, SqlStatement, SqlValue } from './types';
 
@@ -174,8 +184,11 @@ const scalarSql = (expr: string, op: Op, value: any, params: SqlValue[]): string
 };
 
 const arraySql = (info: Extract<PathInfo, { kind: 'array' }>, op: Op, value: any, params: SqlValue[]): string => {
-  const source = `json_each(${DATA}, ${jsonPathLiteral(info.arrayPath)})`;
-  const element = info.elementPath.length ? `json_extract(value, ${jsonPathLiteral(info.elementPath)})` : 'value';
+  // An indexed array keeps its values in a small column of their own: far less to parse than the document.
+  const column = info.multi && quoteIdent(info.multi.column);
+  const source = column ? `json_each(${column})` : `json_each(${DATA}, ${jsonPathLiteral(info.arrayPath)})`;
+  const element =
+    !column && info.elementPath.length ? `json_extract(value, ${jsonPathLiteral(info.elementPath)})` : 'value';
   const any = (cond: string) => `EXISTS (SELECT 1 FROM ${source} WHERE ${cond})`;
   const none = (cond: string) => `NOT EXISTS (SELECT 1 FROM ${source} WHERE ${cond})`;
   const isNull = (v: any) => v === null || v === undefined;
@@ -207,42 +220,66 @@ const arraySql = (info: Extract<PathInfo, { kind: 'array' }>, op: Op, value: any
       return value ? any(`${element} IS NOT NULL`) : none(`${element} IS NOT NULL`);
     case 'size':
       params.push(toSqlValue(value));
-      return `COALESCE(json_array_length(${DATA}, ${jsonPathLiteral(info.arrayPath)}), 0) = ?`;
+      return column
+        ? `COALESCE(json_array_length(${column}), 0) = ?`
+        : `COALESCE(json_array_length(${DATA}, ${jsonPathLiteral(info.arrayPath)}), 0) = ?`;
   }
 };
 
-const nodeSql = (node: Node, params: SqlValue[]): string => {
+type FieldNode = Extract<Node, { type: 'field' }>;
+
+const notNull = (value: any): boolean => value !== null && value !== undefined;
+
+/** The values of an `=` or `IN` condition when none of them is null: the forms an index can serve. */
+const listedValues = (node: Node): any[] | undefined => {
+  if (node.type !== 'field') return undefined;
+  if (node.op === 'eq' && notNull(node.value)) return [node.value];
+  if (node.op === 'in' && node.value.length && node.value.every(notNull)) return [...new Set<any>(node.value)];
+  return undefined;
+};
+
+const multiOf = (node: Node): MultiIndex | undefined =>
+  node.type === 'field' && node.info.kind === 'array' && listedValues(node) ? node.info.multi : undefined;
+
+const conjunctsOf = (node: Node): Node[] => (node.type === 'and' ? node.items : [node]);
+
+/**
+ * `side` is one top-level condition on an indexed array, to be answered from the index's own table
+ * instead of row by row. Only worth it when every match is wanted anyway (a count, an unlimited
+ * find); a sorted, limited list is planned separately, see {@link planSelect}.
+ */
+const nodeSql = (node: Node, params: SqlValue[], table: TableDef, side?: Node): string => {
+  const each = (items: Node[]) => items.map((n) => nodeSql(n, params, table, side));
   switch (node.type) {
     case 'and':
-      return node.items.length ? `(${node.items.map((n) => nodeSql(n, params)).join(' AND ')})` : '1';
+      return node.items.length ? `(${each(node.items).join(' AND ')})` : '1';
     case 'or':
-      return node.items.length ? `(${node.items.map((n) => nodeSql(n, params)).join(' OR ')})` : '0';
+      return node.items.length ? `(${each(node.items).join(' OR ')})` : '0';
     case 'nor':
-      return node.items.length ? `NOT (${node.items.map((n) => nodeSql(n, params)).join(' OR ')})` : '1';
+      return node.items.length ? `NOT (${each(node.items).join(' OR ')})` : '1';
     case 'not':
       // NULL counts as "did not match", so a missing field satisfies $not as it does in Mongo.
-      return `NOT COALESCE(${nodeSql(node.item, params)}, 0)`;
-    case 'field':
+      return `NOT COALESCE(${nodeSql(node.item, params, table)}, 0)`;
+    case 'field': {
+      const multi = node === side ? multiOf(node) : undefined;
+      if (multi) {
+        const values = listedValues(node)!;
+        values.forEach((value) => params.push(toSqlValue(value)));
+        return (
+          `${quoteIdent(table.primaryPath)} IN (SELECT ${SIDE_KEY} FROM ${quoteIdent(multi.table)} ` +
+          `WHERE ${SIDE_VALUE} IN (${values.map(() => '?').join(', ')}))`
+        );
+      }
       return node.info.kind === 'array'
         ? arraySql(node.info, node.op, node.value, params)
         : scalarSql(scalarExpr(node.info), node.op, node.value, params);
+    }
   }
 };
 
 // ---------------------------------------------------------------------------------------------
 // JS — the same semantics, evaluated on the stored document
 // ---------------------------------------------------------------------------------------------
-
-const getPath = (value: any, path: string[]): any => {
-  let current = value;
-  for (const key of path) {
-    if (current === null || current === undefined || typeof current !== 'object' || Array.isArray(current)) {
-      return undefined;
-    }
-    current = current[key];
-  }
-  return current;
-};
 
 /** What SQLite would see: booleans as 0/1, missing as NULL, objects as their JSON text. */
 const normalize = (value: any): any => {
@@ -293,16 +330,9 @@ const scalarMatch = (actual: any, op: Op, value: any): boolean => {
   }
 };
 
-/** Elements the way json_each yields them: an array's items, an object's values, a scalar itself. */
-const eachElement = (value: any): any[] => {
-  if (value === undefined || value === null) return [];
-  if (Array.isArray(value)) return value;
-  if (typeof value === 'object') return Object.keys(value).map((k) => value[k]);
-  return [value];
-};
-
 const arrayMatch = (doc: any, info: Extract<PathInfo, { kind: 'array' }>, op: Op, value: any): boolean => {
-  const raw = getPath(doc, info.arrayPath);
+  const compute = info.multi?.compute;
+  const raw = compute ? compute(doc) : getPath(doc, info.arrayPath);
   const elements = eachElement(raw).map((e) => normalize(info.elementPath.length ? getPath(e, info.elementPath) : e));
   const isNull = (v: any) => v === null || v === undefined;
   const anyNotNull = elements.some((e) => e !== null);
@@ -379,6 +409,8 @@ export type CompiledQuery = {
   orderBy: string;
   limit?: number;
   skip: number;
+  /** A statement that answers the query faster than the plain `WHERE ... ORDER BY ... LIMIT`. */
+  plan?: SqlStatement;
   match: (doc: any) => boolean;
   /** Same order as the SQL ORDER BY, primary key last as the tie-break. */
   compare: (a: any, b: any) => number;
@@ -389,61 +421,192 @@ export type CompiledQuery = {
 export const compileSelector = (table: TableDef, selector: any) => {
   const node = parseSelector(table, selector);
   const params: SqlValue[] = [];
-  const where = nodeSql(node, params);
+  const where = nodeSql(node, params, table, conjunctsOf(node).find(multiOf));
   return { where, params, match: nodeMatcher(table, node) };
 };
 
-type SortPart = { isKey: boolean; expr: string; desc: boolean; read: (doc: any) => unknown };
+type SortPart = {
+  isKey: boolean;
+  /** Set when the term is a column. */
+  field?: string;
+  expr: string;
+  desc: boolean;
+  read: (doc: any) => unknown;
+};
+
+type Cursor = { parts: SortPart[]; expected: any[]; inclusive: boolean };
 
 /**
  * A cursor: rows that sort after (or at) the given values. With one direction throughout it is a
  * row-value comparison, `(a, b, pk) > (?, ?, ?)`, which SQLite turns into a range on an index that
  * leads with those columns. Mixed directions fall back to the equivalent chain of ORs.
  */
-const compileCursor = (parts: SortPart[], values: unknown[], inclusive: boolean) => {
-  if (values.length > parts.length) {
-    throw new SqliveQueryError(`cursor has ${values.length} values for ${parts.length} sort terms`);
-  }
-  if (!values.length) return undefined;
-  const used = parts.slice(0, values.length);
-  const expected = values.map(normalize);
-  const params: SqlValue[] = [];
-  let sql: string;
-  if (used.every((part) => part.desc === used[0].desc)) {
-    const sign = `${used[0].desc ? '<' : '>'}${inclusive ? '=' : ''}`;
-    const exprs = used.map((part) => part.expr).join(', ');
-    sql = used.length === 1 ? `${exprs} ${sign} ?` : `(${exprs}) ${sign} (${used.map(() => '?').join(', ')})`;
+const cursorSql = (cursor: Cursor, params: SqlValue[], exprOf: (part: SortPart) => string): string => {
+  const { parts, expected, inclusive } = cursor;
+  if (parts.every((part) => part.desc === parts[0].desc)) {
+    const sign = `${parts[0].desc ? '<' : '>'}${inclusive ? '=' : ''}`;
+    const exprs = parts.map(exprOf).join(', ');
     expected.forEach((value) => params.push(toSqlValue(value)));
-  } else {
-    const branches = used.map((part, i) => {
-      const terms = used.slice(0, i).map((prefix, j) => {
-        params.push(toSqlValue(expected[j]));
-        return `${prefix.expr} = ?`;
-      });
-      params.push(toSqlValue(expected[i]));
-      const last = i === used.length - 1;
-      terms.push(`${part.expr} ${part.desc ? '<' : '>'}${last && inclusive ? '=' : ''} ?`);
-      return `(${terms.join(' AND ')})`;
-    });
-    sql = `(${branches.join(' OR ')})`;
+    return parts.length === 1 ? `${exprs} ${sign} ?` : `(${exprs}) ${sign} (${parts.map(() => '?').join(', ')})`;
   }
-  // A null on either side makes the comparison null in SQL, which is "no match".
-  const match = (doc: any): boolean => {
-    for (let i = 0; i < used.length; i++) {
-      const actual = normalize(used[i].read(doc));
+  const branches = parts.map((part, i) => {
+    const terms = parts.slice(0, i).map((prefix, j) => {
+      params.push(toSqlValue(expected[j]));
+      return `${exprOf(prefix)} = ?`;
+    });
+    params.push(toSqlValue(expected[i]));
+    const last = i === parts.length - 1;
+    terms.push(`${exprOf(part)} ${part.desc ? '<' : '>'}${last && inclusive ? '=' : ''} ?`);
+    return `(${terms.join(' AND ')})`;
+  });
+  return `(${branches.join(' OR ')})`;
+};
+
+// A null on either side makes the comparison null in SQL, which is "no match".
+const cursorMatch =
+  ({ parts, expected, inclusive }: Cursor) =>
+  (doc: any): boolean => {
+    for (let i = 0; i < parts.length; i++) {
+      const actual = normalize(parts[i].read(doc));
       if (actual === null || expected[i] === null) return false;
       const c = compareSqlValues(actual, expected[i]);
-      if (c !== 0) return used[i].desc ? c < 0 : c > 0;
+      if (c !== 0) return parts[i].desc ? c < 0 : c > 0;
     }
     return inclusive;
   };
-  return { sql, params, match };
+
+/** Above this many values an `IN` is left to a single scan: the branches would cost more than they save. */
+const MAX_BRANCHES = 16;
+
+const sameList = (a: string[], b: string[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/**
+ * A faster statement for a sorted, limited list, when the selector allows one.
+ *
+ * SQLite reads a page in index order and stops at LIMIT only when one index covers the equalities
+ * and the sort together. Two common filters break that: "any of these values" (`IN`) in front of
+ * the sort column, and a condition on an array. Both are answered here the same way: one ordered,
+ * limited read per value, each stopping after a page, merged and cut to a page again. So the cost
+ * follows the page size and the number of values, not the number of matching rows.
+ *
+ * - An `IN` on a column: one branch per value over the collection's own index, when an index
+ *   exists of the form (equalities..., that column, sort...).
+ * - A condition on an indexed array: branches over the array index's table, when its `orderBy` is
+ *   (equalities..., sort...). The remaining conditions are checked on each row it yields.
+ *
+ * The first condition that qualifies, in the order the selector lists them, drives the query.
+ */
+const planSelect = (
+  table: TableDef,
+  conjuncts: Node[],
+  sortParts: SortPart[],
+  cursor: Cursor | undefined,
+  limit: number,
+  skip: number
+): SqlStatement | undefined => {
+  const desc = sortParts[0].desc;
+  if (!sortParts[sortParts.length - 1].isKey) return undefined;
+  if (!sortParts.every((part) => part.field !== undefined && part.desc === desc)) return undefined;
+  const sortFields = sortParts.slice(0, -1).map((part) => part.field!);
+  const equal = new Map<string, FieldNode>();
+  conjuncts.forEach((node) => {
+    if (node.type !== 'field' || node.info.kind !== 'column' || node.op !== 'eq' || !notNull(node.value)) return;
+    if (!equal.has(node.info.field)) equal.set(node.info.field, node);
+  });
+  /** How many leading fields equalities pin, such that the fields after them are exactly the sort. */
+  const pinned = (fields: string[]): number | undefined => {
+    for (let j = 0; j <= fields.length; j++) {
+      if (sameList(fields.slice(j), sortFields)) return j;
+      if (!equal.has(fields[j])) return undefined;
+    }
+    return undefined;
+  };
+  const main = quoteIdent(table.name);
+  const key = quoteIdent(table.primaryPath);
+  const dir = desc ? 'DESC' : 'ASC';
+  const page = limit + skip;
+
+  type Branch = { sql: string; params: SqlValue[] };
+  /** Merges the pages of every branch and fetches the documents of the rows that make the cut. */
+  const merge = (branches: Branch[], distinct: boolean): SqlStatement => {
+    const union = branches.map((b) => `SELECT * FROM (${b.sql})`).join(distinct ? ' UNION ' : ' UNION ALL ');
+    const order = sortParts.map((part, i) => `${part.isKey ? 'u.k' : `u.s${i}`} ${dir}`).join(', ');
+    return {
+      sql:
+        `SELECT t.${key} AS k, t.${DATA} AS d FROM (${union}) AS u CROSS JOIN ${main} AS t ON t.${key} = u.k ` +
+        `ORDER BY ${order} LIMIT ? OFFSET ?`,
+      params: [...branches.flatMap((b) => b.params), limit, skip],
+    };
+  };
+
+  for (const driver of conjuncts) {
+    const values = listedValues(driver);
+    if (driver.type !== 'field' || !values || values.length > MAX_BRANCHES) continue;
+    const multi = multiOf(driver);
+    if (multi) {
+      const pins = pinned(multi.orderBy);
+      if (pins === undefined) continue;
+      const pinNodes = multi.orderBy.slice(0, pins).map((field) => equal.get(field)!);
+      const rest = conjuncts.filter((node) => node !== driver && !pinNodes.includes(node as FieldNode));
+      const side = quoteIdent(multi.table);
+      const exprOf = (part: SortPart) =>
+        `s.${part.isKey ? SIDE_KEY : sideOrderColumn(multi.orderBy.indexOf(part.field!))}`;
+      const order = sortParts.map((part) => `${exprOf(part)} ${dir}`).join(', ');
+      const single = values.length === 1;
+      const joined = single || rest.length > 0;
+      const from = `${side} AS s${joined ? ` CROSS JOIN ${main} AS t ON t.${key} = s.${SIDE_KEY}` : ''}`;
+      const branches = values.map((value): Branch => {
+        const params: SqlValue[] = [toSqlValue(value)];
+        const terms = [`s.${SIDE_VALUE} = ?`];
+        pinNodes.forEach((node, i) => {
+          params.push(toSqlValue(node.value));
+          terms.push(`s.${sideOrderColumn(i)} = ?`);
+        });
+        if (cursor) terms.push(cursorSql(cursor, params, exprOf));
+        rest.forEach((node) => terms.push(nodeSql(node, params, table)));
+        const columns = single
+          ? `t.${key} AS k, t.${DATA} AS d`
+          : sortParts.map((part, i) => `${exprOf(part)} AS ${part.isKey ? 'k' : `s${i}`}`).join(', ');
+        const tail = single ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
+        params.push(...(single ? [limit, skip] : [page]));
+        return { sql: `SELECT ${columns} FROM ${from} WHERE ${terms.join(' AND ')} ORDER BY ${order} ${tail}`, params };
+      });
+      // A document holding two of the values comes out of two branches.
+      return single ? branches[0] : merge(branches, true);
+    }
+    if (driver.info.kind !== 'column' || driver.op !== 'in' || values.length < 2) continue;
+    const field = driver.info.field;
+    const usable = table.indexes.some((index) => {
+      const fields = index.slice(0, -1);
+      const at = fields.indexOf(field);
+      return at >= 0 && fields.slice(0, at).every((f) => equal.has(f)) && sameList(fields.slice(at + 1), sortFields);
+    });
+    if (!usable) continue;
+    const rest = conjuncts.filter((node) => node !== driver);
+    const order = sortParts.map((part) => `${part.expr} ${dir}`).join(', ');
+    const columns = sortParts.map((part, i) => `${part.expr} AS ${part.isKey ? 'k' : `s${i}`}`).join(', ');
+    const branches = values.map((value): Branch => {
+      const params: SqlValue[] = [toSqlValue(value)];
+      const terms = [`${quoteIdent(field)} = ?`];
+      rest.forEach((node) => terms.push(nodeSql(node, params, table)));
+      if (cursor) terms.push(cursorSql(cursor, params, (part) => part.expr));
+      params.push(page);
+      return { sql: `SELECT ${columns} FROM ${main} WHERE ${terms.join(' AND ')} ORDER BY ${order} LIMIT ?`, params };
+    });
+    return merge(branches, false);
+  }
+  return undefined;
 };
 
 export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
-  const selector = compileSelector(table, query.selector);
-  let { where, match } = selector;
-  const params = selector.params;
+  const node = parseSelector(table, query.selector);
+  const conjuncts = conjunctsOf(node);
+  const limit = query.limit === undefined || query.limit === null ? undefined : query.limit;
+  const skip = query.skip || 0;
+  const params: SqlValue[] = [];
+  // With no limit every match is read anyway, so an array condition can start from its index.
+  let where = nodeSql(node, params, table, limit === undefined ? conjuncts.find(multiOf) : undefined);
+  let match = nodeMatcher(table, node);
   const sortParts: SortPart[] = [];
   (query.sort || []).forEach((entry: any) => {
     Object.keys(entry).forEach((field) => {
@@ -451,6 +614,7 @@ export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
       if (info.kind === 'array') throw new SqliveQueryError(`cannot sort by a path through an array (${field})`);
       sortParts.push({
         isKey: info.kind === 'column' && info.field === table.primaryPath,
+        field: info.kind === 'column' ? info.field : undefined,
         expr: scalarExpr(info),
         desc: String(entry[field]).toLowerCase() === 'desc',
         read: reader(table, info),
@@ -463,16 +627,24 @@ export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
     // A mixed direction here would force SQLite to collect every match and sort it.
     const desc = sortParts.length ? sortParts[sortParts.length - 1].desc : false;
     const key = table.primaryPath;
-    sortParts.push({ isKey: true, expr: quoteIdent(key), desc, read: (doc) => doc[key] });
+    sortParts.push({ isKey: true, field: key, expr: quoteIdent(key), desc, read: (doc) => doc[key] });
   }
   if (query.startAfter && query.startAt) throw new SqliveQueryError('use startAfter or startAt, not both');
   const cursorValues = query.startAfter || query.startAt;
-  const cursor = cursorValues && compileCursor(sortParts, cursorValues, !!query.startAt);
-  if (cursor) {
-    where = `${where} AND ${cursor.sql}`;
-    cursor.params.forEach((param) => params.push(param));
+  let cursor: Cursor | undefined;
+  if (cursorValues && cursorValues.length) {
+    if (cursorValues.length > sortParts.length) {
+      throw new SqliveQueryError(`cursor has ${cursorValues.length} values for ${sortParts.length} sort terms`);
+    }
+    cursor = {
+      parts: sortParts.slice(0, cursorValues.length),
+      expected: cursorValues.map(normalize),
+      inclusive: !!query.startAt,
+    };
+    where = `${where} AND ${cursorSql(cursor, params, (part) => part.expr)}`;
     const matchSelector = match;
-    match = (doc) => matchSelector(doc) && cursor.match(doc);
+    const matchCursor = cursorMatch(cursor);
+    match = (doc) => matchSelector(doc) && matchCursor(doc);
   }
   const orderBy = sortParts.map((p) => `${p.expr} ${p.desc ? 'DESC' : 'ASC'}`).join(', ');
   const compare = (a: any, b: any): number => {
@@ -482,12 +654,15 @@ export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
     }
     return 0;
   };
+  // A cursor on a prefix of the sort is rare and would need its own handling in every branch.
+  const plannable = limit !== undefined && (!cursor || cursor.parts.length === sortParts.length);
   return {
     where,
     params,
     orderBy,
-    limit: query.limit === undefined || query.limit === null ? undefined : query.limit,
-    skip: query.skip || 0,
+    limit,
+    skip,
+    plan: plannable ? planSelect(table, conjuncts, sortParts, cursor, limit, skip) : undefined,
     match,
     compare,
     cursorOf: (doc) => sortParts.map((part) => part.read(doc)),
@@ -496,6 +671,7 @@ export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
 
 /** Rows come back as `{k: primary key, d: document JSON}`. */
 export const selectStatement = (table: TableDef, compiled: CompiledQuery): SqlStatement => {
+  if (compiled.plan) return compiled.plan;
   let sql =
     `SELECT ${quoteIdent(table.primaryPath)} AS k, ${DATA} AS d FROM ${quoteIdent(table.name)} ` +
     `WHERE ${compiled.where} ORDER BY ${compiled.orderBy}`;

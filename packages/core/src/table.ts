@@ -6,24 +6,82 @@ import type { SqlStatement, SqlValue } from './types';
  * Bumped whenever the table layout this file produces changes in a way an existing table cannot
  * absorb. Part of every table's signature, so old tables are rebuilt rather than misread.
  */
-const LAYOUT_VERSION = 3;
+const LAYOUT_VERSION = 4;
 
 /** Column holding the whole document as JSON text. Reads only ever parse this one. */
 export const DATA_COLUMN = '_data';
 
-export type ColumnType = 'TEXT' | 'INTEGER' | 'REAL';
+/** '' is a column without a declared type: it stores whatever it is given. */
+export type ColumnType = 'TEXT' | 'INTEGER' | 'REAL' | '';
 
-export type ColumnDef = { field: string; type: ColumnType; compute?: (doc: any) => unknown };
+export type ColumnDef = {
+  /** Column name: the field, the dotted path it is derived from, or `path[]` for an array index. */
+  name: string;
+  type: ColumnType;
+  /** Top-level field the value comes from. Undefined for computed columns, which read the whole document. */
+  root?: string;
+  /** The value to store, from a document. */
+  read: (doc: any) => unknown;
+  /** A user function derives it, so SQL alone cannot keep it current. */
+  computed?: boolean;
+  /** JSON path of a derived column, for SQL that has to recompute it. */
+  path?: string[];
+  multi?: MultiIndex;
+};
 
 /**
- * How a dotted field path reaches its value. `column` when the table stores the field as a real
- * column; otherwise a JSON path, split at the first array the schema declares (`arrayPath` is the
- * array, `elementPath` what to read from each element, empty for the element itself).
+ * An index over the elements of an array: a table of `(value, orderBy fields..., primary key)`,
+ * clustered in that order, that triggers keep in step with the collection's table.
+ */
+export type MultiIndex = {
+  /** The path as queries write it: `label_ids`, `labels.id`. */
+  path: string;
+  arrayPath: string[];
+  elementPath: string[];
+  /** Side table name. */
+  table: string;
+  /** Column of the main table holding the indexed values as a JSON array. */
+  column: string;
+  orderBy: string[];
+  /** The indexed values of a document. */
+  values: (doc: any) => unknown[];
+  /** The array itself, when a function computes it. */
+  compute?: (doc: any) => unknown;
+};
+
+/** Column names of a side table. Short, and unlikely to be a field name. */
+export const SIDE_VALUE = '_sqv';
+export const SIDE_KEY = '_sqk';
+export const sideOrderColumn = (i: number): string => `_sqo${i}`;
+
+/**
+ * How a dotted field path reaches its value. `column` when the table stores it in a real column;
+ * otherwise a JSON path, split at the first array the schema declares (`arrayPath` is the array,
+ * `elementPath` what to read from each element, empty for the element itself).
  */
 export type PathInfo =
   | { kind: 'column'; field: string }
   | { kind: 'json'; path: string[] }
-  | { kind: 'array'; arrayPath: string[]; elementPath: string[] };
+  | { kind: 'array'; arrayPath: string[]; elementPath: string[]; multi?: MultiIndex };
+
+export const getPath = (value: any, path: string[]): any => {
+  let current = value;
+  for (const key of path) {
+    if (current === null || current === undefined || typeof current !== 'object' || Array.isArray(current)) {
+      return undefined;
+    }
+    current = current[key];
+  }
+  return current;
+};
+
+/** Elements the way json_each yields them: an array's items, an object's values, a scalar itself. */
+export const eachElement = (value: any): any[] => {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'object') return Object.keys(value).map((k) => value[k]);
+  return [value];
+};
 
 export const quoteIdent = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 
@@ -56,16 +114,21 @@ export const toSqlValue = (value: any): SqlValue => {
 
 /**
  * One collection's table: the primary key, the full document as JSON, and a real column for each
- * field SQL has to see.
+ * value SQL has to see.
  *
- * The document is the source of truth and the only thing a read parses. A column exists for a
- * field only when something needs one: it is part of an index, it was declared with `.column()`,
- * or it is computed. Every such column repeats bytes already in the JSON, so a field that is only
- * displayed costs nothing extra, and a schema with no indexes is a two-column table. Fields without
- * a column can still be filtered on, through `json_extract` / `json_each`; that just cannot use an
- * index.
+ * The document is the source of truth and the only thing a read parses. A column exists only when
+ * something needs one: a field or path that is part of an index, a field declared with
+ * `.column()`, a computed field. Every such column repeats bytes already in the JSON, so a field
+ * that is only displayed costs nothing extra, and a schema with no indexes is a two-column table.
+ * Values without a column can still be filtered on, through `json_extract` / `json_each`; that
+ * just cannot use an index.
  *
  * An integer primary key is the table's rowid, so it needs no index of its own.
+ *
+ * An array index (`multi`) is a second table, `<collection>__<path>`, with one row per element.
+ * Triggers on the main table maintain it, reading the elements from a small JSON column
+ * (`path[]`) rather than from the document, so no write has to read before it writes and an
+ * update that leaves the array and the `orderBy` fields alone does not touch it.
  */
 export class TableDef {
   readonly name: string;
@@ -73,8 +136,11 @@ export class TableDef {
   /** The primary key is an integer and doubles as the rowid. */
   readonly integerKey: boolean;
   readonly columns: ColumnDef[] = [];
-  private readonly columnByField = new Map<string, ColumnDef>();
+  private readonly columnByName = new Map<string, ColumnDef>();
+  private readonly columnsByRoot = new Map<string, ColumnDef[]>();
+  /** Ordinary indexes, each ending in the primary key. */
   readonly indexes: string[][];
+  readonly multis: MultiIndex[] = [];
   /** Some column is derived by a function, so SQL alone cannot keep it current. */
   readonly hasComputed: boolean;
 
@@ -87,47 +153,131 @@ export class TableDef {
     const fail = (message: string): never => {
       throw new SqliveError(`collection ${collection}: ${message}`);
     };
+    if (collection.includes('__')) fail('a collection name cannot contain "__"');
     const key = schema.fields[this.primaryPath];
     if (!key) fail(`primary key ${this.primaryPath} is not a field`);
     if ((key.kind !== 'string' && key.kind !== 'int') || key.compute || key.nullable || key.optional) {
       fail(`primary key ${this.primaryPath} must be a required string or integer field`);
     }
-    if (schema.fields[DATA_COLUMN]) fail(`${DATA_COLUMN} is a reserved field name`);
+    Object.keys(schema.fields).forEach((field) => {
+      if (field.startsWith('_sq') || field === DATA_COLUMN || field.includes('.') || field.includes('[')) {
+        fail(`${field} cannot be used as a field name`);
+      }
+    });
     this.integerKey = key.kind === 'int';
+
+    const addColumn = (column: ColumnDef) => {
+      this.columns.push(column);
+      this.columnByName.set(column.name, column);
+      if (column.root === undefined) return;
+      const list = this.columnsByRoot.get(column.root) || [];
+      list.push(column);
+      this.columnsByRoot.set(column.root, list);
+    };
+    /** The scalar a path leads to, and its column type ('' when the schema does not say). */
+    const scalarAt = (path: string, what: string): { segments: string[]; type: ColumnType; def?: FieldDef } => {
+      const segments = path.split('.');
+      let def: FieldDef | undefined = schema.fields[segments[0]];
+      if (!def) fail(`${what} ${path} is not a field`);
+      for (let i = 1; i < segments.length && def; i++) {
+        if (def.kind === 'array') fail(`${what} ${path} goes through an array: declare it as a multi index`);
+        if (def.kind === 'json') return { segments, type: '' };
+        if (def.kind !== 'object') fail(`${what} ${path} goes through ${segments[i - 1]}, which is not an object`);
+        def = def.fields?.[segments[i]];
+        if (!def) fail(`${what} ${path} is not a field`);
+      }
+      const type = def && columnTypeOf(def);
+      if (type === undefined) fail(`${what} ${path} cannot be a column or part of an index: it is not a scalar`);
+      return { segments, type: type!, def };
+    };
 
     // Every index ends in the primary key. Queries order by the primary key as the final
     // tie-break, and without it in the index SQLite cannot read rows in index order: it fetches
     // every match into a temp b-tree and sorts, so a LIMIT 100 page costs a full scan.
-    this.indexes = (schema.indexes || []).map((index) => {
-      const fields = index.slice();
+    this.indexes = [];
+    const multiDefs: { path: string; orderBy: string[] }[] = [];
+    (schema.indexes || []).forEach((index) => {
+      if (!Array.isArray(index) && index.multi) {
+        multiDefs.push({ path: index.path.replace(/\[\]/g, ''), orderBy: (index.orderBy || []).slice() });
+        return;
+      }
+      const fields = Array.isArray(index) ? index.slice() : [index.path];
       if (!fields.length) fail('an index needs at least one field');
       if (fields[fields.length - 1] !== this.primaryPath) fields.push(this.primaryPath);
-      return fields;
+      this.indexes.push(fields);
     });
-    const indexed = new Set(this.indexes.flat());
-    indexed.forEach((field) => {
-      if (!schema.fields[field]) fail(`index field ${field} is not a field`);
+    const needed = new Set([...this.indexes.flat(), ...multiDefs.flatMap((multi) => multi.orderBy)]);
+    Object.keys(schema.fields).forEach((field) => {
+      const def = schema.fields[field];
+      if (def.kind === 'array' && def.compute) return;
+      if (field === this.primaryPath || !(needed.has(field) || def.column || def.compute)) return;
+      const { type } = scalarAt(field, 'field');
+      const compute = def.compute;
+      if (compute) addColumn({ name: field, type, read: compute, computed: true });
+      else addColumn({ name: field, type, root: field, read: (doc) => doc[field] });
+    });
+    needed.forEach((path) => {
+      if (path === this.primaryPath || this.columnByName.has(path)) return;
+      const { segments, type } = scalarAt(path, 'index field');
+      addColumn({ name: path, type, root: segments[0], path: segments, read: (doc) => getPath(doc, segments) });
+    });
+    multiDefs.forEach(({ path, orderBy }) => {
+      const info = this.resolvePath(path);
+      if (info.kind !== 'array') return fail(`multi index ${path} does not lead into an array`);
+      if (this.multis.some((multi) => multi.path === path)) fail(`multi index ${path} is declared twice`);
+      const { arrayPath, elementPath } = info;
+      const root = schema.fields[arrayPath[0]];
+      const compute = arrayPath.length === 1 ? root.compute : undefined;
+      const values = (doc: any): unknown[] => {
+        const elements = eachElement(compute ? compute(doc) : getPath(doc, arrayPath));
+        return elementPath.length ? elements.map((element) => getPath(element, elementPath)) : elements;
+      };
+      const multi: MultiIndex = {
+        path,
+        arrayPath,
+        elementPath,
+        table: `${collection}__${path.replace(/\./g, '_')}`,
+        column: `${path}[]`,
+        orderBy,
+        values,
+        compute,
+      };
+      this.multis.push(multi);
+      addColumn({
+        name: multi.column,
+        type: 'TEXT',
+        root: compute ? undefined : arrayPath[0],
+        computed: !!compute,
+        multi,
+        read: (doc) => {
+          const list = values(doc);
+          return list.length ? JSON.stringify(list.map((value) => (value === undefined ? null : value))) : null;
+        },
+      });
     });
     Object.keys(schema.fields).forEach((field) => {
       const def = schema.fields[field];
-      if (field === this.primaryPath || !(indexed.has(field) || def.column || def.compute)) return;
-      const type = columnTypeOf(def);
-      if (!type) return fail(`${field} cannot be a column or part of an index: it is not a scalar`);
-      const column: ColumnDef = { field, type, compute: def.compute };
-      this.columns.push(column);
-      this.columnByField.set(field, column);
+      if (def.kind === 'array' && def.compute && !this.multis.some((multi) => multi.path === field)) {
+        fail(`computed array ${field} needs a multi index: nothing else can read it`);
+      }
     });
-    this.hasComputed = this.columns.some((column) => column.compute);
+    this.hasComputed = this.columns.some((column) => column.computed);
   }
 
-  isColumn(field: string): boolean {
-    return field === this.primaryPath || this.columnByField.has(field);
+  /** Columns whose value is read from this top-level field. */
+  columnsOf(root: string): ColumnDef[] {
+    return this.columnsByRoot.get(root) || [];
   }
 
-  /** Reads a column's value from a document: the field itself, or what its function derives. */
+  private scalarColumn(path: string): ColumnDef | undefined {
+    const column = this.columnByName.get(path);
+    return column && !column.multi ? column : undefined;
+  }
+
+  /** Reads a column's value from a document. */
   columnValue(doc: any, field: string): unknown {
-    const compute = this.columnByField.get(field)?.compute;
-    return compute ? compute(doc) : doc[field];
+    const column = this.columnByName.get(field);
+    return column ? column.read(doc) : doc[field];
   }
 
   /** The primary key as SQLite stores it. */
@@ -146,16 +296,22 @@ export class TableDef {
       version: this.schema.version,
       pk: this.primaryPath,
       integerKey: this.integerKey,
-      columns: this.columns.map(({ field, type }) => ({ field, type })),
+      columns: this.columns.map(({ name, type }) => ({ name, type })),
       indexes: this.indexes,
+      multis: this.multis.map(({ path, orderBy }) => ({ path, orderBy })),
     });
+  }
+
+  private typeOf(field: string): ColumnType {
+    if (field === this.primaryPath) return this.integerKey ? 'INTEGER' : 'TEXT';
+    return this.columnByName.get(field)?.type || '';
   }
 
   createStatements(): SqlStatement[] {
     const table = quoteIdent(this.name);
     const columns = [
       `${quoteIdent(this.primaryPath)} ${this.integerKey ? 'INTEGER PRIMARY KEY' : 'TEXT NOT NULL UNIQUE'}`,
-      ...this.columns.map((c) => `${quoteIdent(c.field)} ${c.type}`),
+      ...this.columns.map((c) => `${quoteIdent(c.name)} ${c.type}`.trim()),
       `${quoteIdent(DATA_COLUMN)} TEXT NOT NULL`,
     ];
     // A rowid table rather than WITHOUT ROWID: documents are large, and SQLite's own guidance is
@@ -167,7 +323,68 @@ export class TableDef {
         sql: `CREATE INDEX IF NOT EXISTS ${indexName} ON ${table} (${index.map(quoteIdent).join(', ')})`,
       });
     });
+    this.multis.forEach((multi) => statements.push(...this.multiStatements(multi)));
     return statements;
+  }
+
+  /**
+   * The side table of an array index and the triggers that maintain it. The table is its own
+   * index (WITHOUT ROWID, clustered on every column), so an entry is stored once.
+   */
+  private multiStatements(multi: MultiIndex): SqlStatement[] {
+    const table = quoteIdent(this.name);
+    const side = quoteIdent(multi.table);
+    const source = quoteIdent(multi.column);
+    let element: FieldDef | undefined = this.schema.fields[multi.arrayPath[0]];
+    multi.arrayPath.slice(1).forEach((key) => (element = element?.fields?.[key]));
+    element = element?.item;
+    multi.elementPath.forEach((key) => (element = element?.fields?.[key]));
+    const names = [SIDE_VALUE, ...multi.orderBy.map((_, i) => sideOrderColumn(i)), SIDE_KEY];
+    const types = [
+      (element && columnTypeOf(element)) || '',
+      ...multi.orderBy.map((field) => this.typeOf(field)),
+      this.typeOf(this.primaryPath),
+    ];
+    const rowOf = (row: 'OLD' | 'NEW') => [...multi.orderBy, this.primaryPath].map((f) => `${row}.${quoteIdent(f)}`);
+    // DISTINCT: an array may repeat a value. An entry with a NULL in it cannot be stored, so it is
+    // left out. (INSERT OR IGNORE would say both, but inside a trigger the conflict policy of the
+    // statement that fired it wins.)
+    const present = ['value', ...rowOf('NEW').slice(0, -1)].map((expr) => `${expr} IS NOT NULL`).join(' AND ');
+    const insert =
+      `INSERT INTO ${side} (${names.join(', ')}) ` +
+      `SELECT DISTINCT value, ${rowOf('NEW').join(', ')} FROM json_each(NEW.${source}) WHERE ${present}`;
+    const remove =
+      `DELETE FROM ${side} WHERE ${SIDE_VALUE} IN (SELECT value FROM json_each(OLD.${source})) AND ` +
+      names
+        .slice(1)
+        .map((name, i) => `${name} = ${rowOf('OLD')[i]}`)
+        .join(' AND ');
+    const watched = [multi.column, ...multi.orderBy];
+    const changed = watched.map((f) => `OLD.${quoteIdent(f)} IS NOT NEW.${quoteIdent(f)}`).join(' OR ');
+    const trigger = (suffix: string) => quoteIdent(`${multi.table}_${suffix}`);
+    return [
+      {
+        sql:
+          `CREATE TABLE IF NOT EXISTS ${side} (${names.map((n, i) => `${n} ${types[i]} NOT NULL`).join(', ')}, ` +
+          `PRIMARY KEY (${names.join(', ')})) WITHOUT ROWID`,
+      },
+      {
+        sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ai')} AFTER INSERT ON ${table} WHEN NEW.${source} IS NOT NULL BEGIN ${insert}; END`,
+      },
+      {
+        sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ad')} AFTER DELETE ON ${table} WHEN OLD.${source} IS NOT NULL BEGIN ${remove}; END`,
+      },
+      {
+        sql:
+          `CREATE TRIGGER IF NOT EXISTS ${trigger('au')} AFTER UPDATE OF ${watched.map(quoteIdent).join(', ')} ON ${table} ` +
+          `WHEN ${changed} BEGIN ${remove}; ${insert}; END`,
+      },
+    ];
+  }
+
+  /** Names of the tables this collection owns besides its own. */
+  sideTables(): string[] {
+    return this.multis.map((multi) => multi.table);
   }
 
   dropStatements(): SqlStatement[] {
@@ -193,7 +410,7 @@ export class TableDef {
 
   /** `INSERT ... ON CONFLICT DO UPDATE`: a write replaces the whole document. */
   upsertSql(): string {
-    const fields = [this.primaryPath, ...this.columns.map((c) => c.field), DATA_COLUMN];
+    const fields = [this.primaryPath, ...this.columns.map((c) => c.name), DATA_COLUMN];
     const updates = fields
       .filter((f) => f !== this.primaryPath)
       .map((f) => `${quoteIdent(f)} = excluded.${quoteIdent(f)}`);
@@ -206,21 +423,21 @@ export class TableDef {
 
   upsertParams(doc: any, raw: string): SqlValue[] {
     const params: SqlValue[] = [this.keyParam(doc[this.primaryPath])];
-    for (const column of this.columns)
-      params.push(toSqlValue(column.compute ? column.compute(doc) : doc[column.field]));
+    for (const column of this.columns) params.push(toSqlValue(column.read(doc)));
     params.push(raw);
     return params;
   }
 
   /** How a dotted path is read, decided from the schema alone so SQL and the JS matcher agree. */
   resolvePath(path: string): PathInfo {
-    if (this.isColumn(path)) return { kind: 'column', field: path };
+    if (path === this.primaryPath || this.scalarColumn(path)) return { kind: 'column', field: path };
     const segments = path.split('.');
     let fields: Record<string, FieldDef> | undefined = this.schema.fields;
     for (let i = 0; i < segments.length && fields; i++) {
       const field: FieldDef | undefined = fields[segments[i]];
       if (field?.kind === 'array') {
-        return { kind: 'array', arrayPath: segments.slice(0, i + 1), elementPath: segments.slice(i + 1) };
+        const multi = this.multis.find((m) => m.path === path);
+        return { kind: 'array', arrayPath: segments.slice(0, i + 1), elementPath: segments.slice(i + 1), multi };
       }
       fields = field?.kind === 'object' ? field.fields : undefined;
     }

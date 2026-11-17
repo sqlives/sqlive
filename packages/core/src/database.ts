@@ -91,15 +91,21 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       // the file header, and from then on the pragma alone is only a request.
       await driver.execute([{ sql: 'PRAGMA auto_vacuum=INCREMENTAL' }, { sql: 'VACUUM' }]);
     }
-    const [, stored] = await driver.execute([
+    const [, stored, existing] = await driver.execute([
       { sql: `CREATE TABLE IF NOT EXISTS ${META_TABLE} (name TEXT PRIMARY KEY, signature TEXT NOT NULL)` },
       { sql: `SELECT name, signature FROM ${META_TABLE}` },
+      { sql: "SELECT name FROM sqlite_master WHERE type = 'table'" },
     ]);
     const signatures = new Map(stored.map((row) => [String(row.name), String(row.signature)]));
     const statements: SqlStatement[] = [];
     defs.forEach((def) => {
       const signature = def.signature();
       if (signatures.get(def.name) !== signature) {
+        // Its index tables go with it, including those of indexes the schema no longer declares.
+        existing.forEach((row) => {
+          const name = String(row.name);
+          if (name.startsWith(`${def.name}__`)) statements.push({ sql: `DROP TABLE IF EXISTS ${quoteIdent(name)}` });
+        });
         statements.push(...def.dropStatements());
         statements.push({
           sql: `INSERT OR REPLACE INTO ${META_TABLE} (name, signature) VALUES (?, ?)`,

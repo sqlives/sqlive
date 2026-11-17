@@ -14,7 +14,16 @@ export type LiveQueryOptions = {
    * For tests and the benchmark app — it costs one query per change.
    */
   verify?: boolean;
+  /**
+   * Rows kept beyond `limit`, unseen. When a row leaves the page, the next one comes from here
+   * instead of from a query; the query runs again only once these are used up. Defaults to a
+   * quarter of the limit, at least 8.
+   */
+  buffer?: number;
 };
+
+export const liveBufferSize = (limit: number, options: LiveQueryOptions = {}): number =>
+  options.buffer === undefined ? Math.max(8, Math.ceil(limit / 4)) : Math.max(0, Math.floor(options.buffer));
 
 type Entry = { raw: string; doc: any };
 
@@ -27,8 +36,12 @@ type Entry = { raw: string; doc: any };
  *
  * - X does not match and was not in the result: nothing to do.
  * - X matches: take it out if it was there, insert it at its sorted position, trim to `limit`.
- * - X was in the result and no longer matches, or moved past the last row of a full page: a row
- *   from beyond the page has to take its place, and only the database knows which. Re-run.
+ * - X was in the result and no longer matches, or moved past the last row held: a row from beyond
+ *   has to move up, and only the database knows which.
+ *
+ * To make that last case rare, a limited query holds more rows than it shows (`buffer`). What it
+ * holds is always a correct prefix of the full answer, so losing a row just shortens the prefix;
+ * the query runs again only when the prefix gets shorter than the page.
  *
  * A re-run is a single indexed `SELECT ... LIMIT`. Changes that arrive while one is in flight are
  * held and applied to its answer afterwards. Applying a document's latest state is idempotent, so
@@ -38,7 +51,10 @@ type Entry = { raw: string; doc: any };
  * memoized row component can skip them. Observers must treat what they receive as read-only.
  */
 export class LiveQuery {
+  /** A prefix of the full answer: up to `compiled.limit` rows, of which `visible` are shown. */
   private result: any[] = [];
+  /** Whether `result` is the whole answer, with nothing beyond it. */
+  private complete = false;
   private entries = new Map<string, Entry>();
   private running = false;
   private destroyed = false;
@@ -57,7 +73,9 @@ export class LiveQuery {
     private readonly primaryPath: string,
     private readonly observer: (docs: any[]) => void,
     private readonly onError: ((err: any) => void) | undefined,
-    private readonly options: LiveQueryOptions = {}
+    private readonly options: LiveQueryOptions = {},
+    /** Rows shown. `compiled.limit` is this plus the buffer. */
+    private readonly visible: number | undefined = compiled.limit
   ) {}
 
   start() {
@@ -89,9 +107,7 @@ export class LiveQuery {
     const pk = this.primaryPath;
     let work: any[] | undefined;
     let needsRerun = false;
-    // Whether the result holds every matching row. A page shorter than its limit does; a full one
-    // may have rows beyond it, and so does any page this pass trims.
-    let complete = limit === undefined || this.result.length < limit;
+    let complete = this.complete;
 
     changes.forEach((change, key) => {
       if (needsRerun) return;
@@ -105,12 +121,9 @@ export class LiveQuery {
         return;
       }
       if (!work) work = this.result.slice();
+      // Without the row, what is left is still a prefix of the answer, one shorter.
       if (index >= 0) work.splice(index, 1);
-      if (!matches) {
-        // A row left. If there are rows beyond the page, one of them moves up — the database knows which.
-        if (!complete) needsRerun = true;
-        return;
-      }
+      if (!matches) return;
       const doc = change!.doc;
       // First position whose row sorts after the document.
       let lo = 0;
@@ -120,18 +133,8 @@ export class LiveQuery {
         if (compare(work[mid], doc) <= 0) lo = mid + 1;
         else hi = mid;
       }
-      if (!complete && lo >= work.length) {
-        // After every row we hold, on a page with rows beyond it: we cannot tell where it lands
-        // among those. A newcomer is simply not on the page. A row that was on it may have been
-        // overtaken by a row from beyond — only the database knows.
-        if (index >= 0) needsRerun = true;
-        return;
-      }
-      if (limit !== undefined && lo >= limit) {
-        // A complete page that is already full: the newcomer becomes the first row beyond it.
-        complete = false;
-        return;
-      }
+      // After every row held, with rows beyond them: it is somewhere among those.
+      if (!complete && lo >= work.length) return;
       work.splice(lo, 0, doc);
       if (limit !== undefined && work.length > limit) {
         work.length = limit;
@@ -139,12 +142,15 @@ export class LiveQuery {
       }
     });
 
+    // Fewer rows than the page shows, and more in the database: time to ask it.
+    if (work && !complete && this.visible !== undefined && work.length < this.visible) needsRerun = true;
     if (needsRerun) {
       this.rerun(true);
       return;
     }
     if (!work) return;
     this.host.stats.fastPath++;
+    this.complete = complete;
     this.setResult(work, changes);
     this.emit();
     if (this.options.verify) this.verify();
@@ -201,6 +207,7 @@ export class LiveQuery {
     });
     this.entries = entries;
     this.result = result;
+    this.complete = this.compiled.limit === undefined || rows.length < this.compiled.limit;
     this.revision++;
   }
 
@@ -209,7 +216,9 @@ export class LiveQuery {
     const expected = await this.host.read(this.select);
     if (this.destroyed || this.running || revision !== this.revision) return;
     const got = this.result.map((d) => String(d[this.primaryPath]));
-    const want = expected.map((r) => String(r.k));
+    const all = expected.map((r) => String(r.k));
+    // Held rows are a prefix of the answer, and all of it only when nothing lies beyond them.
+    const want = this.complete ? all : all.slice(0, got.length);
     if (got.length !== want.length || got.some((k, i) => k !== want[i])) {
       this.host.stats.verifyMismatches++;
       console.warn('[sqlive] live query fast path disagreed with the database', { got, want });
@@ -245,7 +254,8 @@ export class LiveQuery {
   private deliver() {
     this.trailing = false;
     if (this.destroyed) return;
-    const result = this.result;
+    const held = this.result;
+    const result = this.visible !== undefined && held.length > this.visible ? held.slice(0, this.visible) : held;
     const previous = this.emitted;
     if (previous && previous.length === result.length && previous.every((d, i) => d === result[i])) return;
     this.emitted = result;

@@ -1,9 +1,9 @@
-import { LiveQuery } from './liveQuery';
+import { liveBufferSize, LiveQuery } from './liveQuery';
 import type { LiveQueryHost, LiveQueryOptions } from './liveQuery';
 import { compileQuery, compileSelector, selectStatement } from './query';
 import type { CompiledQuery } from './query';
 import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
-import type { TableDef } from './table';
+import type { ColumnDef, TableDef } from './table';
 import { SqliveQueryError } from './types';
 import type { ChangeMap, Query, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
 
@@ -252,11 +252,24 @@ export class Collection<Doc = any> {
 
   /** A live query. Nothing runs until it is subscribed to. */
   live(query?: Query<Doc>, options?: LiveOptions): Live<Doc> {
-    const compiled = this.compile(query);
+    const visible = query?.limit ?? undefined;
+    // Rows held beyond the page, so a row leaving it rarely needs a query. Not with an offset:
+    // there every change re-runs the query anyway.
+    const held = visible === undefined || query?.skip ? visible : visible + liveBufferSize(visible, options);
+    const compiled = this.compile({ ...query, limit: held });
     const select = selectStatement(this.def, compiled);
     return new LiveHandle<Doc>(
       (onDocs, onError) => {
-        const liveQuery = new LiveQuery(this.host, compiled, select, this.def.primaryPath, onDocs, onError, options);
+        const liveQuery = new LiveQuery(
+          this.host,
+          compiled,
+          select,
+          this.def.primaryPath,
+          onDocs,
+          onError,
+          options,
+          visible
+        );
         this.liveQueries.add(liveQuery);
         liveQuery.start();
         return liveQuery;
@@ -328,10 +341,12 @@ export class Collection<Doc = any> {
     fields.forEach((field) => {
       const value = (patch as any)[field];
       pairs.push(`$."${field.replace(/"/g, '\\"')}"`, JSON.stringify(value));
-      if (this.def.isColumn(field)) {
-        columnSets.push(`${quoteIdent(field)} = ?`);
-        columnParams.push(toSqlValue(value));
-      }
+      // A patch replaces the whole field, so every column read from it follows from the new value.
+      const part = { [field]: value };
+      this.def.columnsOf(field).forEach((column) => {
+        columnSets.push(`${quoteIdent(column.name)} = ?`);
+        columnParams.push(toSqlValue(column.read(part)));
+      });
     });
     const jsonSet = `json_set(${this.data}${', ?, json(?)'.repeat(pairs.length / 2)})`;
     const sets = [`${this.data} = ${jsonSet}`, ...columnSets];
@@ -390,35 +405,56 @@ export class Collection<Doc = any> {
     const removePaths: string[] = [];
     const columnSets: string[] = [];
     const columnParams: SqlValue[] = [];
+    // Columns that cannot be set from the operand alone: recomputed from the updated document.
+    const recompute = new Set<ColumnDef>();
     (['$set', '$inc', '$unset'] as const).forEach((op) => {
       const fields = ops[op] || {};
       Object.keys(fields).forEach((field) => {
         const path = jsonPathLiteral(field.split('.'));
-        const isColumn = !field.includes('.') && this.def.isColumn(field);
+        let direct = false;
+        this.def.columnsOf(field.split('.')[0]).forEach((column) => {
+          if (column.name === field && !column.path && !column.multi) direct = true;
+          else recompute.add(column);
+        });
         const value = fields[field];
         if (op === '$set') {
           setPairs.push(`${path}, json(?)`);
           setParams.push(JSON.stringify(value === undefined ? null : value));
-          if (isColumn) {
+          if (direct) {
             columnSets.push(`${quoteIdent(field)} = ?`);
             columnParams.push(toSqlValue(value));
           }
         } else if (op === '$inc') {
           setPairs.push(`${path}, COALESCE(json_extract(${data}, ${path}), 0) + ?`);
           setParams.push(Number(value));
-          if (isColumn) {
+          if (direct) {
             columnSets.push(`${quoteIdent(field)} = COALESCE(${quoteIdent(field)}, 0) + ?`);
             columnParams.push(Number(value));
           }
         } else {
           removePaths.push(path);
-          if (isColumn) columnSets.push(`${quoteIdent(field)} = NULL`);
+          if (direct) columnSets.push(`${quoteIdent(field)} = NULL`);
         }
       });
     });
     let dataExpr = data;
     if (setPairs.length) dataExpr = `json_set(${dataExpr}, ${setPairs.join(', ')})`;
     if (removePaths.length) dataExpr = `json_remove(${dataExpr}, ${removePaths.join(', ')})`;
+    // Every expression of a SET sees the row as it was, so each of these repeats the new document.
+    recompute.forEach((column) => {
+      const multi = column.multi;
+      if (multi) {
+        const element = multi.elementPath.length
+          ? `json_extract(value, ${jsonPathLiteral(multi.elementPath)})`
+          : 'value';
+        columnSets.push(
+          `${quoteIdent(column.name)} = (SELECT json_group_array(${element}) FROM json_each(${dataExpr}, ${jsonPathLiteral(multi.arrayPath)}))`
+        );
+      } else {
+        columnSets.push(`${quoteIdent(column.name)} = json_extract(${dataExpr}, ${jsonPathLiteral(column.path!)})`);
+      }
+      columnParams.push(...setParams);
+    });
     const { sql: where, params: whereParams } = this.matchClause(query);
     return this.host.write<Doc[]>(
       this.op({

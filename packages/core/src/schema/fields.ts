@@ -101,18 +101,34 @@ export const t = {
   /**
    * A value derived from the document on every write, for indexing or filtering on something the
    * document does not hold as a plain field: a sort key built from two fields, a flag, a name with
-   * its accents removed. The application writes the document once; this is filled in for it.
+   * its accents removed. The application writes the document once; this is filled in for it. A
+   * computed array (`t.computed(t.array(t.int()), (doc) => doc.tags.map((tag) => tag.id))`) is
+   * there to be given a `multi` index.
    *
    * The function must be pure and synchronous. Its result lives in a column, not in the document,
    * so it never comes back from a read. Changing the function changes what is stored: bump the
    * collection's `version` when you do.
    */
   computed: <T, Doc = any>(type: Field<T, false>, compute: (doc: Doc) => T) =>
-    new Field<T, true>({ ...type.def, compute: compute as (doc: any) => unknown, column: true }),
+    new Field<T, true>({ ...type.def, compute: compute as (doc: any) => unknown }),
 };
 
-/** Fields of one index, in order. The primary key is appended when it is not already last. */
-export type IndexDef = string[];
+/**
+ * An index.
+ *
+ * - `['project_id', 'updated_at']`: an ordinary index over those fields, in order. The primary key
+ *   is appended when it is not already last. A field can be a path into an object
+ *   (`'assignee.id'`); the value at that path then gets a column of its own, kept current on
+ *   every write.
+ * - `{ path: 'assignee.id' }`: the same as `['assignee.id']`.
+ * - `{ path: 'label_ids', multi: true }`: an index over the elements of an array, which SQLite has
+ *   no native form of. For an array of objects the path names the member: `'labels.id'`. With
+ *   `orderBy`, the index also carries those fields, so "has label 3, newest first, 50 rows" reads
+ *   50 index entries however common the label is. That costs one index entry per element, rewritten
+ *   whenever an `orderBy` field of the document changes; leave it out for arrays that are filtered
+ *   on without a sorted, limited list. `orderBy` fields must always hold a value.
+ */
+export type IndexDef = string[] | { path: string; multi?: boolean; orderBy?: string[] };
 
 /** A collection schema in its plain form. `Doc` is carried in the type only. */
 export type CollectionSchema<Doc = any> = {
@@ -133,12 +149,12 @@ export function defineCollection<F extends Fields>(input: {
   version?: number;
   fields: F;
   primaryKey: Exclude<StoredKeys<F>, OptionalKeys<F>> & string;
-  indexes?: (keyof F & string)[][];
+  indexes?: IndexDef[];
 }): CollectionSchema<InferDoc<F>> {
   return {
     version: input.version ?? 0,
     primaryKey: input.primaryKey,
     fields: Object.fromEntries(Object.entries(input.fields).map(([key, field]) => [key, field.def])),
-    indexes: (input.indexes || []).map((index) => index.slice()),
+    indexes: (input.indexes || []).map((index) => (Array.isArray(index) ? index.slice() : { ...index })),
   };
 }
