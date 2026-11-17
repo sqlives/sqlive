@@ -1,5 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
+import type { StatementSync } from 'node:sqlite';
 import type { ExecuteOptions, SqlDriver, SqlRow, SqlStatement } from '../types';
+
+const MAX_STATEMENTS = 200;
 
 export type NodeSqliteDriverOptions = {
   /** A file path, or `:memory:` (the default). */
@@ -16,6 +19,7 @@ export class NodeSqliteDriver implements SqlDriver {
   readonly name = 'node:sqlite';
   private db: DatabaseSync;
   private chain: Promise<unknown> = Promise.resolve();
+  private readonly statements = new Map<string, StatementSync>();
   /** Every execute call, for tests that count round trips. */
   calls: { statements: number; transaction: boolean }[] = [];
   /** Throw from the next statement whose SQL contains this text. */
@@ -29,9 +33,28 @@ export class NodeSqliteDriver implements SqlDriver {
     if (this.filename !== ':memory:') this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL');
   }
 
+  /**
+   * Prepared statements are kept: the library sends the same few SQL texts over and over, and
+   * preparing costs more than running them, most of all for a write that fires triggers, whose
+   * bodies are compiled with it.
+   */
+  private prepare(sql: string): StatementSync {
+    let stmt = this.statements.get(sql);
+    if (stmt) {
+      // Re-inserted, so the map's first key is always the least recently used.
+      this.statements.delete(sql);
+      this.statements.set(sql, stmt);
+      return stmt;
+    }
+    stmt = this.db.prepare(sql);
+    this.statements.set(sql, stmt);
+    if (this.statements.size > MAX_STATEMENTS) this.statements.delete(this.statements.keys().next().value!);
+    return stmt;
+  }
+
   private runStatement(statement: SqlStatement): SqlRow[] {
     if (this.failOn && statement.sql.includes(this.failOn)) throw new Error(`forced failure: ${this.failOn}`);
-    const stmt = this.db.prepare(statement.sql);
+    const stmt = this.prepare(statement.sql);
     const rows: SqlRow[] = [];
     for (const params of statement.batchParams || [statement.params || []]) {
       for (const row of stmt.all(...(params as any[]))) rows.push({ ...row });
@@ -58,10 +81,12 @@ export class NodeSqliteDriver implements SqlDriver {
   }
 
   async close() {
+    this.statements.clear();
     this.db.close();
   }
 
   async destroy() {
+    this.statements.clear();
     this.db.close();
     if (this.filename === ':memory:') return;
     const { rm } = await import('node:fs/promises');
