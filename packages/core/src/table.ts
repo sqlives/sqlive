@@ -49,6 +49,17 @@ export type MultiIndex = {
   compute?: (doc: any) => unknown;
 };
 
+/** A table's layout as recorded when it was created. */
+export type StoredLayout = {
+  layout: number;
+  version: number;
+  pk: string;
+  integerKey: boolean;
+  columns: { name: string; type: ColumnType }[];
+  indexes: string[][];
+  multis: { path: string; orderBy: string[] }[];
+};
+
 /** Column names of a side table. Short, and unlikely to be a field name. */
 export const SIDE_VALUE = '_sqv';
 export const SIDE_KEY = '_sqk';
@@ -297,9 +308,9 @@ export class TableDef {
     return value;
   }
 
-  /** Identity of the layout. A stored table whose signature differs is dropped and rebuilt. */
-  signature(): string {
-    return JSON.stringify({
+  /** What the table is built from. Stored next to it, so a later open can tell what changed. */
+  layout(): StoredLayout {
+    return {
       layout: LAYOUT_VERSION,
       version: this.schema.version,
       pk: this.primaryPath,
@@ -307,7 +318,12 @@ export class TableDef {
       columns: this.columns.map(({ name, type }) => ({ name, type })),
       indexes: this.indexes,
       multis: this.multis.map(({ path, orderBy }) => ({ path, orderBy })),
-    });
+    };
+  }
+
+  /** Identity of the layout. A stored table whose signature differs no longer matches the schema. */
+  signature(): string {
+    return JSON.stringify(this.layout());
   }
 
   private typeOf(field: string): ColumnType {
@@ -414,6 +430,19 @@ export class TableDef {
       }
     );
     return statements;
+  }
+
+  /** Fills an array index's table from rows that were there before it, or before its triggers. */
+  fillMultiStatement(multi: MultiIndex): SqlStatement {
+    const fields = [...multi.orderBy, this.primaryPath].map((f) => `t.${quoteIdent(f)}`);
+    const names = [SIDE_VALUE, ...multi.orderBy.map((_, i) => sideOrderColumn(i)), SIDE_KEY];
+    const present = fields.slice(0, -1).map((expr) => ` AND ${expr} IS NOT NULL`);
+    return {
+      sql:
+        `INSERT OR IGNORE INTO ${quoteIdent(multi.table)} (${names.join(', ')}) ` +
+        `SELECT j.value, ${fields.join(', ')} FROM ${quoteIdent(this.name)} AS t, json_each(t.${quoteIdent(multi.column)}) AS j ` +
+        `WHERE j.value IS NOT NULL${present.join('')}`,
+    };
   }
 
   /** Names of the tables this collection owns besides its own. */

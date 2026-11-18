@@ -34,6 +34,8 @@ export type WriteOp = {
 
 export type CollectionHost = LiveQueryHost & {
   write<T>(op: WriteOp): Promise<T>;
+  /** Report every change, even while no live query is running. */
+  observed?: boolean;
 };
 
 export type LiveOptions = LiveQueryOptions;
@@ -186,7 +188,7 @@ export class Collection<Doc = any> {
   }
 
   private get watched(): boolean {
-    return this.liveQueries.size > 0;
+    return this.liveQueries.size > 0 || !!this.host.observed;
   }
 
   private parseRows(rows: SqlRow[]): Doc[] {

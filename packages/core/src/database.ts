@@ -1,7 +1,9 @@
 import { Collection } from './collection';
 import type { CollectionHost, WriteOp } from './collection';
 import type { CollectionSchema, DocOf } from './schema';
+import type { Plugin } from './plugin';
 import { quoteIdent, TableDef } from './table';
+import type { StoredLayout } from './table';
 import { createEmptyStats, SqliveError } from './types';
 import type { ChangeMap, SqlDriver, SqlRow, SqlStatement, SqlValue, Stats } from './types';
 
@@ -12,6 +14,8 @@ export type DatabaseOptions<C extends Record<string, CollectionSchema>> = {
   collections: C;
   /** Most write calls folded into one transaction. */
   maxOpsPerTransaction?: number;
+  /** Extensions of this database. See {@link Plugin}. */
+  plugins?: Plugin[];
 };
 
 /** Writes that commit together or not at all. A single write call is a unit of one. */
@@ -31,6 +35,25 @@ export type BatchScope<C extends Record<string, CollectionSchema>> = {
 
 const META_TABLE = quoteIdent('_sqlive_meta');
 
+/** A stored signature as a layout. One written by an older release may lack parts; they read as empty. */
+const parseLayout = (signature: string): StoredLayout => {
+  let parsed: any = {};
+  try {
+    parsed = JSON.parse(signature) || {};
+  } catch {
+    // Not JSON: treated as a layout nothing can be kept from.
+  }
+  return {
+    layout: Number(parsed.layout) || 0,
+    version: Number(parsed.version) || 0,
+    pk: String(parsed.pk ?? ''),
+    integerKey: !!parsed.integerKey,
+    columns: Array.isArray(parsed.columns) ? parsed.columns : [],
+    indexes: Array.isArray(parsed.indexes) ? parsed.indexes : [],
+    multis: Array.isArray(parsed.multis) ? parsed.multis : [],
+  };
+};
+
 /**
  * The SQLite database: one table per collection, one driver, one write queue.
  *
@@ -48,7 +71,7 @@ const META_TABLE = quoteIdent('_sqlive_meta');
  *
  * A table whose layout differs from the schema (see {@link TableDef.signature}) is dropped and
  * rebuilt when the database opens. That is right for a cache of server data and wrong for anything
- * else; real migrations are a plugin's job.
+ * else; keeping the data across a schema change is the `migration` plugin's job.
  */
 export class Database<C extends Record<string, CollectionSchema> = Record<string, CollectionSchema>> {
   private sqlDriver?: SqlDriver;
@@ -59,13 +82,20 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   private readonly maxOps: number;
   readonly stats: Stats = createEmptyStats();
   private readonly host: CollectionHost;
+  private readonly beforeCommit: NonNullable<Plugin['beforeCommit']>[];
+  private readonly afterCommit: NonNullable<Plugin['afterCommit']>[];
 
   constructor(private readonly options: DatabaseOptions<C>) {
     this.maxOps = options.maxOpsPerTransaction || 1000;
+    const plugins = options.plugins || [];
+    this.beforeCommit = plugins.flatMap((p) => (p.beforeCommit ? [(writes) => p.beforeCommit!(writes)] : []));
+    this.afterCommit = plugins.flatMap((p) => (p.afterCommit ? [(changes) => p.afterCommit!(changes)] : []));
     this.host = {
       read: (statement) => this.read(statement),
       write: (op) => this.write(op),
       stats: this.stats,
+      // Someone wants every change, so collections report them even with no live query running.
+      observed: this.afterCommit.length > 0,
     };
   }
 
@@ -79,6 +109,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   async open(): Promise<this> {
     const driver = typeof this.options.driver === 'function' ? await this.options.driver() : this.options.driver;
     const schemas = this.options.collections;
+    const plugins = this.options.plugins || [];
     const defs = Object.keys(schemas).map((name) => new TableDef(name, schemas[name]));
     // A write that fires a trigger (every array index has some) keeps a statement journal, and by
     // default SQLite puts that in a temp file: measured, it made such writes five times slower.
@@ -101,25 +132,38 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     ]);
     const signatures = new Map(stored.map((row) => [String(row.name), String(row.signature)]));
     const statements: SqlStatement[] = [];
-    defs.forEach((def) => {
+    for (const def of defs) {
       const signature = def.signature();
-      if (signatures.get(def.name) !== signature) {
-        // Its index tables go with it, including those of indexes the schema no longer declares.
-        existing.forEach((row) => {
-          const name = String(row.name);
-          if (name.startsWith(`${def.name}__`)) statements.push({ sql: `DROP TABLE IF EXISTS ${quoteIdent(name)}` });
-        });
-        statements.push(...def.dropStatements());
-        statements.push({
+      const previous = signatures.get(def.name);
+      if (previous !== signature) {
+        const meta: SqlStatement = {
           sql: `INSERT OR REPLACE INTO ${META_TABLE} (name, signature) VALUES (?, ?)`,
           params: [def.name, signature],
-        });
+        };
+        // Its index tables go with it, including those of indexes the schema no longer declares.
+        const drop: SqlStatement[] = existing
+          .map((row) => String(row.name))
+          .filter((name) => name.startsWith(`${def.name}__`))
+          .map((name) => ({ sql: `DROP TABLE IF EXISTS ${quoteIdent(name)}` }));
+        drop.push(...def.dropStatements());
+        let kept = false;
+        if (previous !== undefined) {
+          const mismatch = { table: def, stored: parseLayout(previous), dropStatements: drop, metaStatement: meta };
+          for (const plugin of plugins) {
+            if (plugin.onSchemaMismatch && (await plugin.onSchemaMismatch(mismatch, driver))) {
+              kept = true;
+              break;
+            }
+          }
+        }
+        if (!kept) statements.push(...drop, meta);
       }
       statements.push(...def.createStatements());
-    });
+    }
     await driver.execute(statements, { transaction: true });
     this.sqlDriver = driver;
     defs.forEach((def) => this.collections.set(def.name, new Collection(this.host, def)));
+    for (const plugin of plugins) await plugin.onOpen?.({ driver, tables: defs });
     return this;
   }
 
@@ -154,6 +198,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     const host: CollectionHost = {
       read: this.host.read,
       stats: this.stats,
+      observed: this.host.observed,
       write: <T>(op: WriteOp) => {
         if (!open) return Promise.reject(new SqliveError('this batch has already been sent'));
         ops.push(op);
@@ -359,6 +404,11 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     try {
       ({ units, statements: byOp } = await this.prepare(input));
       units.forEach((unit) => unit.ops.forEach((op) => statements.push(...byOp.get(op)!)));
+      // Inside the try: a plugin that refuses a write is isolated like a failing statement would be.
+      if (this.beforeCommit.length) {
+        const writes = units.flatMap((unit) => unit.ops.map((op) => ({ collection: op.collection })));
+        this.beforeCommit.forEach((hook) => hook(writes));
+      }
       results = statements.length ? await this.driver.execute(statements, { transaction: true }) : [];
     } catch (err) {
       if (units.length === 1) {
@@ -410,6 +460,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       settle.push(() => (failure ? unit.reject(failure.err) : unit.resolve(values)));
     });
     changesByCollection.forEach((changes, name) => this.collections.get(name)?.notify(changes));
+    if (changesByCollection.size) this.afterCommit.forEach((hook) => hook(changesByCollection));
     settle.forEach((fn) => fn());
   }
 }

@@ -7,3 +7,7 @@ export type { Key, Live, LiveOptions, LiveState } from './collection';
 export { TableDef } from './table';
 export { compileQuery, compileSelector, selectStatement } from './query';
 export type { CompiledQuery } from './query';
+export type { MultiIndex, StoredLayout } from './table';
+export type { PendingWrite, Plugin, SchemaMismatch } from './plugin';
+export { migration } from './plugins/migration';
+export type { CollectionMigration, MigrationOptions } from './plugins/migration';

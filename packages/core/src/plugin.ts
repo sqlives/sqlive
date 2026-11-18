@@ -1,0 +1,47 @@
+import type { StoredLayout, TableDef } from './table';
+import type { ChangeMap, SqlDriver, SqlStatement } from './types';
+
+/** A collection whose stored table was created from another schema than the one it is opened with. */
+export type SchemaMismatch = {
+  /** The collection as the schema now describes it. */
+  table: TableDef;
+  /** What the stored table was built from. */
+  stored: StoredLayout;
+  /** Drops the stored table and everything that belongs to it. */
+  dropStatements: SqlStatement[];
+  /** Records the new layout as the stored one. Must be part of the transaction that makes it true. */
+  metaStatement: SqlStatement;
+};
+
+/** What one write call asked for, as far as a plugin gets to see it. */
+export type PendingWrite = { collection: string };
+
+/**
+ * An extension of one database, passed to `createDatabase({ plugins: [...] })`. There is no global
+ * registry: two databases can run different plugins.
+ *
+ * Every hook is optional. Hooks are collected once when the database opens, and a database with no
+ * plugin for a hook does not pay for it: no call, no allocation, on the read or the write path.
+ */
+export type Plugin = {
+  name: string;
+  /**
+   * Called while opening, once per collection whose stored table does not match its schema, before
+   * any other access. Return `true` after bringing the stored table in line (and running
+   * `metaStatement` in the same transaction). Return `false` to leave it to the next plugin; when
+   * none takes it, the table is dropped and created empty. Throw to refuse to open.
+   */
+  onSchemaMismatch?(mismatch: SchemaMismatch, driver: SqlDriver): Promise<boolean> | boolean;
+  /** Called once the database is open and its tables match the schemas. */
+  onOpen?(context: { driver: SqlDriver; tables: TableDef[] }): Promise<void> | void;
+  /**
+   * Called with the writes of a transaction right before it is sent. Throwing rejects all of them
+   * and nothing is written.
+   */
+  beforeCommit?(writes: readonly PendingWrite[]): void;
+  /**
+   * Called after a transaction commits, with what it changed per collection: each document's
+   * final state, or `null` when it was removed. Treat the documents as read-only.
+   */
+  afterCommit?(changes: ReadonlyMap<string, ChangeMap>): void;
+};
