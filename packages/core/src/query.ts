@@ -123,6 +123,10 @@ const fieldNode = (table: TableDef, path: string, op: Op, value: any): Node => {
     throw new SqliveQueryError(`$size needs a path to an array (${path})`);
   }
   if (value instanceof RegExp) throw new SqliveQueryError('$regex is not supported');
+  // One value is an equality, which is what index planning looks for.
+  if (op === 'in' && value.length === 1 && value[0] !== null && value[0] !== undefined) {
+    return { type: 'field', path, info, op: 'eq', value: value[0] };
+  }
   return { type: 'field', path, info, op, value };
 };
 
