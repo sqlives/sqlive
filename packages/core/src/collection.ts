@@ -448,7 +448,7 @@ export class Collection<Doc = any> {
           ? `json_extract(value, ${jsonPathLiteral(multi.elementPath)})`
           : 'value';
         columnSets.push(
-          `${quoteIdent(column.name)} = (SELECT json_group_array(${element}) FROM json_each(${dataExpr}, ${jsonPathLiteral(multi.arrayPath)}))`
+          `${quoteIdent(column.name)} = (SELECT json_group_array(DISTINCT ${element}) FROM json_each(${dataExpr}, ${jsonPathLiteral(multi.arrayPath)}) WHERE ${element} IS NOT NULL)`
         );
       } else {
         columnSets.push(`${quoteIdent(column.name)} = json_extract(${dataExpr}, ${jsonPathLiteral(column.path!)})`);

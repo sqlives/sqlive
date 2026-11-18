@@ -80,6 +80,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     const driver = typeof this.options.driver === 'function' ? await this.options.driver() : this.options.driver;
     const schemas = this.options.collections;
     const defs = Object.keys(schemas).map((name) => new TableDef(name, schemas[name]));
+    // A write that fires a trigger (every array index has some) keeps a statement journal, and by
+    // default SQLite puts that in a temp file: measured, it made such writes five times slower.
+    await driver.execute([{ sql: 'PRAGMA temp_store=MEMORY' }]);
     const [[objects], [vacuum]] = await driver.execute([
       { sql: 'SELECT COUNT(*) AS c FROM sqlite_master' },
       { sql: 'PRAGMA auto_vacuum' },

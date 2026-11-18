@@ -222,7 +222,7 @@ describe('indexes on paths and arrays', () => {
     expect(await contacts.count({ selector: { tag_keys: { $in: ['vip', 'none'] } } })).toBe(1);
     await contacts.patch('b', { tags: [{ name: 'Vip' }] });
     expect(ids(await contacts.find({ selector: { tag_keys: 'vip' }, limit: 5 }))).toEqual(['a', 'b']);
-    expect(ids(await contacts.find({ selector: { tag_keys: { $size: 0 } } }))).toEqual(['c']);
+    expect(ids(await contacts.find({ selector: { tag_keys: { $exists: false } } }))).toEqual(['c']);
     // The computed array is not part of the document.
     expect(await contacts.get('b')).toEqual({ id: 'b', tags: [{ name: 'Vip' }] });
   });

@@ -219,10 +219,10 @@ const arraySql = (info: Extract<PathInfo, { kind: 'array' }>, op: Op, value: any
     case 'exists':
       return value ? any(`${element} IS NOT NULL`) : none(`${element} IS NOT NULL`);
     case 'size':
+      // The index column holds distinct values only; the length is the document's to say.
+      if (info.multi?.compute) throw new SqliveQueryError('$size is not supported on a computed array');
       params.push(toSqlValue(value));
-      return column
-        ? `COALESCE(json_array_length(${column}), 0) = ?`
-        : `COALESCE(json_array_length(${DATA}, ${jsonPathLiteral(info.arrayPath)}), 0) = ?`;
+      return `COALESCE(json_array_length(${DATA}, ${jsonPathLiteral(info.arrayPath)}), 0) = ?`;
   }
 };
 

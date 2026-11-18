@@ -249,9 +249,17 @@ export class TableDef {
         root: compute ? undefined : arrayPath[0],
         computed: !!compute,
         multi,
+        // Distinct and without nulls: exactly the entries the index gets, so the triggers can copy
+        // them without checking. Stored values are compared as SQLite would, booleans as 0/1.
         read: (doc) => {
-          const list = values(doc);
-          return list.length ? JSON.stringify(list.map((value) => (value === undefined ? null : value))) : null;
+          const list = [
+            ...new Set(
+              values(doc)
+                .filter((v) => v !== undefined && v !== null)
+                .map(toSqlValue)
+            ),
+          ];
+          return list.length ? JSON.stringify(list) : null;
         },
       });
     });
@@ -346,23 +354,27 @@ export class TableDef {
       this.typeOf(this.primaryPath),
     ];
     const rowOf = (row: 'OLD' | 'NEW') => [...multi.orderBy, this.primaryPath].map((f) => `${row}.${quoteIdent(f)}`);
-    // DISTINCT: an array may repeat a value. An entry with a NULL in it cannot be stored, so it is
-    // left out. (INSERT OR IGNORE would say both, but inside a trigger the conflict policy of the
-    // statement that fired it wins.)
-    const present = ['value', ...rowOf('NEW').slice(0, -1)].map((expr) => `${expr} IS NOT NULL`).join(' AND ');
+    // The column holds distinct, non-null values, so each one is an entry. An entry with a NULL in
+    // an orderBy field cannot be stored and is left out.
+    const present = rowOf('NEW')
+      .slice(0, -1)
+      .map((expr) => ` AND ${expr} IS NOT NULL`)
+      .join('');
     const insert =
       `INSERT INTO ${side} (${names.join(', ')}) ` +
-      `SELECT DISTINCT value, ${rowOf('NEW').join(', ')} FROM json_each(NEW.${source}) WHERE ${present}`;
-    const remove =
-      `DELETE FROM ${side} WHERE ${SIDE_VALUE} IN (SELECT value FROM json_each(OLD.${source})) AND ` +
+      `SELECT value, ${rowOf('NEW').join(', ')} FROM json_each(NEW.${source}) WHERE 1${present}`;
+    const entries =
+      `${SIDE_VALUE} IN (SELECT value FROM json_each(OLD.${source})) AND ` +
       names
         .slice(1)
         .map((name, i) => `${name} = ${rowOf('OLD')[i]}`)
         .join(' AND ');
-    const watched = [multi.column, ...multi.orderBy];
-    const changed = watched.map((f) => `OLD.${quoteIdent(f)} IS NOT NEW.${quoteIdent(f)}`).join(' OR ');
+    const remove = `DELETE FROM ${side} WHERE ${entries}`;
+    const differs = (fields: string[]) =>
+      fields.map((f) => `OLD.${quoteIdent(f)} IS NOT NEW.${quoteIdent(f)}`).join(' OR ');
+    const arrayChanged = differs([multi.column]);
     const trigger = (suffix: string) => quoteIdent(`${multi.table}_${suffix}`);
-    return [
+    const statements: SqlStatement[] = [
       {
         sql:
           `CREATE TABLE IF NOT EXISTS ${side} (${names.map((n, i) => `${n} ${types[i]} NOT NULL`).join(', ')}, ` +
@@ -374,12 +386,34 @@ export class TableDef {
       {
         sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ad')} AFTER DELETE ON ${table} WHEN OLD.${source} IS NOT NULL BEGIN ${remove}; END`,
       },
+    ];
+    if (!multi.orderBy.length) {
+      statements.push({
+        sql:
+          `CREATE TRIGGER IF NOT EXISTS ${trigger('au')} AFTER UPDATE OF ${source} ON ${table} ` +
+          `WHEN ${arrayChanged} BEGIN ${remove}; ${insert}; END`,
+      });
+      return statements;
+    }
+    // Same elements at a new position, the common case for a list sorted by activity: the entries
+    // are moved in one statement. Anything else replaces them.
+    const order = multi.orderBy.map(quoteIdent);
+    const noNulls = order.map((f) => `OLD.${f} IS NOT NULL AND NEW.${f} IS NOT NULL`).join(' AND ');
+    const moved = `NOT (${arrayChanged}) AND (${differs(multi.orderBy)}) AND ${noNulls}`;
+    const move = `UPDATE ${side} SET ${order.map((f, i) => `${sideOrderColumn(i)} = NEW.${f}`).join(', ')} WHERE ${entries}`;
+    statements.push(
       {
         sql:
-          `CREATE TRIGGER IF NOT EXISTS ${trigger('au')} AFTER UPDATE OF ${watched.map(quoteIdent).join(', ')} ON ${table} ` +
-          `WHEN ${changed} BEGIN ${remove}; ${insert}; END`,
+          `CREATE TRIGGER IF NOT EXISTS ${trigger('am')} AFTER UPDATE OF ${order.join(', ')} ON ${table} ` +
+          `WHEN NEW.${source} IS NOT NULL AND ${moved} BEGIN ${move}; END`,
       },
-    ];
+      {
+        sql:
+          `CREATE TRIGGER IF NOT EXISTS ${trigger('au')} AFTER UPDATE OF ${[source, ...order].join(', ')} ON ${table} ` +
+          `WHEN (OLD.${source} IS NOT NULL OR NEW.${source} IS NOT NULL) AND (${arrayChanged} OR ${differs(multi.orderBy)}) AND NOT (${moved}) BEGIN ${remove}; ${insert}; END`,
+      }
+    );
+    return statements;
   }
 
   /** Names of the tables this collection owns besides its own. */
