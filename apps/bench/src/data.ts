@@ -1,5 +1,5 @@
 import { defineCollection, t } from '@sqlive/core';
-import type { DocOf } from '@sqlive/core';
+import type { DocOf, IndexDef } from '@sqlive/core';
 
 /**
  * The bench dataset: an issue tracker. Tasks are listed by latest activity and filtered every way a
@@ -44,30 +44,53 @@ export const LABELS: Named[] = [
 
 export const nameOf = (list: Named[], id: number | null | undefined) => list.find((item) => item.id === id)?.name;
 
+const LIST = ['project_id', 'archived', 'updated_at'];
+
 /**
- * Integer keys are the rowid. The only index is the list's: project, archived, latest activity.
- * Everything else lives in the document alone and is filtered through the JSON.
+ * Index sets to compare. `list` is the list's own index and nothing else: every filter is checked
+ * row by row through the JSON. `columns` adds an index per single-value filter, `full` also one per
+ * array filter: what makes those filters cheap to read is what each write then has to pay for.
  */
-export const taskSchema = defineCollection({
-  fields: {
-    id: t.int(),
-    project_id: t.int(),
-    archived: t.boolean(),
-    updated_at: t.int(),
-    title: t.string(),
-    status: t.string<Status>(),
-    priority: t.int(),
-    unread: t.boolean(),
-    assignee_id: t.int().nullable(),
-    milestone_id: t.int().nullable(),
-    label_ids: t.array(t.int()),
-    watcher_ids: t.array(t.int()),
-    comment_count: t.int(),
-    last_comment: t.string(),
-  },
-  primaryKey: 'id',
-  indexes: [['project_id', 'archived', 'updated_at']],
-});
+const COLUMNS: IndexDef[] = [
+  LIST,
+  ['project_id', 'archived', 'status', 'updated_at'],
+  ['project_id', 'archived', 'assignee_id', 'updated_at'],
+  ['project_id', 'archived', 'milestone_id', 'updated_at'],
+];
+export const TASK_INDEXES: Record<'list' | 'columns' | 'full', IndexDef[]> = {
+  list: [LIST],
+  columns: COLUMNS,
+  full: [
+    ...COLUMNS,
+    { path: 'label_ids', multi: true, orderBy: LIST },
+    { path: 'watcher_ids', multi: true, orderBy: LIST },
+  ],
+};
+export type IndexSet = keyof typeof TASK_INDEXES;
+
+/** Integer keys are the rowid. Fields no index names live in the document alone. */
+export const taskSchemaWith = (indexes: IndexSet) =>
+  defineCollection({
+    fields: {
+      id: t.int(),
+      project_id: t.int(),
+      archived: t.boolean(),
+      updated_at: t.int(),
+      title: t.string(),
+      status: t.string<Status>(),
+      priority: t.int(),
+      unread: t.boolean(),
+      assignee_id: t.int().nullable(),
+      milestone_id: t.int().nullable(),
+      label_ids: t.array(t.int()),
+      watcher_ids: t.array(t.int()),
+      comment_count: t.int(),
+      last_comment: t.string(),
+    },
+    primaryKey: 'id',
+    indexes: TASK_INDEXES[indexes],
+  });
+export const taskSchema = taskSchemaWith('full');
 export type Task = DocOf<typeof taskSchema>;
 
 export const commentSchema = defineCollection({
@@ -77,7 +100,8 @@ export const commentSchema = defineCollection({
 });
 export type Comment = DocOf<typeof commentSchema>;
 
-export const collections = { tasks: taskSchema, comments: commentSchema };
+export const collectionsWith = (indexes: IndexSet) => ({ tasks: taskSchemaWith(indexes), comments: commentSchema });
+export const collections = collectionsWith('full');
 export type Collections = typeof collections;
 
 /** Latest activity first. The primary key breaks ties, so the order is total. */

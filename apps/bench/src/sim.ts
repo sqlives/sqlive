@@ -1,6 +1,6 @@
-import { compileQuery, TableDef } from '@sqlive/core';
+import { compileQuery } from '@sqlive/core';
 import type { Collection, Database } from '@sqlive/core';
-import { Generator, PROJECT_ID, taskSchema } from './data';
+import { Generator, PROJECT_ID } from './data';
 import type { Collections, Comment, Task } from './data';
 
 export type LoadKind = 'comments' | 'openTask' | 'patch' | 'archive' | 'remove';
@@ -64,7 +64,6 @@ export class Simulator {
     this.gen.bumpCommentSeq((await lastIdOf('comments')) + 1);
   }
 
-  private readonly taskTable = new TableDef('tasks', taskSchema);
 
   /**
    * Counts matching tasks, stopping at `cap`. A plain COUNT walks every match, while a capped one
@@ -72,7 +71,7 @@ export class Simulator {
    * full walk of whatever the index cannot narrow.
    */
   async countTasksCapped(selector: any, cap: number): Promise<{ count: number; capped: boolean }> {
-    const compiled = compileQuery(this.taskTable, { selector });
+    const compiled = compileQuery(this.tasks.def, { selector });
     const [rows] = await this.db.driver.execute(
       [
         {

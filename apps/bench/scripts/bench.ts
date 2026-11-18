@@ -15,8 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { createDatabase } from '@sqlive/core';
 import type { Query } from '@sqlive/core';
 import { NodeSqliteDriver } from '@sqlive/core/node';
-import { collections, COMMENT_SORT, createRandom, Generator, TASK_SORT } from '../src/data';
-import type { Task } from '../src/data';
+import { collectionsWith, COMMENT_SORT, createRandom, Generator, TASK_SORT } from '../src/data';
+import type { IndexSet, Task } from '../src/data';
 import { buildTaskSelector, FILTER_PRESETS } from '../src/filters';
 import { Simulator } from '../src/sim';
 
@@ -34,6 +34,8 @@ const EVENTS = Number(arg('events', '3000'));
 const NAME = arg('name', `run-${TASKS}.local`);
 const PRAGMAS = args.flatMap((a, i) => (a === '--pragma' ? [args[i + 1]] : []));
 const MEMORY = flag('memory');
+/** `list`: only the list's index. `full`: an index per filter. */
+const INDEXES = arg('indexes', 'full') as IndexSet;
 const PAGE = 20;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -64,7 +66,7 @@ const time = async (times: number, fn: () => Promise<unknown>) => {
 const log = (line: string) => process.stderr.write(`${line}\n`);
 
 const driver = new NodeSqliteDriver({ filename: file });
-const db = await createDatabase({ driver, collections });
+const db = await createDatabase({ driver, collections: collectionsWith(INDEXES) });
 for (const pragma of PRAGMAS) await driver.execute([{ sql: `PRAGMA ${pragma}` }]);
 
 const sql = async (text: string) => (await driver.execute([{ sql: text }]))[0];
@@ -263,7 +265,7 @@ const result = {
     synchronous: await pragmaValue('synchronous'),
     pragmas: PRAGMAS,
   },
-  config: { tasks: TASKS, withComments: WITH_COMMENTS, perTask: PER_TASK, events: EVENTS, pageSize: PAGE },
+  config: { indexes: INDEXES, tasks: TASKS, withComments: WITH_COMMENTS, perTask: PER_TASK, events: EVENTS, pageSize: PAGE },
   seed,
   storage: storageAfterSeed,
   filters,
