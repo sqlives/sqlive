@@ -415,6 +415,9 @@ export type CompiledQuery = {
   skip: number;
   /** A statement that answers the query faster than the plain `WHERE ... ORDER BY ... LIMIT`. */
   plan?: SqlStatement;
+  /** The condition that drives `plan`, and every one that could have. */
+  driver?: DriverCandidate;
+  candidates?: DriverCandidate[];
   match: (doc: any) => boolean;
   /** Same order as the SQL ORDER BY, primary key last as the tie-break. */
   compare: (a: any, b: any) => number;
@@ -479,6 +482,18 @@ const cursorMatch =
     return inclusive;
   };
 
+/**
+ * One way to read a sorted page: the condition at `path` drives, through the index or index table
+ * `source`. `pinned` is how many leading columns of it the query fixes for each of the `values`
+ * branches, which is what its statistics are keyed by.
+ */
+export type DriverCandidate = { path: string; source: string; pinned: number; values: number };
+
+export type CompileOptions = {
+  /** Picks among several candidates (their index); the first one is used when it returns nothing. */
+  chooseDriver?: (candidates: DriverCandidate[]) => number | undefined;
+};
+
 /** Above this many values an `IN` is left to a single scan: the branches would cost more than they save. */
 const MAX_BRANCHES = 16;
 
@@ -498,7 +513,8 @@ const sameList = (a: string[], b: string[]): boolean => a.length === b.length &&
  * - A condition on an indexed array: branches over the array index's table, when its `orderBy` is
  *   (equalities..., sort...). The remaining conditions are checked on each row it yields.
  *
- * The first condition that qualifies, in the order the selector lists them, drives the query.
+ * When several conditions qualify, the first in the order the selector lists them drives the query,
+ * unless `choose` (the optimizer plugin, with statistics) picks another.
  */
 const planSelect = (
   table: TableDef,
@@ -506,8 +522,9 @@ const planSelect = (
   sortParts: SortPart[],
   cursor: Cursor | undefined,
   limit: number,
-  skip: number
-): SqlStatement | undefined => {
+  skip: number,
+  choose?: (candidates: DriverCandidate[]) => number | undefined
+): { statement: SqlStatement; driver: DriverCandidate; candidates: DriverCandidate[] } | undefined => {
   const desc = sortParts[0].desc;
   if (!sortParts[sortParts.length - 1].isKey) return undefined;
   if (!sortParts.every((part) => part.field !== undefined && part.desc === desc)) return undefined;
@@ -543,6 +560,7 @@ const planSelect = (
     };
   };
 
+  const options: { candidate: DriverCandidate; build: () => SqlStatement }[] = [];
   for (const driver of conjuncts) {
     const values = listedValues(driver);
     if (driver.type !== 'field' || !values || values.length > MAX_BRANCHES) continue;
@@ -558,51 +576,78 @@ const planSelect = (
       const order = sortParts.map((part) => `${exprOf(part)} ${dir}`).join(', ');
       const single = values.length === 1;
       const joined = single || rest.length > 0;
+      const candidate: DriverCandidate = {
+        path: driver.path,
+        source: multi.table,
+        pinned: 1 + pins,
+        values: values.length,
+      };
+      options.push({ candidate, build: () => (single ? branches()[0] : merge(branches(), true)) });
       const from = `${side} AS s${joined ? ` CROSS JOIN ${main} AS t ON t.${key} = s.${SIDE_KEY}` : ''}`;
-      const branches = values.map((value): Branch => {
-        const params: SqlValue[] = [toSqlValue(value)];
-        const terms = [`s.${SIDE_VALUE} = ?`];
-        pinNodes.forEach((node, i) => {
-          params.push(toSqlValue(node.value));
-          terms.push(`s.${sideOrderColumn(i)} = ?`);
+      const branches = () =>
+        values.map((value): Branch => {
+          const params: SqlValue[] = [toSqlValue(value)];
+          const terms = [`s.${SIDE_VALUE} = ?`];
+          pinNodes.forEach((node, i) => {
+            params.push(toSqlValue(node.value));
+            terms.push(`s.${sideOrderColumn(i)} = ?`);
+          });
+          if (cursor) terms.push(cursorSql(cursor, params, exprOf));
+          rest.forEach((node) => terms.push(nodeSql(node, params, table)));
+          const columns = single
+            ? `t.${key} AS k, t.${DATA} AS d`
+            : sortParts.map((part, i) => `${exprOf(part)} AS ${part.isKey ? 'k' : `s${i}`}`).join(', ');
+          const tail = single ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
+          params.push(...(single ? [limit, skip] : [page]));
+          return {
+            sql: `SELECT ${columns} FROM ${from} WHERE ${terms.join(' AND ')} ORDER BY ${order} ${tail}`,
+            params,
+          };
         });
-        if (cursor) terms.push(cursorSql(cursor, params, exprOf));
-        rest.forEach((node) => terms.push(nodeSql(node, params, table)));
-        const columns = single
-          ? `t.${key} AS k, t.${DATA} AS d`
-          : sortParts.map((part, i) => `${exprOf(part)} AS ${part.isKey ? 'k' : `s${i}`}`).join(', ');
-        const tail = single ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
-        params.push(...(single ? [limit, skip] : [page]));
-        return { sql: `SELECT ${columns} FROM ${from} WHERE ${terms.join(' AND ')} ORDER BY ${order} ${tail}`, params };
-      });
-      // A document holding two of the values comes out of two branches.
-      return single ? branches[0] : merge(branches, true);
+      // (merged with UNION: a document holding two of the values comes out of two branches)
+      continue;
     }
     if (driver.info.kind !== 'column' || driver.op !== 'in' || values.length < 2) continue;
     const field = driver.info.field;
-    const usable = table.indexes.some((index) => {
-      const fields = index.slice(0, -1);
+    const index = table.indexes.find((fields) => {
       const at = fields.indexOf(field);
-      return at >= 0 && fields.slice(0, at).every((f) => equal.has(f)) && sameList(fields.slice(at + 1), sortFields);
+      return (
+        at >= 0 &&
+        at < fields.length - 1 &&
+        fields.slice(0, at).every((f) => equal.has(f)) &&
+        sameList(fields.slice(at + 1, -1), sortFields)
+      );
     });
-    if (!usable) continue;
+    if (!index) continue;
     const rest = conjuncts.filter((node) => node !== driver);
     const order = sortParts.map((part) => `${part.expr} ${dir}`).join(', ');
     const columns = sortParts.map((part, i) => `${part.expr} AS ${part.isKey ? 'k' : `s${i}`}`).join(', ');
-    const branches = values.map((value): Branch => {
-      const params: SqlValue[] = [toSqlValue(value)];
-      const terms = [`${quoteIdent(field)} = ?`];
-      rest.forEach((node) => terms.push(nodeSql(node, params, table)));
-      if (cursor) terms.push(cursorSql(cursor, params, (part) => part.expr));
-      params.push(page);
-      return { sql: `SELECT ${columns} FROM ${main} WHERE ${terms.join(' AND ')} ORDER BY ${order} LIMIT ?`, params };
+    const branches = () =>
+      values.map((value): Branch => {
+        const params: SqlValue[] = [toSqlValue(value)];
+        const terms = [`${quoteIdent(field)} = ?`];
+        rest.forEach((node) => terms.push(nodeSql(node, params, table)));
+        if (cursor) terms.push(cursorSql(cursor, params, (part) => part.expr));
+        params.push(page);
+        return { sql: `SELECT ${columns} FROM ${main} WHERE ${terms.join(' AND ')} ORDER BY ${order} LIMIT ?`, params };
+      });
+    options.push({
+      candidate: {
+        path: driver.path,
+        source: table.indexName(index),
+        pinned: index.indexOf(field) + 1,
+        values: values.length,
+      },
+      build: () => merge(branches(), false),
     });
-    return merge(branches, false);
   }
-  return undefined;
+  if (!options.length) return undefined;
+  const candidates = options.map((option) => option.candidate);
+  const picked = options[(options.length > 1 && choose?.(candidates)) || 0] || options[0];
+  return { statement: picked.build(), driver: picked.candidate, candidates };
 };
 
-export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
+export const compileQuery = (table: TableDef, query: Query, options: CompileOptions = {}): CompiledQuery => {
   const node = parseSelector(table, query.selector);
   const conjuncts = conjunctsOf(node);
   const limit = query.limit === undefined || query.limit === null ? undefined : query.limit;
@@ -660,13 +705,18 @@ export const compileQuery = (table: TableDef, query: Query): CompiledQuery => {
   };
   // A cursor on a prefix of the sort is rare and would need its own handling in every branch.
   const plannable = limit !== undefined && (!cursor || cursor.parts.length === sortParts.length);
+  const plan = plannable
+    ? planSelect(table, conjuncts, sortParts, cursor, limit, skip, options.chooseDriver)
+    : undefined;
   return {
     where,
     params,
     orderBy,
     limit,
     skip,
-    plan: plannable ? planSelect(table, conjuncts, sortParts, cursor, limit, skip) : undefined,
+    plan: plan?.statement,
+    driver: plan?.driver,
+    candidates: plan?.candidates,
     match,
     compare,
     cursorOf: (doc) => sortParts.map((part) => part.read(doc)),

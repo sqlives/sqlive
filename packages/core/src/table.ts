@@ -327,6 +327,10 @@ export class TableDef {
     return JSON.stringify(this.layout());
   }
 
+  indexName(fields: string[]): string {
+    return `idx_${this.name}_${fields.join('_')}`;
+  }
+
   private typeOf(field: string): ColumnType {
     if (field === this.primaryPath) return this.integerKey ? 'INTEGER' : 'TEXT';
     return this.columnByName.get(field)?.type || '';
@@ -343,7 +347,7 @@ export class TableDef {
     // that WITHOUT ROWID only pays off for small rows.
     const statements: SqlStatement[] = [{ sql: `CREATE TABLE IF NOT EXISTS ${table} (${columns.join(', ')})` }];
     this.indexes.forEach((index) => {
-      const indexName = quoteIdent(`idx_${this.name}_${index.join('_')}`);
+      const indexName = quoteIdent(this.indexName(index));
       statements.push({
         sql: `CREATE INDEX IF NOT EXISTS ${indexName} ON ${table} (${index.map(quoteIdent).join(', ')})`,
       });

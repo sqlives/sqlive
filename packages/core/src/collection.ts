@@ -1,7 +1,10 @@
 import { liveBufferSize, LiveQuery } from './liveQuery';
 import type { LiveQueryHost, LiveQueryOptions } from './liveQuery';
 import { compileQuery, compileSelector, selectStatement } from './query';
-import type { CompiledQuery } from './query';
+import type { CompiledQuery, DriverCandidate } from './query';
+import { planLines, planWarnings } from './explain';
+import type { Explanation } from './explain';
+import type { QueryEvent } from './plugin';
 import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
 import type { ColumnDef, TableDef } from './table';
 import { SqliveQueryError } from './types';
@@ -36,6 +39,10 @@ export type CollectionHost = LiveQueryHost & {
   write<T>(op: WriteOp): Promise<T>;
   /** Report every change, even while no live query is running. */
   observed?: boolean;
+  /** From plugins: picks the driver of a planned page. */
+  chooseDriver?: (table: TableDef, candidates: DriverCandidate[]) => number | undefined;
+  /** From plugins: told about every query compiled. */
+  onQuery?: (event: QueryEvent) => void;
 };
 
 export type LiveOptions = LiveQueryOptions;
@@ -196,7 +203,12 @@ export class Collection<Doc = any> {
   }
 
   private compile(query: Query<Doc> | undefined): CompiledQuery {
-    return compileQuery(this.def, query || {});
+    const choose = this.host.chooseDriver;
+    return compileQuery(this.def, query || {}, choose ? { chooseDriver: (c) => choose(this.def, c) } : {});
+  }
+
+  private report(kind: QueryEvent['kind'], statement: SqlStatement, compiled?: CompiledQuery) {
+    this.host.onQuery?.({ collection: this.def.name, kind, statement, driver: compiled?.driver });
   }
 
   private op(op: Omit<WriteOp, 'collection' | 'tracked'>): WriteOp {
@@ -214,7 +226,28 @@ export class Collection<Doc = any> {
   }
 
   async find(query?: Query<Doc>): Promise<Doc[]> {
-    return this.parseRows(await this.host.read(selectStatement(this.def, this.compile(query))));
+    const compiled = this.compile(query);
+    const statement = selectStatement(this.def, compiled);
+    if (this.host.onQuery) this.report('find', statement, compiled);
+    return this.parseRows(await this.host.read(statement));
+  }
+
+  /**
+   * How SQLite will answer `find(query)`: the statement, its plan, the condition that drives it,
+   * and warnings for steps whose cost grows with the table (a full scan, a sort of every match).
+   */
+  async explain(query?: Query<Doc>): Promise<Explanation> {
+    const compiled = this.compile(query);
+    const { sql, params = [] } = selectStatement(this.def, compiled);
+    const lines = planLines(await this.host.read({ sql: `EXPLAIN QUERY PLAN ${sql}`, params }));
+    return {
+      sql,
+      params,
+      plan: lines.map(({ depth, detail }) => `${'  '.repeat(depth)}${detail}`),
+      driver: compiled.driver,
+      candidates: compiled.candidates || [],
+      warnings: planWarnings(lines, !!compiled.plan),
+    };
   }
 
   async findOne(query?: Query<Doc>): Promise<Doc | null> {
@@ -240,7 +273,9 @@ export class Collection<Doc = any> {
   /** Counts every match. `limit`, `skip` and cursors are ignored. */
   async count(query?: Pick<Query<Doc>, 'selector'>): Promise<number> {
     const { where, params } = compileSelector(this.def, query?.selector);
-    const rows = await this.host.read({ sql: `SELECT COUNT(*) AS c FROM ${this.table} WHERE ${where}`, params });
+    const statement = { sql: `SELECT COUNT(*) AS c FROM ${this.table} WHERE ${where}`, params };
+    if (this.host.onQuery) this.report('count', statement);
+    const rows = await this.host.read(statement);
     return Number(rows[0]?.c || 0);
   }
 
@@ -262,6 +297,7 @@ export class Collection<Doc = any> {
     const select = selectStatement(this.def, compiled);
     return new LiveHandle<Doc>(
       (onDocs, onError) => {
+        if (this.host.onQuery) this.report('live', select, compiled);
         const liveQuery = new LiveQuery(
           this.host,
           compiled,

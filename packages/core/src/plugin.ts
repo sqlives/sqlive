@@ -1,3 +1,4 @@
+import type { DriverCandidate } from './query';
 import type { StoredLayout, TableDef } from './table';
 import type { ChangeMap, SqlDriver, SqlStatement } from './types';
 
@@ -11,6 +12,16 @@ export type SchemaMismatch = {
   dropStatements: SqlStatement[];
   /** Records the new layout as the stored one. Must be part of the transaction that makes it true. */
   metaStatement: SqlStatement;
+};
+
+/** A read a collection is about to run, as `onQuery` sees it. */
+export type QueryEvent = {
+  collection: string;
+  /** `find` (also `findOne`), `live`, or `count`. */
+  kind: 'find' | 'live' | 'count';
+  statement: SqlStatement;
+  /** The condition that drives a planned page, when there is one. */
+  driver?: DriverCandidate;
 };
 
 /** What one write call asked for, as far as a plugin gets to see it. */
@@ -44,4 +55,14 @@ export type Plugin = {
    * final state, or `null` when it was removed. Treat the documents as read-only.
    */
   afterCommit?(changes: ReadonlyMap<string, ChangeMap>): void;
+  /**
+   * Picks which condition drives a sorted, limited read when more than one could: the index of
+   * the chosen candidate. Return `undefined` to leave it to the next plugin; when none decides, the
+   * condition listed first in the selector drives. Called while compiling, so keep it cheap.
+   */
+  chooseDriver?(table: TableDef, candidates: readonly DriverCandidate[]): number | undefined;
+  /** Called with every query a collection compiles (once per `live()`, once per `find`). */
+  onQuery?(event: QueryEvent): void;
+  /** Called while closing, after the last write and before the driver closes. */
+  onClose?(driver: SqlDriver): Promise<void> | void;
 };

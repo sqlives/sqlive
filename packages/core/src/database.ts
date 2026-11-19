@@ -97,6 +97,18 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       // Someone wants every change, so collections report them even with no live query running.
       observed: this.afterCommit.length > 0,
     };
+    const choosers = plugins.filter((p) => p.chooseDriver);
+    if (choosers.length) {
+      this.host.chooseDriver = (table, candidates) => {
+        for (const plugin of choosers) {
+          const picked = plugin.chooseDriver!(table, candidates);
+          if (picked !== undefined) return picked;
+        }
+        return undefined;
+      };
+    }
+    const watchers = plugins.filter((p) => p.onQuery);
+    if (watchers.length) this.host.onQuery = (event) => watchers.forEach((plugin) => plugin.onQuery!(event));
   }
 
   /** The driver, for SQL the collections do not cover. Writes made through it bypass live queries. */
@@ -199,6 +211,8 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       read: this.host.read,
       stats: this.stats,
       observed: this.host.observed,
+      chooseDriver: this.host.chooseDriver,
+      onQuery: this.host.onQuery,
       write: <T>(op: WriteOp) => {
         if (!open) return Promise.reject(new SqliveError('this batch has already been sent'));
         ops.push(op);
@@ -280,6 +294,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   /** Waits for queued writes, then closes the driver. */
   async close(): Promise<void> {
     await this.drain();
+    if (this.sqlDriver) {
+      for (const plugin of this.options.plugins || []) await plugin.onClose?.(this.sqlDriver);
+    }
     if (this.sqlDriver) await this.sqlDriver.close();
     this.sqlDriver = undefined;
   }
