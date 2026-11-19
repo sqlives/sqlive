@@ -64,6 +64,33 @@ await db.collection('tasks').upsert({ id: 1, project_id: 1, updated_at: Date.now
 A document is stored whole, as JSON. Only the fields an index needs (and those marked `.column()`)
 also get a column, so a field that is merely displayed costs nothing extra.
 
+## Plugins
+
+Plugins are passed per database; a database without them pays nothing for them.
+
+```ts
+import { devtools, migration, optimizer } from '@sqlive/core';
+
+const db = await createDatabase({
+  driver,
+  collections: { tasks },
+  plugins: [
+    migration({ collections: { tasks: { steps: { 2: (doc) => ({ ...doc, starred: false }) } } } }),
+    optimizer(),
+    ...(import.meta.env.DEV ? [devtools()] : []),
+  ],
+});
+```
+
+- `migration()`: keeps data when a schema changes. Added or removed indexes and columns are applied
+  with SQL alone; anything else rewrites the collection through the `steps` of each version.
+- `optimizer()`: when several conditions could drive a sorted page, picks the most selective one
+  from SQLite's statistics (`ANALYZE` on open when missing, `PRAGMA optimize` on close).
+- `devtools()`: explains every distinct query once and warns when SQLite would scan a whole table
+  or sort every match.
+
+`collection.explain(query)` shows the statement, its plan and those warnings for one query.
+
 ## Development
 
 ```bash
