@@ -5,4 +5,4 @@ coverage
 .DS_Store
 *.log
 .env*
-bench-results/*.local.json
+.bench_results/

@@ -25,7 +25,7 @@ Seed some data, then:
 pnpm --filter @sqlive/bench bench --tasks 20000 --name my-run
 ```
 
-Runs on the `node:sqlite` driver and writes `bench-results/<name>.json` at the repository root:
+Runs on the `node:sqlite` driver and writes `.bench_results/<name>.json` (git-ignored) at the repository root:
 seeding, file size per table and index, the first page of every filter preset, window moves, writes
 (awaited and grouped) and live queries under load. Names ending in `.local` are ignored by git.
 
@@ -42,5 +42,6 @@ browser playground.
 
 ## Baselines
 
-`bench-results/baseline-node-20k.json` and `baseline-node-1m.json` were recorded before the schema
-and index work. Numbers depend on the machine, so compare runs taken on the same one.
+Results stay on the machine that recorded them (`.bench_results/` is not committed): numbers
+depend on the machine, so compare runs taken on the same one. Record a baseline before a change
+with `--name baseline-...` and compare against it.

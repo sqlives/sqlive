@@ -299,7 +299,7 @@ const result = {
 await driver.destroy();
 if (!MEMORY) for (const suffix of ['', '-wal', '-shm']) rmSync(file + suffix, { force: true });
 
-const outDir = join(root, 'bench-results');
+const outDir = join(root, '.bench_results');
 mkdirSync(outDir, { recursive: true });
 const out = join(outDir, `${NAME}.json`);
 writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);

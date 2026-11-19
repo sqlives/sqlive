@@ -1,4 +1,4 @@
 dist
 coverage
 pnpm-lock.yaml
-bench-results
+.bench_results
