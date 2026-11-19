@@ -3,10 +3,11 @@ import { SqliveError } from './types';
 import type { SqlStatement, SqlValue } from './types';
 
 /**
- * Bumped whenever the table layout this file produces changes in a way an existing table cannot
- * absorb. Part of every table's signature, so old tables are rebuilt rather than misread.
+ * Bumped whenever what this file creates changes in a way an existing table cannot absorb: the
+ * columns, the index tables, or the text of a trigger (triggers are created once and never
+ * compared). Part of every table's signature, so tables from an older layout are not misread.
  */
-const LAYOUT_VERSION = 4;
+const LAYOUT_VERSION = 5;
 
 /** Column holding the whole document as JSON text. Reads only ever parse this one. */
 export const DATA_COLUMN = '_data';
