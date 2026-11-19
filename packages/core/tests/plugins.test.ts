@@ -1,0 +1,229 @@
+import { describe, expect, it } from 'vitest';
+import { createDatabase, defineCollection, migration, t } from '../src';
+import type { ChangeMap, Plugin } from '../src';
+import { NodeSqliteDriver } from '../src/node';
+
+const v1 = defineCollection({
+  fields: {
+    id: t.int(),
+    project_id: t.int(),
+    updated_at: t.int(),
+    title: t.string(),
+    owner: t.object({ id: t.int() }).nullable(),
+    label_ids: t.array(t.int()),
+  },
+  primaryKey: 'id',
+  indexes: [['project_id', 'updated_at']],
+});
+
+const docs = Array.from({ length: 50 }, (_, i) => ({
+  id: i + 1,
+  project_id: 1 + (i % 2),
+  updated_at: 1000 + ((i * 7) % 50),
+  title: `Task ${i + 1}`,
+  owner: i % 3 ? { id: 1 + (i % 4) } : null,
+  label_ids: i % 5 ? [1 + (i % 3), 4] : [],
+}));
+
+const seeded = async () => {
+  const driver = new NodeSqliteDriver();
+  const db = await createDatabase({ driver, collections: { tasks: v1 } });
+  await db.collection('tasks').bulkUpsert(docs);
+  return driver;
+};
+
+const ids = (rows: { id: number | string }[]) => rows.map((row) => row.id);
+
+describe('migration plugin', () => {
+  it('without it, a changed schema starts the collection empty', async () => {
+    const driver = await seeded();
+    const next = defineCollection({ fields: { id: t.int(), title: t.string() }, primaryKey: 'id' });
+    const db = await createDatabase({ driver, collections: { tasks: next } });
+    expect(await db.collection('tasks').count()).toBe(0);
+  });
+
+  it('adds and removes indexes, path columns and array indexes in place', async () => {
+    const driver = await seeded();
+    const next = defineCollection({
+      fields: {
+        id: t.int(),
+        project_id: t.int(),
+        updated_at: t.int(),
+        title: t.string(),
+        owner: t.object({ id: t.int() }).nullable(),
+        label_ids: t.array(t.int()),
+      },
+      primaryKey: 'id',
+      indexes: [
+        ['project_id', 'owner.id', 'updated_at'],
+        { path: 'label_ids', multi: true, orderBy: ['project_id', 'updated_at'] },
+      ],
+    });
+    driver.calls = [];
+    const db = await createDatabase({ driver, collections: { tasks: next }, plugins: [migration()] });
+    const tasks = db.collection('tasks');
+    expect(await tasks.count()).toBe(50);
+    const want = (match: (doc: (typeof docs)[number]) => boolean) =>
+      docs
+        .filter(match)
+        .sort((a, b) => b.updated_at - a.updated_at || b.id - a.id)
+        .map((doc) => doc.id);
+    const sort = [{ updated_at: 'desc' as const }];
+    expect(ids(await tasks.find({ selector: { project_id: 1, 'owner.id': 2 }, sort, limit: 100 }))).toEqual(
+      want((doc) => doc.project_id === 1 && doc.owner?.id === 2)
+    );
+    expect(
+      ids(await tasks.find({ selector: { project_id: 2, label_ids: { $in: [1, 4] } }, sort, limit: 100 }))
+    ).toEqual(want((doc) => doc.project_id === 2 && doc.label_ids.some((label) => label === 1 || label === 4)));
+    const entries = await db.sql`SELECT COUNT(*) AS n FROM tasks__label_ids`;
+    expect(entries[0].n).toBe(docs.reduce((n, doc) => n + new Set(doc.label_ids).size, 0));
+    // The new index keeps following writes.
+    await tasks.patch(1, { label_ids: [9] });
+    expect(ids(await tasks.find({ selector: { label_ids: 9 } }))).toEqual([1]);
+    const names = await db.sql`SELECT name FROM sqlite_master WHERE tbl_name = 'tasks' AND type = 'index'`;
+    expect(names.map((row) => row.name)).toEqual(['idx_tasks_project_id_owner.id_updated_at_id']);
+
+    // And back: the array index and the path column go away, the data stays.
+    const back = await createDatabase({ driver, collections: { tasks: v1 }, plugins: [migration()] });
+    expect(await back.collection('tasks').count()).toBe(50);
+    const left = await back.sql`SELECT name FROM sqlite_master WHERE name LIKE 'tasks\\_\\_%' ESCAPE '\\'`;
+    expect(left).toEqual([]);
+    const columns = await back.sql`SELECT name FROM pragma_table_info('tasks')`;
+    expect(columns.map((row) => row.name)).toEqual(['id', 'project_id', 'updated_at', '_data']);
+    expect(ids(await back.collection('tasks').find({ selector: { label_ids: 9 } }))).toEqual([1]);
+  });
+
+  it('rewrites documents through the steps of a new version', async () => {
+    const driver = await seeded();
+    const v3 = defineCollection({
+      version: 3,
+      fields: {
+        id: t.string(),
+        project_id: t.int(),
+        updated_at: t.int(),
+        name: t.string(),
+        starred: t.boolean(),
+        label_ids: t.array(t.int()),
+        name_key: t.computed(t.string(), (doc: { name: string }) => doc.name.toLowerCase()),
+      },
+      primaryKey: 'id',
+      indexes: [['name_key'], { path: 'label_ids', multi: true }],
+    });
+    const progress: number[] = [];
+    const db = await createDatabase({
+      driver,
+      collections: { tasks: v3 },
+      plugins: [
+        migration({
+          batchSize: 20,
+          onProgress: ({ done }) => progress.push(done),
+          collections: {
+            tasks: {
+              steps: {
+                // 1 → 2: title becomes name, and archived tasks (here: project 2) are dropped.
+                2: ({ title, owner: _owner, ...doc }) => (doc.project_id === 2 ? null : { ...doc, name: title }),
+                3: (doc) => ({ ...doc, id: `t${doc.id}`, starred: false }),
+              },
+            },
+          },
+        }),
+      ],
+    });
+    const tasks = db.collection('tasks');
+    expect(await tasks.count()).toBe(25);
+    expect(await tasks.get('t1')).toEqual({
+      id: 't1',
+      project_id: 1,
+      updated_at: 1000,
+      name: 'Task 1',
+      starred: false,
+      label_ids: [],
+    });
+    expect(ids(await tasks.find({ selector: { name_key: 'task 3' } }))).toEqual(['t3']);
+    expect((await tasks.count({ selector: { label_ids: 4 } })) > 0).toBe(true);
+    expect(progress.at(-1)).toBe(25);
+  });
+
+  it('leaves the collection as it was when a migration fails', async () => {
+    const driver = await seeded();
+    const v2 = defineCollection({
+      version: 2,
+      fields: { id: t.int(), project_id: t.int(), updated_at: t.int(), title: t.string() },
+      primaryKey: 'id',
+    });
+    const open = (step: (doc: any) => any) =>
+      createDatabase({
+        driver,
+        collections: { tasks: v2 },
+        plugins: [migration({ collections: { tasks: { steps: { 2: step } } } })],
+      });
+    await expect(
+      open((doc) => {
+        if (doc.id === 40) throw new Error('bad document');
+        return doc;
+      })
+    ).rejects.toThrow('bad document');
+    // A failure inside the write transaction: a document without its key.
+    driver.failOn = 'INSERT INTO "tasks"';
+    await expect(open((doc) => doc)).rejects.toThrow('forced failure');
+    driver.failOn = undefined;
+    const db = await createDatabase({ driver, collections: { tasks: v1 } });
+    expect(await db.collection('tasks').count()).toBe(50);
+    expect(await db.collection('tasks').get(40)).toEqual(docs[39]);
+  });
+
+  it('can rebuild or refuse per collection, and refuses a downgrade', async () => {
+    const next = defineCollection({ version: 1, fields: { id: t.int(), title: t.string() }, primaryKey: 'id' });
+    const open = async (onMismatch: 'rebuild' | 'error') =>
+      createDatabase({
+        driver: await seeded(),
+        collections: { tasks: next },
+        plugins: [migration({ collections: { tasks: { onMismatch } } })],
+      });
+    expect(await (await open('rebuild')).collection('tasks').count()).toBe(0);
+    await expect(open('error')).rejects.toThrow(/does not match the schema/);
+    const driver = new NodeSqliteDriver();
+    await createDatabase({ driver, collections: { tasks: next } });
+    await expect(createDatabase({ driver, collections: { tasks: v1 }, plugins: [migration()] })).rejects.toThrow(
+      /newer than the schema/
+    );
+  });
+});
+
+describe('plugin hooks', () => {
+  it('reports committed changes, and lets a plugin refuse a write without failing its neighbours', async () => {
+    const seen: [string, string, unknown][] = [];
+    let opened = 0;
+    const audit: Plugin = {
+      name: 'audit',
+      onOpen: ({ tables }) => void (opened = tables.length),
+      afterCommit: (changes: ReadonlyMap<string, ChangeMap>) =>
+        changes.forEach((docs, collection) => docs.forEach((doc, key) => seen.push([collection, key, doc?.doc.title]))),
+    };
+    const readOnly: Plugin = {
+      name: 'read-only-notes',
+      beforeCommit: (writes) => {
+        if (writes.some((write) => write.collection === 'notes')) throw new Error('notes are read-only');
+      },
+    };
+    const notes = defineCollection({ fields: { id: t.int(), title: t.string() }, primaryKey: 'id' });
+    const db = await createDatabase({
+      driver: new NodeSqliteDriver(),
+      collections: { tasks: v1, notes },
+      plugins: [audit, readOnly],
+    });
+    expect(opened).toBe(2);
+    const results = await Promise.allSettled([
+      db.collection('tasks').upsert(docs[0]),
+      db.collection('notes').upsert({ id: 1, title: 'no' }),
+      db.collection('tasks').remove(77),
+      db.collection('tasks').patch(1, { title: 'Renamed' }),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
+    expect(await db.collection('notes').count()).toBe(0);
+    expect(seen).toEqual([
+      ['tasks', '1', 'Task 1'],
+      ['tasks', '1', 'Renamed'],
+    ]);
+  });
+});
