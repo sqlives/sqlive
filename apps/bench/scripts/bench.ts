@@ -12,7 +12,7 @@ import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDatabase } from '@sqlive/core';
+import { createDatabase, optimizer } from '@sqlive/core';
 import type { Query } from '@sqlive/core';
 import { NodeSqliteDriver } from '@sqlive/core/node';
 import { collectionsWith, COMMENT_SORT, createRandom, Generator, TASK_SORT } from '../src/data';
@@ -36,6 +36,8 @@ const PRAGMAS = args.flatMap((a, i) => (a === '--pragma' ? [args[i + 1]] : []));
 const MEMORY = flag('memory');
 /** `list`: only the list's index. `full`: an index per filter. */
 const INDEXES = arg('indexes', 'full') as IndexSet;
+/** Let the optimizer plugin pick the driver of each page from statistics. */
+const OPTIMIZER = flag('optimizer');
 const PAGE = 20;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -66,7 +68,12 @@ const time = async (times: number, fn: () => Promise<unknown>) => {
 const log = (line: string) => process.stderr.write(`${line}\n`);
 
 const driver = new NodeSqliteDriver({ filename: file });
-const db = await createDatabase({ driver, collections: collectionsWith(INDEXES) });
+const optimizerPlugin = OPTIMIZER ? optimizer() : undefined;
+const db = await createDatabase({
+  driver,
+  collections: collectionsWith(INDEXES),
+  plugins: optimizerPlugin ? [optimizerPlugin] : [],
+});
 for (const pragma of PRAGMAS) await driver.execute([{ sql: `PRAGMA ${pragma}` }]);
 
 const sql = async (text: string) => (await driver.execute([{ sql: text }]))[0];
@@ -117,6 +124,11 @@ const storageAfterSeed = await storage(TASKS);
 // ---------------------------------------------------------------- reads
 const listQuery = (selector: any, limit = PAGE + 1): Query<Task> => ({ selector, sort: TASK_SORT, limit });
 
+if (optimizerPlugin) {
+  const t = performance.now();
+  await optimizerPlugin.refresh();
+  log(`analyze: ${round(performance.now() - t)} ms`);
+}
 log('reads…');
 const filters: Record<string, unknown> = {};
 for (const preset of FILTER_PRESETS) {
@@ -130,6 +142,7 @@ for (const preset of FILTER_PRESETS) {
   const count = await sim.countTasksCapped(selector, 10_000);
   filters[preset.key] = {
     rows: first.length,
+    driver: (await sim.tasks.explain(listQuery(selector))).driver?.path ?? null,
     firstPage: await time(times, () => sim.tasks.find(listQuery(selector))),
     countCapped: { ...count, ms: round(performance.now() - t, 2) },
   };
@@ -265,7 +278,15 @@ const result = {
     synchronous: await pragmaValue('synchronous'),
     pragmas: PRAGMAS,
   },
-  config: { indexes: INDEXES, tasks: TASKS, withComments: WITH_COMMENTS, perTask: PER_TASK, events: EVENTS, pageSize: PAGE },
+  config: {
+    indexes: INDEXES,
+    optimizer: OPTIMIZER,
+    tasks: TASKS,
+    withComments: WITH_COMMENTS,
+    perTask: PER_TASK,
+    events: EVENTS,
+    pageSize: PAGE,
+  },
   seed,
   storage: storageAfterSeed,
   filters,
