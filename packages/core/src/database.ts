@@ -436,7 +436,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       units.forEach((unit) => unit.ops.forEach((op) => statements.push(...byOp.get(op)!)));
       // Inside the try: a plugin that refuses a write is isolated like a failing statement would be.
       if (this.beforeCommit.length) {
-        const writes = units.flatMap((unit) => unit.ops.map((op) => ({ collection: op.collection })));
+        const writes = units.flatMap((unit) => unit.ops.map((op) => op.request));
         this.beforeCommit.forEach((hook) => hook(writes));
       }
       results = statements.length ? await this.driver.execute(statements, { transaction: true }) : [];

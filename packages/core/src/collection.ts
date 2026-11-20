@@ -4,7 +4,7 @@ import { compileQuery, compileSelector, selectStatement } from './query';
 import type { CompiledQuery, DriverCandidate } from './query';
 import { planLines, planWarnings } from './explain';
 import type { Explanation } from './explain';
-import type { QueryEvent } from './plugin';
+import type { PendingWrite, QueryEvent } from './plugin';
 import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
 import type { ColumnDef, TableDef } from './table';
 import { SqliveQueryError } from './types';
@@ -31,6 +31,8 @@ export type WriteOp = {
    */
   tracked?: boolean;
   keys?: string[];
+  /** What the call asked for, for plugins. */
+  request: PendingWrite;
   /** Turns the rows its statements returned into the changes it made and the value it resolves to. */
   finish: (results: SqlRow[][]) => { changes?: ChangeMap; value: any };
 };
@@ -66,6 +68,8 @@ export interface Live<Doc> {
   getSnapshot(): Doc[];
   getState(): LiveState<Doc>;
 }
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 const EMPTY: any[] = [];
 const LOADING: LiveState<any> = { docs: EMPTY, status: 'loading' };
@@ -211,8 +215,12 @@ export class Collection<Doc = any> {
     this.host.onQuery?.({ collection: this.def.name, kind, statement, driver: compiled?.driver });
   }
 
-  private op(op: Omit<WriteOp, 'collection' | 'tracked'>): WriteOp {
-    return { collection: this.def.name, tracked: this.def.hasComputed, ...op };
+  private op(
+    request: DistributiveOmit<PendingWrite, 'collection'>,
+    op: Omit<WriteOp, 'collection' | 'tracked' | 'request'>
+  ): WriteOp {
+    const collection = this.def.name;
+    return { collection, tracked: this.def.hasComputed, request: { collection, ...request } as PendingWrite, ...op };
   }
 
   // ------------------------------------------------------------------ reads
@@ -330,18 +338,23 @@ export class Collection<Doc = any> {
     if (!docs.length) return;
     const batchParams: SqlValue[][] = [];
     const written: { key: string; raw: string }[] = [];
+    const normalized: Doc[] = [];
     for (const input of docs) {
       const doc = this.def.normalizeDoc(input);
       const raw = JSON.stringify(doc);
       batchParams.push(this.def.upsertParams(doc, raw));
       written.push({ key: String(doc[this.def.primaryPath]), raw });
+      normalized.push(doc);
     }
     await this.host.write(
-      this.op({
-        keys: this.def.hasComputed ? written.map((w) => w.key) : undefined,
-        statements: [{ sql: this.def.upsertSql(), batchParams }],
-        finish: () => ({ changes: this.changesFromWritten(written), value: undefined }),
-      })
+      this.op(
+        { kind: 'upsert', docs: normalized },
+        {
+          keys: this.def.hasComputed ? written.map((w) => w.key) : undefined,
+          statements: [{ sql: this.def.upsertSql(), batchParams }],
+          finish: () => ({ changes: this.changesFromWritten(written), value: undefined }),
+        }
+      )
     );
   }
 
@@ -352,10 +365,11 @@ export class Collection<Doc = any> {
     );
     if (!fields.length) return (await this.get(key)) !== null;
     const keyParam = this.def.keyParam(key);
+    const request = { kind: 'patch' as const, key, patch: patch as Record<string, unknown> };
     if (this.def.hasComputed) {
       let written: { key: string; raw: string }[] = [];
       return this.host.write<boolean>(
-        this.op({
+        this.op(request, {
           keys: [String(keyParam)],
           prepare: {
             reads: [{ sql: `SELECT ${this.data} AS d FROM ${this.table} WHERE ${this.pk} = ?`, params: [keyParam] }],
@@ -389,7 +403,7 @@ export class Collection<Doc = any> {
     const jsonSet = `json_set(${this.data}${', ?, json(?)'.repeat(pairs.length / 2)})`;
     const sets = [`${this.data} = ${jsonSet}`, ...columnSets];
     return this.host.write<boolean>(
-      this.op({
+      this.op(request, {
         statements: [
           {
             sql: `UPDATE ${this.table} SET ${sets.join(', ')} WHERE ${this.pk} = ? RETURNING ${this.pk} AS k, ${this.data} AS d`,
@@ -416,25 +430,28 @@ export class Collection<Doc = any> {
     if (this.def.hasComputed) {
       let written: { key: string; raw: string }[] = [];
       return this.host.write<Doc[]>(
-        this.op({
-          prepare: {
-            reads: [selectStatement(this.def, this.compile(query))],
-            build: ([rows]) => {
-              written = [];
-              const batchParams = rows.map((row) => {
-                const doc = applyUpdate(JSON.parse(row.d), ops);
-                const raw = JSON.stringify(doc);
-                written.push({ key: String(row.k), raw });
-                return this.def.upsertParams(doc, raw);
-              });
-              return batchParams.length ? [{ sql: this.def.upsertSql(), batchParams }] : [];
+        this.op(
+          { kind: 'update', query, update: ops },
+          {
+            prepare: {
+              reads: [selectStatement(this.def, this.compile(query))],
+              build: ([rows]) => {
+                written = [];
+                const batchParams = rows.map((row) => {
+                  const doc = applyUpdate(JSON.parse(row.d), ops);
+                  const raw = JSON.stringify(doc);
+                  written.push({ key: String(row.k), raw });
+                  return this.def.upsertParams(doc, raw);
+                });
+                return batchParams.length ? [{ sql: this.def.upsertSql(), batchParams }] : [];
+              },
             },
-          },
-          finish: () => ({
-            changes: this.changesFromWritten(written),
-            value: written.map((w) => JSON.parse(w.raw)),
-          }),
-        })
+            finish: () => ({
+              changes: this.changesFromWritten(written),
+              value: written.map((w) => JSON.parse(w.raw)),
+            }),
+          }
+        )
       );
     }
     const data = this.data;
@@ -495,17 +512,20 @@ export class Collection<Doc = any> {
     });
     const { sql: where, params: whereParams } = this.matchClause(query);
     return this.host.write<Doc[]>(
-      this.op({
-        statements: [
-          {
-            sql:
-              `UPDATE ${this.table} SET ${[`${data} = ${dataExpr}`, ...columnSets].join(', ')} ` +
-              `WHERE ${where} RETURNING ${this.pk} AS k, ${data} AS d`,
-            params: [...setParams, ...columnParams, ...whereParams],
-          },
-        ],
-        finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: this.parseRows(rows) }),
-      })
+      this.op(
+        { kind: 'update', query, update: ops },
+        {
+          statements: [
+            {
+              sql:
+                `UPDATE ${this.table} SET ${[`${data} = ${dataExpr}`, ...columnSets].join(', ')} ` +
+                `WHERE ${where} RETURNING ${this.pk} AS k, ${data} AS d`,
+              params: [...setParams, ...columnParams, ...whereParams],
+            },
+          ],
+          finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: this.parseRows(rows) }),
+        }
+      )
     );
   }
 
@@ -521,11 +541,14 @@ export class Collection<Doc = any> {
       params: part,
     }));
     await this.host.write(
-      this.op({
-        keys: this.def.hasComputed ? params.map(String) : undefined,
-        statements,
-        finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
-      })
+      this.op(
+        { kind: 'remove', keys },
+        {
+          keys: this.def.hasComputed ? params.map(String) : undefined,
+          statements,
+          finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
+        }
+      )
     );
   }
 
@@ -533,10 +556,13 @@ export class Collection<Doc = any> {
   async removeWhere(query?: Query<Doc>): Promise<void> {
     const { sql: where, params } = this.matchClause(query);
     await this.host.write(
-      this.op({
-        statements: [{ sql: `DELETE FROM ${this.table} WHERE ${where} RETURNING ${this.pk} AS k`, params }],
-        finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
-      })
+      this.op(
+        { kind: 'removeWhere', query },
+        {
+          statements: [{ sql: `DELETE FROM ${this.table} WHERE ${where} RETURNING ${this.pk} AS k`, params }],
+          finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
+        }
+      )
     );
   }
 

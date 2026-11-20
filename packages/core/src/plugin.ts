@@ -1,6 +1,6 @@
 import type { DriverCandidate } from './query';
 import type { StoredLayout, TableDef } from './table';
-import type { ChangeMap, SqlDriver, SqlStatement } from './types';
+import type { ChangeMap, Query, SqlDriver, SqlStatement, UpdateQuery } from './types';
 
 /** A collection whose stored table was created from another schema than the one it is opened with. */
 export type SchemaMismatch = {
@@ -27,8 +27,18 @@ export type QueryEvent = {
   driver?: DriverCandidate;
 };
 
-/** What one write call asked for, as far as a plugin gets to see it. */
-export type PendingWrite = { collection: string };
+/**
+ * What one write call asked for, before it runs: `beforeCommit` sees these. A patch or an update
+ * is described by its arguments, not its result, which only the commit computes. Treat every
+ * value as read-only.
+ */
+export type PendingWrite = { collection: string } & (
+  | { kind: 'upsert'; docs: readonly any[] }
+  | { kind: 'patch'; key: string | number; patch: Readonly<Record<string, unknown>> }
+  | { kind: 'update'; query: Query; update: UpdateQuery }
+  | { kind: 'remove'; keys: readonly (string | number)[] }
+  | { kind: 'removeWhere'; query?: Query }
+);
 
 /**
  * An extension of one database, passed to `createDatabase({ plugins: [...] })`. There is no global
@@ -53,8 +63,10 @@ export type Plugin = {
    */
   onOpen?(context: { driver: SqlDriver; tables: TableDef[]; removed: RemovedCollection[] }): Promise<void> | void;
   /**
-   * Called with the writes of a transaction right before it is sent. Throwing rejects all of them
-   * and nothing is written.
+   * Called with the writes of a transaction right before it is sent: validation, permissions.
+   * Throwing rejects the writes of that call (a `batch`, or one write on its own) and nothing of
+   * them is written; other writes grouped into the same commit go ahead. To isolate them it may
+   * see the same write twice, so count in `afterCommit`, which sees only what was committed.
    */
   beforeCommit?(writes: readonly PendingWrite[]): void;
   /**

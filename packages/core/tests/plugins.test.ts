@@ -297,6 +297,54 @@ describe('migration plugin', () => {
 });
 
 describe('plugin hooks', () => {
+  it('shows beforeCommit what each write asked for, so it can validate documents', async () => {
+    const seen: string[] = [];
+    const validate: Plugin = {
+      name: 'validate',
+      beforeCommit: (writes) => {
+        for (const write of writes) {
+          if (write.kind === 'upsert') {
+            seen.push(`upsert ${write.docs.map((doc) => doc.id).join(',')}`);
+            if (write.docs.some((doc) => !doc.title)) throw new Error('a task needs a title');
+          } else if (write.kind === 'patch') {
+            seen.push(`patch ${write.key} ${Object.keys(write.patch).join(',')}`);
+            if (write.patch.title === '') throw new Error('a task needs a title');
+          } else if (write.kind === 'update') {
+            seen.push(`update ${JSON.stringify(write.update)}`);
+          } else if (write.kind === 'remove') {
+            seen.push(`remove ${write.keys.join(',')}`);
+          } else {
+            seen.push(`removeWhere ${JSON.stringify(write.query?.selector)}`);
+          }
+        }
+      },
+    };
+    const db = await createDatabase({
+      driver: new NodeSqliteDriver(),
+      collections: { tasks: v1 },
+      plugins: [validate],
+    });
+    const tasks = db.collection('tasks');
+    await tasks.bulkUpsert(docs.slice(0, 3));
+    await expect(tasks.upsert({ ...docs[3], title: '' })).rejects.toThrow('a task needs a title');
+    await expect(tasks.patch(1, { title: '' })).rejects.toThrow('a task needs a title');
+    await tasks.patch(1, { updated_at: 5 });
+    await tasks.update({ selector: { id: 2 } }, { $set: { title: 'Two' } });
+    await tasks.remove(3);
+    await tasks.removeWhere({ selector: { project_id: 9 } });
+    expect(seen).toEqual([
+      'upsert 1,2,3',
+      'upsert 4',
+      'patch 1 title',
+      'patch 1 updated_at',
+      'update {"$set":{"title":"Two"}}',
+      'remove 3',
+      'removeWhere {"project_id":9}',
+    ]);
+    expect(ids(await tasks.find({ sort: [{ id: 'asc' }] }))).toEqual([1, 2]);
+    expect((await tasks.get(1))?.title).toBe('Task 1');
+  });
+
   it('reports committed changes, and lets a plugin refuse a write without failing its neighbours', async () => {
     const seen: [string, string, unknown][] = [];
     let opened = 0;
