@@ -142,7 +142,8 @@ describe('migration plugin', () => {
     });
     expect(ids(await tasks.find({ selector: { name_key: 'task 3' } }))).toEqual(['t3']);
     expect((await tasks.count({ selector: { label_ids: 4 } })) > 0).toBe(true);
-    expect(progress.at(-1)).toBe(25);
+    // Documents read, in batches of 20: the last report is the whole collection.
+    expect(progress).toEqual([20, 40, 50]);
   });
 
   it('leaves the collection as it was when a migration fails', async () => {
@@ -204,6 +205,44 @@ describe('migration plugin', () => {
       plugins: [migration()],
     });
     expect(ids(await db.collection('tasks').find({ selector: { key: 'beta' } }))).toEqual([2]);
+  });
+
+  it('rewrites a collection with a text key in batches, and rolls back a failure after some of them', async () => {
+    const driver = new NodeSqliteDriver();
+    const named = (version: number) =>
+      defineCollection({
+        version,
+        fields: { id: t.string(), n: t.int(), label_ids: t.array(t.int()) },
+        primaryKey: 'id',
+        indexes: [['n'], { path: 'label_ids', multi: true }],
+      });
+    const first = await createDatabase({ driver, collections: { items: named(1) } });
+    const items = Array.from({ length: 95 }, (_, i) => ({ id: `i${i}`, n: i, label_ids: [i % 3] }));
+    await first.collection('items').bulkUpsert(items);
+    const open = (step: (doc: any) => any) =>
+      createDatabase({
+        driver,
+        collections: { items: named(2) },
+        plugins: [migration({ batchSize: 10, collections: { items: { steps: { 2: step } } } })],
+      });
+    await expect(
+      open((doc) => {
+        if (doc.n === 57) throw new Error('bad document');
+        return { ...doc, n: doc.n * 2 };
+      })
+    ).rejects.toThrow('bad document');
+    const before = await createDatabase({ driver, collections: { items: named(1) } });
+    expect(await before.collection('items').count()).toBe(95);
+    expect(await before.collection('items').get('i50')).toEqual(items[50]);
+    expect(await before.collection('items').count({ selector: { label_ids: 1 } })).toBe(32);
+    const tables = await before.sql`SELECT name FROM sqlite_master WHERE name LIKE '%sqlive_old%'`;
+    expect(tables).toEqual([]);
+
+    const db = await open((doc) => ({ ...doc, n: doc.n * 2 }));
+    expect(await db.collection('items').count()).toBe(95);
+    expect(await db.collection('items').get('i50')).toEqual({ id: 'i50', n: 100, label_ids: [2] });
+    expect(ids(await db.collection('items').find({ selector: { n: 100 } }))).toEqual(['i50']);
+    expect(await db.collection('items').count({ selector: { label_ids: 1 } })).toBe(32);
   });
 
   it('can rebuild or refuse per collection, and refuses a downgrade', async () => {

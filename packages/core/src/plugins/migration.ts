@@ -117,50 +117,82 @@ const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean):
  *   place, by SQL: no document leaves SQLite, so it is quick even on a large collection.
  * - Anything else (a new `version` with steps, a computed field, another primary key) rewrites the
  *   collection: every document is read, passed through the `steps` between the stored version and
- *   the schema's, and written to a fresh table. A new `version` with no step is only recorded,
- *   unless the collection has computed fields (bumping the version is how a changed function is
- *   announced), which are then recomputed.
+ *   the schema's, and written to a fresh table, `batchSize` documents at a time. A new `version`
+ *   with no step is only recorded, unless the collection has computed fields (bumping the version
+ *   is how a changed function is announced), which are then recomputed.
  *
  * Either way the change is one transaction: after a failure the collection is exactly as it was.
- * A rewrite holds the whole collection in memory while it runs.
+ * A rewrite holds one batch in memory, and the file grows by about the collection's size until
+ * it commits.
  */
 export const migration = (options: MigrationOptions = {}): Plugin => {
   const batchSize = options.batchSize || 5000;
 
+  /**
+   * Moves the stored table aside, creates the new one and copies the documents over one batch at
+   * a time, all inside one transaction that spans several driver calls (a driver runs every call
+   * on one connection, in order). Memory holds one batch, not the collection.
+   */
   const rewrite = async (mismatch: SchemaMismatch, steps: ((doc: any) => any)[], driver: SqlDriver) => {
     const { table } = mismatch;
     const name = quoteIdent(table.name);
+    const old = quoteIdent(`${table.name}__sqlive_old`);
     const data = quoteIdent(DATA_COLUMN);
-    const [[count]] = await driver.execute([{ sql: `SELECT COUNT(*) AS c FROM ${name}` }]);
-    const total = Number(count.c);
-    const rows: any[][] = [];
-    // rowid order, so each batch continues where the last one stopped whatever the old key was.
-    let last = Number.MIN_SAFE_INTEGER;
-    for (;;) {
-      const [batch] = await driver.execute([
+    await driver.execute([{ sql: 'BEGIN IMMEDIATE' }]);
+    try {
+      const [[count], owned] = await driver.execute([
+        { sql: `SELECT COUNT(*) AS c FROM ${name}` },
         {
-          sql: `SELECT rowid AS r, ${data} AS d FROM ${name} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
-          params: [last, batchSize],
+          // Its indexes and triggers (which keep their names when the table is renamed, and would
+          // stop the new table's from being created), and its index tables.
+          sql:
+            "SELECT type, name FROM sqlite_master WHERE (tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL) " +
+            "OR (type = 'table' AND substr(name, 1, ?) = ?)",
+          params: [table.name, table.name.length + 2, `${table.name}__`],
         },
       ]);
-      for (const row of batch) {
-        let doc = JSON.parse(row.d);
-        for (const step of steps) {
-          doc = step(doc);
-          if (doc === null || doc === undefined) break;
+      const total = Number(count.c);
+      await driver.execute([
+        ...owned.map((row) => ({
+          sql: `DROP ${String(row.type).toUpperCase()} IF EXISTS ${quoteIdent(String(row.name))}`,
+        })),
+        { sql: `ALTER TABLE ${name} RENAME TO ${old}` },
+        ...table.createStatements(),
+      ]);
+      const insert = table.upsertSql();
+      let done = 0;
+      // rowid order, so each batch continues where the last one stopped whatever the old key was.
+      let last = Number.MIN_SAFE_INTEGER;
+      for (;;) {
+        const [batch] = await driver.execute([
+          {
+            sql: `SELECT rowid AS r, ${data} AS d FROM ${old} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
+            params: [last, batchSize],
+          },
+        ]);
+        const rows: any[][] = [];
+        for (const row of batch) {
+          let doc = JSON.parse(row.d);
+          for (const step of steps) {
+            doc = step(doc);
+            if (doc === null || doc === undefined) break;
+          }
+          if (doc === null || doc === undefined) continue;
+          doc = table.normalizeDoc(doc);
+          rows.push(table.upsertParams(doc, JSON.stringify(doc)));
         }
-        if (doc === null || doc === undefined) continue;
-        doc = table.normalizeDoc(doc);
-        rows.push(table.upsertParams(doc, JSON.stringify(doc)));
+        if (rows.length) await driver.execute([{ sql: insert, batchParams: rows }]);
+        done += batch.length;
+        if (batch.length) last = Number(batch[batch.length - 1].r);
+        options.onProgress?.({ collection: table.name, done, total });
+        if (batch.length < batchSize) break;
       }
-      if (batch.length) last = Number(batch[batch.length - 1].r);
-      options.onProgress?.({ collection: table.name, done: Math.min(total, rows.length), total });
-      if (batch.length < batchSize) break;
+      await driver.execute([{ sql: `DROP TABLE ${old}` }, mismatch.metaStatement, { sql: 'COMMIT' }]);
+    } catch (err) {
+      // The error may already have ended the transaction.
+      await driver.execute([{ sql: 'ROLLBACK' }]).catch(() => undefined);
+      throw err;
     }
-    const statements: SqlStatement[] = [...mismatch.dropStatements, ...table.createStatements()];
-    if (rows.length) statements.push({ sql: table.upsertSql(), batchParams: rows });
-    statements.push(mismatch.metaStatement);
-    await driver.execute(statements, { transaction: true });
   };
 
   return {
