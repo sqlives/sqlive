@@ -47,9 +47,9 @@ const dropMulti = (collection: string, path: string): SqlStatement[] => {
  * The statements that turn the stored table into the one the schema describes without reading a
  * document, or `undefined` when SQL alone cannot do it.
  */
-const inPlace = (table: TableDef, stored: StoredLayout): SqlStatement[] | undefined => {
+const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean): SqlStatement[] | undefined => {
   const next = table.layout();
-  if (stored.layout !== next.layout || stored.version !== next.version) return undefined;
+  if (stored.layout !== next.layout || !sameDocuments) return undefined;
   if (stored.pk !== next.pk || stored.integerKey !== next.integerKey) return undefined;
   const name = quoteIdent(table.name);
   const data = quoteIdent(DATA_COLUMN);
@@ -115,9 +115,11 @@ const inPlace = (table: TableDef, stored: StoredLayout): SqlStatement[] | undefi
  *
  * - Adding or removing an index, an array index, or the column of a field or path is done in
  *   place, by SQL: no document leaves SQLite, so it is quick even on a large collection.
- * - Anything else (a new `version`, a computed field, another primary key) rewrites the
+ * - Anything else (a new `version` with steps, a computed field, another primary key) rewrites the
  *   collection: every document is read, passed through the `steps` between the stored version and
- *   the schema's, and written to a fresh table.
+ *   the schema's, and written to a fresh table. A new `version` with no step is only recorded,
+ *   unless the collection has computed fields (bumping the version is how a changed function is
+ *   announced), which are then recomputed.
  *
  * Either way the change is one transaction: after a failure the collection is exactly as it was.
  * A rewrite holds the whole collection in memory while it runs.
@@ -125,15 +127,10 @@ const inPlace = (table: TableDef, stored: StoredLayout): SqlStatement[] | undefi
 export const migration = (options: MigrationOptions = {}): Plugin => {
   const batchSize = options.batchSize || 5000;
 
-  const rewrite = async (mismatch: SchemaMismatch, config: CollectionMigration, driver: SqlDriver) => {
-    const { table, stored } = mismatch;
+  const rewrite = async (mismatch: SchemaMismatch, steps: ((doc: any) => any)[], driver: SqlDriver) => {
+    const { table } = mismatch;
     const name = quoteIdent(table.name);
     const data = quoteIdent(DATA_COLUMN);
-    const steps: ((doc: any) => any)[] = [];
-    for (let version = stored.version + 1; version <= table.schema.version; version++) {
-      const step = config.steps?.[version];
-      if (step) steps.push(step);
-    }
     const [[count]] = await driver.execute([{ sql: `SELECT COUNT(*) AS c FROM ${name}` }]);
     const total = Number(count.c);
     const rows: any[][] = [];
@@ -181,11 +178,21 @@ export const migration = (options: MigrationOptions = {}): Plugin => {
           `collection ${table.name}: stored version ${stored.version} is newer than the schema's ${table.schema.version}`
         );
       }
-      const statements = inPlace(table, stored);
+      const steps: ((doc: any) => any)[] = [];
+      for (let version = stored.version + 1; version <= table.schema.version; version++) {
+        const step = config.steps?.[version];
+        if (step) steps.push(step);
+      }
+      // A new version with no step leaves documents as they are, unless a computed field's
+      // function changed with it (the reason to bump a version with no step): those need recomputing.
+      const sameDocuments =
+        stored.version === table.schema.version ||
+        (!steps.length && !table.hasComputed && !table.multis.some((multi) => multi.compute));
+      const statements = inPlace(table, stored, sameDocuments);
       if (statements) {
         await driver.execute([...statements, mismatch.metaStatement], { transaction: true });
       } else {
-        await rewrite(mismatch, config, driver);
+        await rewrite(mismatch, steps, driver);
       }
       return true;
     },

@@ -3,7 +3,7 @@ import { createDatabase, defineCollection, migration, t } from '../src';
 import type { ChangeMap, Plugin } from '../src';
 import { NodeSqliteDriver } from '../src/node';
 
-const v1 = defineCollection({
+const v1Options = {
   fields: {
     id: t.int(),
     project_id: t.int(),
@@ -12,9 +12,10 @@ const v1 = defineCollection({
     owner: t.object({ id: t.int() }).nullable(),
     label_ids: t.array(t.int()),
   },
-  primaryKey: 'id',
+  primaryKey: 'id' as const,
   indexes: [['project_id', 'updated_at']],
-});
+};
+const v1 = defineCollection(v1Options);
 
 const docs = Array.from({ length: 50 }, (_, i) => ({
   id: i + 1,
@@ -170,6 +171,39 @@ describe('migration plugin', () => {
     const db = await createDatabase({ driver, collections: { tasks: v1 } });
     expect(await db.collection('tasks').count()).toBe(50);
     expect(await db.collection('tasks').get(40)).toEqual(docs[39]);
+  });
+
+  it('records a new version with no step without touching the documents', async () => {
+    const driver = await seeded();
+    const v2 = defineCollection({ ...v1Options, version: 2 });
+    // Any write to the table would fail.
+    driver.failOn = 'INSERT INTO "tasks"';
+    const db = await createDatabase({ driver, collections: { tasks: v2 }, plugins: [migration()] });
+    driver.failOn = undefined;
+    expect(await db.collection('tasks').count()).toBe(50);
+    expect(await db.collection('tasks').get(7)).toEqual(docs[6]);
+  });
+
+  it('recomputes computed fields when the version changes with no step', async () => {
+    const driver = new NodeSqliteDriver();
+    const withKey = (version: number, compute: (doc: { title: string }) => string) =>
+      defineCollection({
+        version,
+        fields: { id: t.int(), title: t.string(), key: t.computed(t.string(), compute) },
+        primaryKey: 'id',
+        indexes: [['key']],
+      });
+    const first = await createDatabase({ driver, collections: { tasks: withKey(1, (doc) => doc.title) } });
+    await first.collection('tasks').bulkUpsert([
+      { id: 1, title: 'Alpha' },
+      { id: 2, title: 'Beta' },
+    ]);
+    const db = await createDatabase({
+      driver,
+      collections: { tasks: withKey(2, (doc) => doc.title.toLowerCase()) },
+      plugins: [migration()],
+    });
+    expect(ids(await db.collection('tasks').find({ selector: { key: 'beta' } }))).toEqual([2]);
   });
 
   it('can rebuild or refuse per collection, and refuses a downgrade', async () => {
