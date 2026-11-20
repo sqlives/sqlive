@@ -28,6 +28,12 @@ export type MigrationOptions = {
   batchSize?: number;
   /** Called as a rewrite progresses, for a progress bar. */
   onProgress?: (progress: { collection: string; done: number; total: number }) => void;
+  /**
+   * Drop the tables of collections the schema no longer declares, so their data stops taking
+   * room in the file. Off by default: a collection left out of the schema by mistake would lose
+   * its data. Only tables sqlive itself created are dropped.
+   */
+  dropRemoved?: boolean;
 };
 
 const sideTableOf = (collection: string, path: string) => `${collection}__${path.replace(/\./g, '_')}`;
@@ -197,6 +203,13 @@ export const migration = (options: MigrationOptions = {}): Plugin => {
 
   return {
     name: 'migration',
+    async onOpen({ driver, removed }) {
+      if (!options.dropRemoved || !removed.length) return;
+      await driver.execute(
+        removed.flatMap((collection) => collection.dropStatements),
+        { transaction: true }
+      );
+    },
     async onSchemaMismatch(mismatch, driver) {
       const { table, stored } = mismatch;
       const config = options.collections?.[table.name] || {};

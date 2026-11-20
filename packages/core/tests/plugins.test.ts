@@ -245,6 +245,39 @@ describe('migration plugin', () => {
     expect(await db.collection('items').count({ selector: { label_ids: 1 } })).toBe(32);
   });
 
+  it('drops the tables of removed collections only when asked', async () => {
+    const driver = new NodeSqliteDriver();
+    const notes = defineCollection({ fields: { id: t.int(), title: t.string() }, primaryKey: 'id' });
+    const labelled = defineCollection({
+      fields: { id: t.int(), label_ids: t.array(t.int()) },
+      primaryKey: 'id',
+      indexes: [{ path: 'label_ids', multi: true }],
+    });
+    const first = await createDatabase({ driver, collections: { notes, labelled } });
+    await first.collection('labelled').upsert({ id: 1, label_ids: [1, 2] });
+    const tables = async (db: { sql: (s: TemplateStringsArray) => Promise<any[]> }) =>
+      (await db.sql`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).map((row) => row.name);
+    const removed: string[][] = [];
+    const watcher: Plugin = {
+      name: 'watcher',
+      onOpen: (context) => void removed.push(context.removed.map((r) => r.name)),
+    };
+
+    const kept = await createDatabase({ driver, collections: { notes }, plugins: [migration(), watcher] });
+    expect(await tables(kept)).toEqual(['_sqlive_meta', 'labelled', 'labelled__label_ids', 'notes']);
+    const dropped = await createDatabase({
+      driver,
+      collections: { notes },
+      plugins: [migration({ dropRemoved: true }), watcher],
+    });
+    expect(await tables(dropped)).toEqual(['_sqlive_meta', 'notes']);
+    expect(removed).toEqual([['labelled'], ['labelled']]);
+    // Forgotten, so it comes back empty and is no longer reported.
+    const back = await createDatabase({ driver, collections: { notes, labelled }, plugins: [watcher] });
+    expect(await back.collection('labelled').count()).toBe(0);
+    expect(removed.at(-1)).toEqual([]);
+  });
+
   it('can rebuild or refuse per collection, and refuses a downgrade', async () => {
     const next = defineCollection({ version: 1, fields: { id: t.int(), title: t.string() }, primaryKey: 'id' });
     const open = async (onMismatch: 'rebuild' | 'error') =>

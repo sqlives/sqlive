@@ -14,6 +14,9 @@ export type SchemaMismatch = {
   metaStatement: SqlStatement;
 };
 
+/** A collection whose table is stored but that the schema no longer declares. */
+export type RemovedCollection = { name: string; dropStatements: SqlStatement[] };
+
 /** A read a collection is about to run, as `onQuery` sees it. */
 export type QueryEvent = {
   collection: string;
@@ -43,8 +46,12 @@ export type Plugin = {
    * none takes it, the table is dropped and created empty. Throw to refuse to open.
    */
   onSchemaMismatch?(mismatch: SchemaMismatch, driver: SqlDriver): Promise<boolean> | boolean;
-  /** Called once the database is open and its tables match the schemas. */
-  onOpen?(context: { driver: SqlDriver; tables: TableDef[] }): Promise<void> | void;
+  /**
+   * Called once the database is open and its tables match the schemas. `removed` lists the
+   * collections an earlier schema stored and this one does not declare: their tables are still in
+   * the file, and `dropStatements` (run in one transaction) removes them and their record.
+   */
+  onOpen?(context: { driver: SqlDriver; tables: TableDef[]; removed: RemovedCollection[] }): Promise<void> | void;
   /**
    * Called with the writes of a transaction right before it is sent. Throwing rejects all of them
    * and nothing is written.

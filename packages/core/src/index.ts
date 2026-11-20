@@ -9,7 +9,7 @@ export { compileQuery, compileSelector, selectStatement } from './query';
 export type { CompiledQuery, DriverCandidate } from './query';
 export type { Explanation } from './explain';
 export type { MultiIndex, StoredLayout } from './table';
-export type { PendingWrite, Plugin, QueryEvent, SchemaMismatch } from './plugin';
+export type { PendingWrite, Plugin, QueryEvent, RemovedCollection, SchemaMismatch } from './plugin';
 export { migration } from './plugins/migration';
 export type { CollectionMigration, MigrationOptions } from './plugins/migration';
 export { optimizer } from './plugins/optimizer';

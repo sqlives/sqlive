@@ -175,7 +175,20 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     await driver.execute(statements, { transaction: true });
     this.sqlDriver = driver;
     defs.forEach((def) => this.collections.set(def.name, new Collection(this.host, def)));
-    for (const plugin of plugins) await plugin.onOpen?.({ driver, tables: defs });
+    // Collections a past schema had and this one does not: their tables stay unless a plugin drops them.
+    const tableNames = existing.map((row) => String(row.name));
+    const removed = [...signatures.keys()]
+      .filter((name) => !defs.some((def) => def.name === name))
+      .map((name) => ({
+        name,
+        dropStatements: [
+          ...tableNames
+            .filter((table) => table === name || table.startsWith(`${name}__`))
+            .map((table) => ({ sql: `DROP TABLE IF EXISTS ${quoteIdent(table)}` })),
+          { sql: `DELETE FROM ${META_TABLE} WHERE name = ?`, params: [name] },
+        ],
+      }));
+    for (const plugin of plugins) await plugin.onOpen?.({ driver, tables: defs, removed });
     return this;
   }
 
