@@ -33,7 +33,9 @@ export interface SqlDriver {
   /**
    * Runs `statements` in order and returns the rows of each one, in the same order. Implementations
    * must run calls one at a time, in the order they were made: the database relies on that to know
-   * a read issued after a write sees the write.
+   * a read issued after a write sees the write. Every call runs on the same connection, so a
+   * `BEGIN` sent in one call holds until a `COMMIT` or `ROLLBACK` in a later one (the migration
+   * plugin rewrites a collection that way, one batch per call).
    */
   execute(statements: SqlStatement[], options?: ExecuteOptions): Promise<SqlRow[][]>;
   close(): Promise<void>;
