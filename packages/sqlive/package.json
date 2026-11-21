@@ -43,6 +43,10 @@
     "./web/runtime": {
       "types": "./dist/web/runtime.d.ts",
       "default": "./dist/web/runtime.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
     }
   },
   "scripts": {

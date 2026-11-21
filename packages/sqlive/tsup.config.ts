@@ -8,6 +8,7 @@ export default defineConfig({
     'web/index': 'src/web/index.ts',
     'web/worker': 'src/web/worker.ts',
     'web/runtime': 'src/web/runtime.ts',
+    'testing/index': 'src/testing/index.ts',
   },
   format: ['esm'],
   dts: { compilerOptions: { lib: ['ES2022', 'DOM', 'WebWorker'], types: ['node'] } },
