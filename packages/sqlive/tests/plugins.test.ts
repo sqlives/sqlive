@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createDatabase, defineCollection, migration, t } from '../src';
+import { createDatabase, defineCollection, t } from '../src';
+import { migration } from '../src/plugins';
 import type { ChangeMap, Plugin } from '../src';
 import { NodeSqliteDriver } from '../src/node';
 

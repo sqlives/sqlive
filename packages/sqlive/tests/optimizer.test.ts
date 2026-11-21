@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createDatabase, defineCollection, devtools, optimizer, t } from '../src';
-import type { Plugin, QueryReport } from '../src';
+import { createDatabase, defineCollection, t } from '../src';
+import type { Plugin } from '../src';
+import { devtools, optimizer } from '../src/plugins';
+import type { QueryReport } from '../src/plugins';
 import { NodeSqliteDriver } from '../src/node';
 
 const tasks = defineCollection({
