@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": ["node"]
+  },
+  "include": ["src", "tests", "tsup.config.ts", "vitest.config.ts"],
+  // Browser code is checked against the DOM and worker libraries, by tsconfig.web.json.
+  "exclude": ["src/web"]
+}

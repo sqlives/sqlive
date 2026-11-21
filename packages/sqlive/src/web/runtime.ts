@@ -1,13 +1,13 @@
-import type { SqlRow, SqlStatement, SqlValue } from '@sqlive/core';
+import type { SqlRow, SqlStatement, SqlValue } from '../types';
 import type { WorkerOpenOptions, WorkerOpenResult, WorkerRequest, WorkerResponse } from './protocol';
 
 /**
- * Worker side of the web driver. Most apps never call it: importing `@sqlive/web/worker` in the
- * app's worker file starts it with the sqlite-wasm build this package depends on. Call it directly
- * (from `@sqlive/web/runtime`) to run on another build of sqlite-wasm:
+ * Worker side of the web driver. Most apps never call it: importing `sqlive/web/worker` in the
+ * app's worker file starts it with the `@sqlite.org/sqlite-wasm` the app installed. Call it directly
+ * (from `sqlive/web/runtime`) to run on another build of sqlite-wasm:
  *
  *     import sqlite3InitModule from './my-sqlite-build';
- *     import { startSqliteWasmWorker } from '@sqlive/web/runtime';
+ *     import { startSqliteWasmWorker } from 'sqlive/web/runtime';
  *     startSqliteWasmWorker(self, { sqlite3InitModule });
  *
  * Storage is the OPFS "SAH pool" VFS. Unlike the default OPFS VFS it needs no COOP/COEP headers and

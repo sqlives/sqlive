@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Query } from '@sqlive/core';
+import type { Query } from 'sqlive';
 import { COMMENT_SORT } from './data';
 import type { Comment, Task } from './data';
 import type { OpenedDB } from './db';

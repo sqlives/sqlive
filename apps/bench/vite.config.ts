@@ -10,9 +10,9 @@ export default defineConfig({
   resolve: {
     // Straight to the package sources: no build step, and edits to them show up on reload.
     alias: [
-      { find: '@sqlive/web/worker', replacement: `${packages}/web/src/worker.ts` },
-      { find: /^@sqlive\/web$/, replacement: `${packages}/web/src/index.ts` },
-      { find: /^@sqlive\/core$/, replacement: `${packages}/core/src/index.ts` },
+      { find: /^sqlive\/web\/(worker|runtime)$/, replacement: `${packages}/sqlive/src/web/$1.ts` },
+      { find: /^sqlive\/(\w+)$/, replacement: `${packages}/sqlive/src/$1/index.ts` },
+      { find: /^sqlive$/, replacement: `${packages}/sqlive/src/index.ts` },
     ],
   },
   // sqlite-wasm loads its .wasm relative to its own module URL, which pre-bundling would break.

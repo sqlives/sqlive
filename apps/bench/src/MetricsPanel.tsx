@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Stats } from '@sqlive/core';
-import type { WorkerSqlDriver } from '@sqlive/web';
+import type { Stats } from 'sqlive';
+import type { WorkerSqlDriver } from 'sqlive/web';
 import type { BenchDB } from './db';
 import { average, metrics, percentile } from './metrics';
 

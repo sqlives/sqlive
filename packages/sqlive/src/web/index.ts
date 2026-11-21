@@ -1,4 +1,4 @@
-import type { SqlDriver } from '@sqlive/core';
+import type { SqlDriver } from '../types';
 import { WorkerSqlDriver } from './driver';
 import type { WorkerOpenOptions } from './protocol';
 
@@ -6,7 +6,7 @@ export { WorkerSqlDriver } from './driver';
 export type { WorkerOpenOptions, WorkerOpenResult } from './protocol';
 
 export type WebDriverOptions = Omit<WorkerOpenOptions, 'fileName'> & {
-  /** A worker whose file imports `@sqlive/web/worker`. */
+  /** A worker whose file imports `sqlive/web/worker`. */
   worker: Worker;
   /** File name of the database inside OPFS. */
   fileName: string;

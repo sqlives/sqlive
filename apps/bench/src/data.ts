@@ -1,5 +1,5 @@
-import { defineCollection, t } from '@sqlive/core';
-import type { DocOf, IndexDef } from '@sqlive/core';
+import { defineCollection, t } from 'sqlive';
+import type { DocOf, IndexDef } from 'sqlive';
 
 /**
  * The bench dataset: an issue tracker. Tasks are listed by latest activity and filtered every way a

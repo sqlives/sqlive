@@ -1,5 +1,5 @@
-import { compileQuery } from '@sqlive/core';
-import type { Collection, Database } from '@sqlive/core';
+import { compileQuery } from 'sqlive';
+import type { Collection, Database } from 'sqlive';
 import { Generator, PROJECT_ID } from './data';
 import type { Collections, Comment, Task } from './data';
 
@@ -63,7 +63,6 @@ export class Simulator {
     this.taskCount = await lastIdOf('tasks');
     this.gen.bumpCommentSeq((await lastIdOf('comments')) + 1);
   }
-
 
   /**
    * Counts matching tasks, stopping at `cap`. A plain COUNT walks every match, while a capped one

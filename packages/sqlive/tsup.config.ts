@@ -1,0 +1,18 @@
+import { defineConfig } from 'tsup';
+
+export default defineConfig({
+  entry: {
+    index: 'src/index.ts',
+    'node/index': 'src/node/index.ts',
+    'web/index': 'src/web/index.ts',
+    'web/worker': 'src/web/worker.ts',
+    'web/runtime': 'src/web/runtime.ts',
+  },
+  format: ['esm'],
+  dts: { compilerOptions: { lib: ['ES2022', 'DOM', 'WebWorker'], types: ['node'] } },
+  clean: true,
+  sourcemap: true,
+  target: 'es2022',
+  // Each platform's SQLite comes from the app, and only the entry for that platform imports it.
+  external: ['node:sqlite', 'node:fs/promises', '@sqlite.org/sqlite-wasm'],
+});

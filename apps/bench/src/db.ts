@@ -1,6 +1,6 @@
-import { createDatabase } from '@sqlive/core';
-import type { Database } from '@sqlive/core';
-import { WorkerSqlDriver } from '@sqlive/web';
+import { createDatabase } from 'sqlive';
+import type { Database } from 'sqlive';
+import { WorkerSqlDriver } from 'sqlive/web';
 import { collections } from './data';
 import type { Collections } from './data';
 

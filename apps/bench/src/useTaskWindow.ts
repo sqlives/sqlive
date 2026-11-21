@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Query } from '@sqlive/core';
+import type { Query } from 'sqlive';
 import { TASK_SORT } from './data';
 import type { Task } from './data';
 import { metrics } from './metrics';

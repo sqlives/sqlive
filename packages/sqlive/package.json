@@ -1,0 +1,63 @@
+{
+  "name": "sqlive",
+  "version": "0.0.0",
+  "description": "Live queries for SQLite: a document store whose query results stay current as writes commit",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "./dist/web/worker.js"
+  ],
+  "keywords": [
+    "sqlite",
+    "live-query",
+    "reactive",
+    "local-first",
+    "offline",
+    "wasm",
+    "opfs"
+  ],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "default": "./dist/node/index.js"
+    },
+    "./web": {
+      "types": "./dist/web/index.d.ts",
+      "default": "./dist/web/index.js"
+    },
+    "./web/worker": {
+      "types": "./dist/web/worker.d.ts",
+      "default": "./dist/web/worker.js"
+    },
+    "./web/runtime": {
+      "types": "./dist/web/runtime.d.ts",
+      "default": "./dist/web/runtime.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@sqlite.org/sqlite-wasm": ">=3.50.0"
+  },
+  "peerDependenciesMeta": {
+    "@sqlite.org/sqlite-wasm": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@sqlite.org/sqlite-wasm": "3.53.4-build2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
