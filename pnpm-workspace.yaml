@@ -4,3 +4,6 @@ packages:
 
 allowBuilds:
   esbuild: true
+
+# Peers are the app's to install: a driver's native SQLite (op-sqlite, and React Native under it) stays out of this workspace.
+autoInstallPeers: false
