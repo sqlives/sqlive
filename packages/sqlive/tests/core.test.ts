@@ -508,4 +508,16 @@ describe('live queries', () => {
     expect(emissions[emissions.length - 1]).toHaveLength(10);
     stop();
   });
+
+  it('works with its methods passed on their own, as useSyncExternalStore does', async () => {
+    const { tasks } = await open();
+    await tasks.upsert({ ...makeTask(1, rng(3)), project_id: 1 });
+    const { subscribe, getSnapshot } = tasks.live({ selector: { project_id: 1 } });
+    let calls = 0;
+    const stop = subscribe(() => calls++);
+    await flush();
+    expect(calls).toBeGreaterThan(0);
+    expect(getSnapshot()).toHaveLength(1);
+    stop();
+  });
 });

@@ -62,7 +62,8 @@ export type LiveState<Doc> = {
  *
  * The query runs while someone is subscribed. `getSnapshot` returns the same array until the
  * result changes, and documents a change did not touch keep their identity across results, which
- * is what `useSyncExternalStore` and memoised rows need. Treat results as read-only.
+ * is what `useSyncExternalStore` and memoised rows need. Treat results as read-only. The methods
+ * are bound, so they can be passed on their own.
  */
 export interface Live<Doc> {
   /** Calls `listener` with every new result, starting with the current one. Returns the unsubscribe. */
@@ -84,7 +85,12 @@ class LiveHandle<Doc> implements Live<Doc> {
   constructor(
     private readonly start: (onDocs: (docs: any[]) => void, onError: (err: unknown) => void) => LiveQuery,
     private readonly stop: (query: LiveQuery) => void
-  ) {}
+  ) {
+    // Bound, so they can be handed over alone: `useSyncExternalStore(live.subscribe, live.getSnapshot)`.
+    this.subscribe = this.subscribe.bind(this);
+    this.getSnapshot = this.getSnapshot.bind(this);
+    this.getState = this.getState.bind(this);
+  }
 
   subscribe(listener: (docs: Doc[]) => void, onError?: (err: unknown) => void): () => void {
     const entry = { next: listener, error: onError };
