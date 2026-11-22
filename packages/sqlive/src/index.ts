@@ -4,6 +4,8 @@ export { createDatabase, Database } from './database';
 export type { BatchCollection, BatchScope, DatabaseOptions } from './database';
 export { Collection } from './collection';
 export type { Key, Live, LiveOptions, LiveState } from './collection';
+export { WindowQuery } from './window';
+export type { WindowMode, WindowOptions, WindowRange, WindowSource, WindowState } from './window';
 export { TableDef } from './table';
 export { compileQuery, compileSelector, selectStatement } from './query';
 export type { CompiledQuery, DriverCandidate } from './query';

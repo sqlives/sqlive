@@ -8,6 +8,8 @@ import type { PendingWrite, QueryEvent } from './plugin';
 import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
 import type { ColumnDef, TableDef } from './table';
 import { SqliveQueryError } from './types';
+import { WindowQuery } from './window';
+import type { WindowOptions } from './window';
 import type { ChangeMap, Query, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
 
 /** Keeps `IN (...)` lists well under SQLite's variable limit. */
@@ -325,6 +327,14 @@ export class Collection<Doc = any> {
         this.liveQueries.delete(liveQuery);
       }
     );
+  }
+
+  /**
+   * A live window over a sorted query, for a virtualised list: it pages by cursor and keeps only
+   * the pages on screen live. See `WindowQuery`.
+   */
+  window(query: Query<Doc>, options: WindowOptions): WindowQuery<Doc> {
+    return new WindowQuery<Doc>(this, query, options);
   }
 
   // ------------------------------------------------------------------ writes
