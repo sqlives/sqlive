@@ -13,24 +13,38 @@ writes commit. Runs on sqlite-wasm (OPFS) in the browser, on Node, and on React 
 - **Group commit.** Writes issued while a transaction is in flight share the next one.
 - **Real SQLite indexes**, so a sorted, limited list costs the same on a thousand rows or a million.
 
-## Packages
+## Install
 
-| Path                    | Package                | What                                                         |
-| ----------------------- | ---------------------- | ------------------------------------------------------------ |
-| `packages/core`         | `@sqlive/core`         | Database, collections, schema, live queries. No dependencies |
-|                         | `@sqlive/core/node`    | Driver for `node:sqlite`                                     |
-| `packages/web`          | `@sqlive/web`          | Browser driver: sqlite-wasm on OPFS, in a Worker             |
-| `packages/reactjs`      | `@sqlive/reactjs`      | React hooks for the web (planned)                            |
-| `packages/react-native` | `@sqlive/react-native` | React Native driver on op-sqlite, and hooks (planned)        |
-| `apps/bench`            |                        | Browser playground and headless benchmark                    |
+```bash
+npm install sqlive
+# in the browser, also:
+npm install @sqlite.org/sqlite-wasm
+```
 
-Each platform's native dependency lives in that platform's package only.
+One package, one entry per platform. An entry imports only its own platform's SQLite, which the
+app installs itself, so a bundle for one platform never touches another's.
+
+| Import              | What                                                                         |
+| ------------------- | ---------------------------------------------------------------------------- |
+| `sqlive`            | Database, collections, schema, live queries, windows. No dependencies        |
+| `sqlive/plugins`    | `migration`, `optimizer`, `devtools`                                         |
+| `sqlive/web`        | Browser driver: sqlite-wasm on OPFS, in a Worker (`@sqlite.org/sqlite-wasm`) |
+| `sqlive/web/worker` | The worker side of it                                                        |
+| `sqlive/node`       | Driver for `node:sqlite` (Node 22.13+): tests, scripts, Electron             |
+| `sqlive/testing`    | Checks of the driver contract, for anyone writing a driver                   |
+
+Planned: `@sqlive/driver-op-sqlite` for React Native. Heavier drivers and plugins (ones with
+dependencies of their own) get packages of their own, named `@sqlive/driver-<name>` and
+`@sqlive/plugin-<name>`; outside the `@sqlive` scope, use `sqlive-driver-<name>` /
+`sqlive-plugin-<name>`.
+
+`apps/bench` is a browser playground and a headless benchmark.
 
 ## Usage
 
 ```ts
-import { createDatabase, defineCollection, t } from '@sqlive/core';
-import { webDriver } from '@sqlive/web';
+import { createDatabase, defineCollection, t } from 'sqlive';
+import { webDriver } from 'sqlive/web';
 
 const tasks = defineCollection({
   fields: {
@@ -45,7 +59,10 @@ const tasks = defineCollection({
 });
 
 const db = await createDatabase({
-  driver: webDriver({ worker: new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }) }),
+  driver: webDriver({
+    worker: new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
+    fileName: 'app.sqlite3',
+  }),
   collections: { tasks },
 });
 
@@ -59,17 +76,56 @@ const stop = live.subscribe((docs) => render(docs));
 await db.collection('tasks').upsert({ id: 1, project_id: 1, updated_at: Date.now(), title: 'Hi', label_ids: [] });
 ```
 
-`db.worker.ts` is one line: `import '@sqlive/web/worker';`.
+`db.worker.ts` is one line: `import 'sqlive/web/worker';`.
 
 A document is stored whole, as JSON. Only the fields an index needs (and those marked `.column()`)
 also get a column, so a field that is merely displayed costs nothing extra.
+
+## Long lists
+
+`collection.window(query, { pageSize, mode })` is the live state under a virtualised list. In
+`range` mode (the default) only the pages on screen are live, paged by cursor, so page 500 costs
+what page 1 does; new rows at the top do not shift a list scrolled away from it. `grow` is one
+live query whose limit grows.
+
+```ts
+const win = db
+  .collection('tasks')
+  .window({ selector: { project_id: 1 }, sort: [{ updated_at: 'desc' }] }, { pageSize: 50 });
+const stop = win.subscribe(({ rows, offset, rowCount, hasMore, status }) => render(rows, offset, rowCount));
+win.moveTo(firstVisibleIndex, lastVisibleIndex); // when scrolling settles
+```
+
+## Using it from a UI framework
+
+sqlive ships no framework bindings: a live query and a window both have `subscribe` and
+`getSnapshot`, which is all a binding needs. In React:
+
+```ts
+import { useMemo, useSyncExternalStore } from 'react';
+import type { Collection, Query } from 'sqlive';
+
+export function useLiveQuery<T>(collection: Collection<T>, query: Query<T>) {
+  const key = JSON.stringify(query);
+  const live = useMemo(() => collection.live(JSON.parse(key)), [collection, key]);
+  return useSyncExternalStore(live.subscribe, live.getSnapshot);
+}
+
+export function useWindow<T>(collection: Collection<T>, query: Query<T>, pageSize: number) {
+  const key = JSON.stringify(query);
+  const win = useMemo(() => collection.window(JSON.parse(key), { pageSize }), [collection, key, pageSize]);
+  return { ...useSyncExternalStore(win.subscribe, win.getSnapshot), moveTo: win.moveTo };
+}
+```
+
+Rows a write did not touch keep their object identity, so memoised rows skip rendering.
 
 ## Plugins
 
 Plugins are passed per database; a database without them pays nothing for them.
 
 ```ts
-import { devtools, migration, optimizer } from '@sqlive/core';
+import { devtools, migration, optimizer } from 'sqlive/plugins';
 
 const db = await createDatabase({
   driver,
@@ -90,6 +146,18 @@ const db = await createDatabase({
   or sort every match.
 
 `collection.explain(query)` shows the statement, its plan and those warnings for one query.
+
+## Writing a driver
+
+A driver implements `SqlDriver` (`execute`, `close`, `destroy`): statements run in order, one call
+at a time, all on one connection. `sqlive/testing` checks that, with or without a test runner:
+
+```ts
+import { checkDriver, driverChecks } from 'sqlive/testing';
+
+for (const check of driverChecks) it(check.name, () => check.run(() => openMyDriver()));
+// or: const results = await checkDriver(() => openMyDriver());
+```
 
 ## Development
 
