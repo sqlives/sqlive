@@ -185,6 +185,24 @@ describe('collection.window', () => {
     stop();
   });
 
+  it('tells its listeners when a move starts and when it is answered', async () => {
+    const col = await open();
+    const win = col.window(base, { pageSize: SIZE });
+    const { states, stop } = watch(win);
+    await ready(win);
+    await win.moveTo(20, 29);
+    await ready(win);
+    expect(states.map((s) => `${s.status}@${s.range.firstPage}`)).toEqual([
+      'loading@0',
+      'ready@0',
+      'loading@2',
+      'ready@2',
+    ]);
+    // Until the move is answered the rows on show stay.
+    expect(states[2].rows).toBe(states[1].rows);
+    stop();
+  });
+
   it('drops a move overtaken by a later one', async () => {
     const col = await open();
     const win = col.window(base, { pageSize: SIZE });
@@ -226,13 +244,16 @@ describe('collection.window', () => {
     const col = await open(driver);
     const win = col.window(base, { pageSize: SIZE });
     const errors: unknown[] = [];
+    const statuses: string[] = [];
     driver.failOn = 'SELECT';
     const stop = win.subscribe(
-      () => undefined,
+      (state) => statuses.push(state.status),
       (err) => errors.push(err)
     );
     await until(() => win.getSnapshot().status === 'error', 'the error');
     expect(String(errors[0])).toContain('forced failure');
+    // A store that listens only to states (useSyncExternalStore) sees the error too.
+    expect(statuses).toEqual(['loading', 'error']);
     stop();
   });
 });

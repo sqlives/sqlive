@@ -107,12 +107,15 @@ export class WindowQuery<Doc = any> {
     this.moveTo = this.moveTo.bind(this);
   }
 
-  /** Calls `listener` with every new state, starting with the current one once it is ready. */
+  /**
+   * Calls `listener` with every new state, the current one first: a move (`loading`), its answer
+   * (`ready`) and every change after it, or an error. `onError` is called on errors too.
+   */
   subscribe(listener: (state: WindowState<Doc>) => void, onError?: (err: unknown) => void): () => void {
     const entry = { next: listener, error: onError };
     this.listeners.add(entry);
     if (this.listeners.size === 1) this.open(this.range);
-    else if (this.state.status === 'ready') listener(this.state);
+    else listener(this.state);
     return () => {
       if (!this.listeners.delete(entry) || this.listeners.size) return;
       this.stop();
@@ -207,14 +210,17 @@ export class WindowQuery<Doc = any> {
     const previous = this.stopLive;
     const live = this.source.live(query, this.liveOptions);
     let current = true;
-    this.state = { ...this.state, status: 'loading', error: undefined, range, query };
+    let answered = false;
     const unsubscribe = live.subscribe(
       (docs) => {
-        if (current) this.answer(range, query, docs);
+        if (!current) return;
+        answered = true;
+        this.answer(range, query, docs);
       },
       (error) => {
         if (!current) return;
-        this.state = { ...this.state, status: 'error', error };
+        answered = true;
+        this.publish({ ...this.state, status: 'error', error, range, query });
         this.listeners.forEach((l) => l.error?.(error));
       }
     );
@@ -223,6 +229,13 @@ export class WindowQuery<Doc = any> {
       unsubscribe();
     };
     previous?.();
+    // Last, so a listener that moves the window again from here stops this query, not the one before.
+    if (!answered) this.publish({ ...this.state, status: 'loading', error: undefined, range, query });
+  }
+
+  private publish(state: WindowState<Doc>) {
+    this.state = state;
+    this.listeners.forEach((l) => l.next(state));
   }
 
   private answer(range: WindowRange, query: Query<Doc>, docs: Doc[]) {
@@ -242,8 +255,7 @@ export class WindowQuery<Doc = any> {
     if (this.mode === 'grow') rowCount = rows.length;
     else if (!hasMore) rowCount = this.loaded = end;
     else rowCount = this.loaded = Math.max(this.loaded, end);
-    this.state = { rows, offset, rowCount, hasMore, status: 'ready', range, query };
-    this.listeners.forEach((l) => l.next(this.state));
+    this.publish({ rows, offset, rowCount, hasMore, status: 'ready', range, query });
   }
 
   private stop() {
