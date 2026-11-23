@@ -33,10 +33,15 @@ app installs itself, so a bundle for one platform never touches another's.
 | `sqlive/node`       | Driver for `node:sqlite` (Node 22.13+): tests, scripts, Electron             |
 | `sqlive/testing`    | Checks of the driver contract, for anyone writing a driver                   |
 
-Planned: `@sqlive/driver-op-sqlite` for React Native. Heavier drivers and plugins (ones with
-dependencies of their own) get packages of their own, named `@sqlive/driver-<name>` and
-`@sqlive/plugin-<name>`; outside the `@sqlive` scope, use `sqlive-driver-<name>` /
-`sqlive-plugin-<name>`.
+React Native has a package of its own, [`@sqlive/driver-op-sqlite`](packages/driver-op-sqlite):
+
+```bash
+npm install sqlive @sqlive/driver-op-sqlite @op-engineering/op-sqlite
+```
+
+Heavier drivers and plugins (ones with dependencies of their own) get packages of their own, named
+`@sqlive/driver-<name>` and `@sqlive/plugin-<name>`; outside the `@sqlive` scope, use
+`sqlive-driver-<name>` / `sqlive-plugin-<name>`.
 
 `apps/bench` is a browser playground and a headless benchmark.
 
