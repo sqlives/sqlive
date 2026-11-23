@@ -227,6 +227,15 @@ describe('schema', () => {
     }>();
   });
 
+  it('types selectors on union, nullable and array fields', () => {
+    type Doc = { status: 'open' | 'review' | 'done'; owner: number | null; tags: string[]; maybe: number[] | null };
+    expectTypeOf<{ status: { $in: ('open' | 'review')[] } }>().toExtend<Query<Doc>['selector']>();
+    expectTypeOf<{ status: 'open'; owner: null; tags: 'a'; maybe: null }>().toExtend<Query<Doc>['selector']>();
+    expectTypeOf<{ tags: { $in: string[] }; maybe: { $size: 2 } }>().toExtend<Query<Doc>['selector']>();
+    expectTypeOf<{ status: 'closed' }>().not.toExtend<Query<Doc>['selector']>();
+    expectTypeOf<{ tags: 1 }>().not.toExtend<Query<Doc>['selector']>();
+  });
+
   it('rejects schemas it cannot store', () => {
     const fields = { id: t.int(), tags: t.array(t.string()), maybe: t.int().optional() };
     expect(() => new TableDef('x', defineCollection({ fields, primaryKey: 'id', indexes: [['tags']] }))).toThrow(

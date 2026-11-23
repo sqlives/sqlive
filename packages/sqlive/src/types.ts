@@ -117,7 +117,10 @@ type Comparable<T> = {
 
 /** What a field can be compared with: a value, operators, or for an array field one of its elements. */
 export type Condition<T> =
-  | (T extends readonly (infer E)[] ? E | Comparable<E> | { $size?: number } : T | null | Comparable<NonNullable<T>>)
+  // In brackets, so a union (`'open' | 'done'`) is compared as a whole: `$in: ['open', 'done']`.
+  | ([NonNullable<T>] extends [readonly (infer E)[]]
+      ? E | Comparable<E> | { $size?: number } | (null extends T ? null : never)
+      : T | null | Comparable<NonNullable<T>>)
   | NestedLogic;
 
 /** `{ author: { $or: [{ 'author.id': 1 }, { 'author.id': 2 }] } }`: whole selectors, absolute paths. */
