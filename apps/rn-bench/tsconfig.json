@@ -1,0 +1,14 @@
+{
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "sqlive": ["../../packages/sqlive/src/index.ts"],
+      "sqlive/*": ["../../packages/sqlive/src/*/index.ts"],
+      "@sqlive/driver-op-sqlite": ["../../packages/driver-op-sqlite/src/index.ts"]
+    },
+    "types": ["react-native"]
+  },
+  "include": ["*.ts", "*.tsx", "src"],
+  "exclude": ["node_modules", "ios", "android"]
+}

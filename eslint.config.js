@@ -1,8 +1,14 @@
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/coverage/**', '**/node_modules/**'] },
+  { ignores: ['**/dist/**', '**/coverage/**', '**/node_modules/**', 'apps/rn-bench/{ios,android,vendor}/**'] },
   ...tseslint.configs.recommended,
+  {
+    // React Native's own config files are CommonJS.
+    files: ['apps/rn-bench/*.js'],
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+    languageOptions: { globals: { require: 'readonly', module: 'writable', __dirname: 'readonly' } },
+  },
   {
     rules: {
       // Documents are schemaless JSON at the storage boundary; `any` is the honest type there.
