@@ -222,6 +222,12 @@ importers:
         specifier: 6.4.5
         version: 6.4.5(@types/node@24.10.1)(lightningcss@1.33.0)(tsx@4.23.15)
 
+  packages/driver-op-sqlite:
+    devDependencies:
+      sqlive:
+        specifier: workspace:*
+        version: link:../sqlive
+
   packages/sqlive:
     devDependencies:
       '@sqlite.org/sqlite-wasm':

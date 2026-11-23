@@ -1,0 +1,39 @@
+{
+  "name": "@sqlive/driver-op-sqlite",
+  "version": "0.0.0",
+  "description": "sqlive driver for React Native, over op-sqlite",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "keywords": [
+    "sqlive",
+    "sqlite",
+    "react-native",
+    "op-sqlite",
+    "live-query"
+  ],
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@op-engineering/op-sqlite": ">=19.0.0",
+    "sqlive": "workspace:^"
+  },
+  "devDependencies": {
+    "sqlive": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
