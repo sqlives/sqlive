@@ -31,11 +31,23 @@ export type OpSqliteDriverOptions = {
    */
   sync?: boolean;
   /**
+   * Sync mode only: once SQLite work has held the JS thread this long (ms) without a break, the
+   * driver hands the thread back (one macrotask) before the next statement or row, so frames and
+   * touches get through a bulk write or a long run of calls. A transaction stays open across the
+   * break, and later calls still wait for it. One statement cannot be split: a single slow query
+   * still holds the thread for as long as it runs. `false` never yields. Default `8`.
+   */
+  yieldAfterMs?: number | false;
+  /**
    * Sets `journal_mode=WAL` and `synchronous=NORMAL` when the driver opens: writes commit without
    * an fsync each, and reads do not wait for them. Default `true`.
    */
   wal?: boolean;
 };
+
+const now: () => number =
+  typeof performance !== 'undefined' && performance.now ? () => performance.now() : () => Date.now();
+const macrotask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 /**
  * Driver for React Native over [op-sqlite](https://github.com/OP-Engineering/op-sqlite):
@@ -47,15 +59,27 @@ export type OpSqliteDriverOptions = {
  */
 export class OpSqliteDriver implements SqlDriver {
   readonly name: string;
+  /** Number of times sync mode handed the JS thread back (for benches and tests). */
+  yields = 0;
   private readonly sync: boolean;
+  private readonly budget: number;
   private chain: Promise<unknown>;
   private readonly statements = new Map<string, OpSqliteStatement>();
+  /**
+   * When the current slice of JS-thread work began. A slice ends at the first macrotask after it
+   * started: one is queued when it starts, and clears `sliceOpen` when it runs. So a chain of calls
+   * joined only by microtasks counts as one slice, and a call that comes after the thread was free
+   * starts a new one without waiting.
+   */
+  private sliceStart = 0;
+  private sliceOpen = false;
 
   constructor(
     private readonly db: OpSqliteDatabase,
     options: OpSqliteDriverOptions = {}
   ) {
     this.sync = !!options.sync;
+    this.budget = options.yieldAfterMs === false ? Infinity : (options.yieldAfterMs ?? 8);
     this.name = this.sync ? 'op-sqlite:sync' : 'op-sqlite';
     // A database that cannot change its journal mode (read-only, in memory) keeps the one it has.
     this.chain =
@@ -100,25 +124,52 @@ export class OpSqliteDriver implements SqlDriver {
     }
   }
 
-  private runSync(statements: SqlStatement[], options?: ExecuteOptions): SqlRow[][] {
-    const runAll = () =>
-      statements.map((statement) => {
+  /** Opens a slice if none is open; true when the open one has used up its budget. */
+  private overBudget(): boolean {
+    if (!this.sliceOpen) {
+      this.sliceOpen = true;
+      this.sliceStart = now();
+      setTimeout(() => (this.sliceOpen = false), 0);
+      return false;
+    }
+    return now() - this.sliceStart >= this.budget;
+  }
+
+  private async pause() {
+    this.yields++;
+    // The macrotask queued when the slice opened runs first and closes it; the next check opens a new one.
+    await macrotask();
+  }
+
+  private async runSync(statements: SqlStatement[], options?: ExecuteOptions): Promise<SqlRow[][]> {
+    const yields = this.budget !== Infinity;
+    const runAll = async () => {
+      const results: SqlRow[][] = [];
+      for (const statement of statements) {
+        if (yields && results.length && this.overBudget()) await this.pause();
         const rows: SqlRow[] = [];
+        results.push(rows);
         if (!statement.batchParams) {
           appendRows(rows, this.db.executeSync(statement.sql, statement.params || []).rows);
-          return rows;
+          continue;
         }
         const prepared = this.prepare(statement.sql);
-        for (const params of statement.batchParams) {
-          prepared.bindSync(params);
+        const batch = statement.batchParams;
+        for (let i = 0; i < batch.length; i++) {
+          // Checked every 64 rows: reading the clock per row would cost more than a row of a bulk insert.
+          if (yields && i && (i & 63) === 0 && this.overBudget()) await this.pause();
+          prepared.bindSync(batch[i]);
           appendRows(rows, prepared.executeSync().rows);
         }
-        return rows;
-      });
+      }
+      return results;
+    };
+    // A call that follows a long one gives the thread back before it starts, not inside its transaction.
+    if (yields && this.overBudget()) await this.pause();
     if (!options?.transaction) return runAll();
     this.db.executeSync('BEGIN IMMEDIATE');
     try {
-      const results = runAll();
+      const results = await runAll();
       this.db.executeSync('COMMIT');
       return results;
     } catch (err) {

@@ -44,6 +44,43 @@ describe('op-sqlite driver', () => {
     expect(fake.counts).toEqual({ execute: 0, executeSync: 5, prepared: 6 });
   });
 
+  it('sync mode gives the JS thread back during a long bulk write, and keeps it one transaction', async () => {
+    const fake = new FakeOpSqlite();
+    const driver = new OpSqliteDriver(fake, { sync: true, wal: false, yieldAfterMs: 1 });
+    await driver.execute([{ sql: 'CREATE TABLE t (id INTEGER PRIMARY KEY, v)' }]);
+    const ticks: number[] = [];
+    const timer = setInterval(() => ticks.push(driver.yields), 0);
+    const rows = Array.from({ length: 20_000 }, (_, i) => [`v${i}`, i === 19_999 ? 'boom' : null]);
+    // The last row fails: whatever ran before the breaks must roll back with it.
+    const write = driver.execute(
+      [
+        {
+          sql: 'INSERT INTO t (v, id) VALUES (?, CASE WHEN ? IS NULL THEN NULL ELSE 1 END)',
+          batchParams: [['x', 'boom'], ...rows],
+        },
+      ],
+      { transaction: true }
+    );
+    const read = driver.execute([{ sql: 'SELECT count(*) AS n FROM t' }]);
+    await expect(write).rejects.toThrow();
+    clearInterval(timer);
+    expect(driver.yields).toBeGreaterThan(0);
+    expect(ticks.length).toBeGreaterThan(0);
+    expect(await read).toEqual([[{ n: 0 }]]);
+  });
+
+  it('sync mode does not yield for short calls or when told not to', async () => {
+    const quick = new OpSqliteDriver(new FakeOpSqlite(), { sync: true, wal: false });
+    for (let i = 0; i < 20; i++) await quick.execute([{ sql: 'SELECT 1' }]);
+    expect(quick.yields).toBe(0);
+    const never = new OpSqliteDriver(new FakeOpSqlite(), { sync: true, wal: false, yieldAfterMs: false });
+    await never.execute([{ sql: 'CREATE TABLE t (v)' }]);
+    await never.execute([
+      { sql: 'INSERT INTO t VALUES (?)', batchParams: Array.from({ length: 20_000 }, (_, i) => [i]) },
+    ]);
+    expect(never.yields).toBe(0);
+  });
+
   it('closes and deletes the database once its calls are done', async () => {
     const fake = new FakeOpSqlite();
     const driver = new OpSqliteDriver(fake);
