@@ -5,7 +5,7 @@ import type { LoadConfig, LoadState, MetricGroup } from '@sqlive/bench';
 import type { WindowMode } from '@sqlive/bench/react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { Mode } from '../device';
-import { MODES } from '../device';
+import { MODE_HINTS, MODES } from '../device';
 import { Button, Check, colors, mono, NumField, Section, Segmented } from '../ui';
 
 export type SeedConfig = { tasks: number; withComments: number; perTask: number };
@@ -69,8 +69,7 @@ export function ControlSheet({
           <Section title="Driver">
             <Segmented options={MODES} value={mode} onChange={onMode} />
             <Text style={s.hint}>
-              op-sqlite {mode}: {mode === 'sync' ? 'runs on the JS thread' : 'runs on its own thread'}. Switching
-              reopens the database.
+              op-sqlite {mode}: {MODE_HINTS[mode]}. Switching reopens the database.
             </Text>
           </Section>
 

@@ -47,7 +47,10 @@ export function BenchScreen() {
     run(`bench ${rows} rows`, async () => {
       const runResults: DriverBenchResult[] = [];
       for (const mode of MODES) {
-        runResults.push(await runDriverBench(freshDriver('bench', mode), rows, { label: mode, log: append }));
+        const driver = freshDriver('bench', mode);
+        const result = await runDriverBench(driver, rows, { label: mode, log: append });
+        runResults.push({ ...result, yields: driver.yields });
+        append(`${mode}: ${driver.yields} yields`);
       }
       setResults(runResults);
       await saveResult('bench', { device: DEVICE, results: runResults });
