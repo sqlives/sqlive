@@ -14,6 +14,8 @@ export default defineConfig({
       { find: /^sqlive\/(\w+)$/, replacement: `${packages}/sqlive/src/$1/index.ts` },
       { find: /^sqlive$/, replacement: `${packages}/sqlive/src/index.ts` },
     ],
+    // @sqlive/bench imports React without installing it: this app's copy is the one.
+    dedupe: ['react'],
   },
   // sqlite-wasm loads its .wasm relative to its own module URL, which pre-bundling would break.
   optimizeDeps: { exclude: ['@sqlite.org/sqlite-wasm'] },

@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { openDatabase } from './db';
-import { startFrameMonitor } from './metrics';
+import { startFrameMonitor } from '@sqlive/bench';
 import './styles.css';
 
 // No StrictMode: its double mount would open a second worker, which cannot get the OPFS lock the

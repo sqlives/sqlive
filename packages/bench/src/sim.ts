@@ -5,6 +5,17 @@ import type { Collections, Comment, Task } from './data';
 
 export type LoadKind = 'comments' | 'openTask' | 'patch' | 'archive' | 'remove';
 
+/** The sustained loads, as the control panels list them. */
+export const LOADS: { kind: LoadKind; label: string; hint: string }[] = [
+  { kind: 'comments', label: 'New comments', hint: 'insert a comment + update its task (moves to the top)' },
+  { kind: 'openTask', label: 'Comments on the open task', hint: 'comment list + the open task' },
+  { kind: 'patch', label: 'Patch tasks', hint: 'unread / priority, order unchanged: fast path' },
+  { kind: 'archive', label: 'Archive / unarchive', hint: 'a row leaves the page and comes back: requery' },
+  { kind: 'remove', label: 'Remove + recreate tasks', hint: 'remove + insert' },
+];
+
+export const DEFAULT_LOAD: LoadConfig = { rate: 100, seconds: 10, awaitWrites: false, hotTasks: 300, openShare: 0.1 };
+
 export type LoadConfig = {
   rate: number;
   seconds: number;

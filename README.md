@@ -43,7 +43,9 @@ Heavier drivers and plugins (ones with dependencies of their own) get packages o
 `@sqlive/driver-<name>` and `@sqlive/plugin-<name>`; outside the `@sqlive` scope, use
 `sqlive-driver-<name>` / `sqlive-plugin-<name>`.
 
-`apps/bench` is a browser playground and a headless benchmark.
+`apps/bench` is a browser playground and a headless benchmark, `apps/rn-bench` the same playground
+and a driver bench on React Native. What they share (dataset, load simulator, metrics, hooks) is in
+`packages/bench`, private.
 
 ## Usage
 

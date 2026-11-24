@@ -86,6 +86,24 @@ export const FILTER_PRESETS: { key: string; label: string; filters: TaskFilters 
   },
 ];
 
+/** Adds `value` to the list, or takes it out if it is there. */
+export const toggle = <T>(list: T[] | undefined, value: T): T[] => {
+  const current = list || [];
+  return current.includes(value) ? current.filter((v) => v !== value) : [...current, value];
+};
+
+/** How many filter values are on, for a "Filters (3)" badge. */
+export const activeFilterCount = (filters: TaskFilters) =>
+  (filters.statuses?.length || 0) +
+  (filters.priorities?.length || 0) +
+  (filters.assignees?.length || 0) +
+  (filters.milestones?.length || 0) +
+  (filters.labels?.length || 0) +
+  (filters.watchers?.length || 0) +
+  (filters.ownership?.length || 0) +
+  (filters.unreadOnly ? 1 : 0) +
+  (filters.archived ? 1 : 0);
+
 /** A random combination, for switching filters under load. */
 export const randomFilters = (): TaskFilters => {
   const some = <T>(items: readonly T[], p: number) => items.filter(() => Math.random() < p);

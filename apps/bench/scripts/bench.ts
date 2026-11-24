@@ -16,10 +16,17 @@ import { createDatabase } from 'sqlive';
 import { optimizer } from 'sqlive/plugins';
 import type { Query } from 'sqlive';
 import { NodeSqliteDriver } from 'sqlive/node';
-import { collectionsWith, COMMENT_SORT, createRandom, Generator, TASK_SORT } from '../src/data';
-import type { IndexSet, Task } from '../src/data';
-import { buildTaskSelector, FILTER_PRESETS } from '../src/filters';
-import { Simulator } from '../src/sim';
+import {
+  buildTaskSelector,
+  collectionsWith,
+  COMMENT_SORT,
+  createRandom,
+  FILTER_PRESETS,
+  Generator,
+  Simulator,
+  TASK_SORT,
+} from '@sqlive/bench';
+import type { IndexSet, Task } from '@sqlive/bench';
 
 const args = process.argv.slice(2);
 const arg = (name: string, fallback: string) => {

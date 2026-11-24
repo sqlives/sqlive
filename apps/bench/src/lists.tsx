@@ -1,8 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { memo, Profiler, ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
-import { LABELS, MILESTONES, nameOf, PRIORITY_NAMES, USERS } from './data';
-import type { Comment, Task } from './data';
-import { markTaskCommit, metrics } from './metrics';
+import { LABELS, markTaskCommit, metrics, MILESTONES, nameOf, PRIORITY_NAMES, USERS } from '@sqlive/bench';
+import type { Comment, Task } from '@sqlive/bench';
 
 export const uiOptions = { flash: true };
 

@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Query } from 'sqlive';
-import { COMMENT_SORT } from './data';
-import type { Comment, Task } from './data';
+import {
+  buildTaskSelector,
+  COMMENT_SORT,
+  DEFAULT_LOAD,
+  LOADS,
+  markTaskEmission,
+  ME,
+  metrics,
+  randomFilters,
+  Simulator,
+  simHooks,
+} from '@sqlive/bench';
+import type { Comment, LoadConfig, Task, TaskFilters } from '@sqlive/bench';
+import { RANGE_DEBOUNCE_MS, useLiveQuery, useTaskWindow } from '@sqlive/bench/react';
+import type { WindowMode } from '@sqlive/bench/react';
 import type { OpenedDB } from './db';
 import { FilterPanel } from './FilterPanel';
-import { buildTaskSelector, ME, randomFilters } from './filters';
-import type { TaskFilters } from './filters';
 import { CommentList, TaskList, uiOptions } from './lists';
-import { markTaskEmission, markWriteStarted, metrics } from './metrics';
 import { MetricsPanel } from './MetricsPanel';
-import { Simulator } from './sim';
-import type { LoadConfig, LoadKind } from './sim';
-import { RANGE_DEBOUNCE_MS, useTaskWindow } from './useTaskWindow';
-import type { WindowMode } from './useTaskWindow';
-import { useLiveQuery } from './useLiveQuery';
 
 const MATCH_COUNT_CAP = 10_000;
 const COMMENT_PAGE = 30;
@@ -24,14 +29,6 @@ const openTimings = ({ driver, openMs }: OpenedDB) => {
     ? `opened in ${openMs.toFixed(0)} ms (wasm ${t.initModuleMs.toFixed(0)}, vfs ${t.openMs.toFixed(0)}, ${t.attempts} attempt(s))`
     : `opened in ${openMs.toFixed(0)} ms`;
 };
-
-const LOADS: { kind: LoadKind; label: string; hint: string }[] = [
-  { kind: 'comments', label: 'New comments', hint: 'insert a comment + update its task (moves to the top)' },
-  { kind: 'openTask', label: 'Comments on the open task', hint: 'comment list + the open task' },
-  { kind: 'patch', label: 'Patch tasks', hint: 'unread / priority, order unchanged: fast path' },
-  { kind: 'archive', label: 'Archive / unarchive', hint: 'a row leaves the page and comes back: requery' },
-  { kind: 'remove', label: 'Remove + recreate tasks', hint: 'remove + insert' },
-];
 
 const num = (v: string, fallback: number) => {
   const n = Number(v);
@@ -53,13 +50,7 @@ export function App({ opened }: { opened: OpenedDB }) {
   const [verify, setVerify] = useState(false);
   const [flash, setFlash] = useState(true);
   const [showComments, setShowComments] = useState(true);
-  const [config, setConfig] = useState<LoadConfig>({
-    rate: 100,
-    seconds: 10,
-    awaitWrites: false,
-    hotTasks: 300,
-    openShare: 0.1,
-  });
+  const [config, setConfig] = useState<LoadConfig>(DEFAULT_LOAD);
   const [seedConfig, setSeedConfig] = useState({ tasks: 20000, withComments: 300, perTask: 50 });
   const [log, setLog] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -77,18 +68,7 @@ export function App({ opened }: { opened: OpenedDB }) {
       new Simulator(
         db,
         { getOpenTask: () => selectedRef.current, getVisibleTaskIds: () => visibleIds.current },
-        {
-          onEventStarted: (at) => {
-            metrics.eventsIssued++;
-            metrics.inflight++;
-            markWriteStarted(at);
-          },
-          onWriteSettled: (startedAt, ok) => {
-            metrics.inflight--;
-            if (ok) metrics.writeLatency.push(performance.now() - startedAt);
-            else metrics.writeErrors++;
-          },
-        }
+        simHooks
       ),
     [db]
   );

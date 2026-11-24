@@ -1,12 +1,17 @@
 import { Dispatch, SetStateAction, useState } from 'react';
-import { LABELS, MILESTONES, PRIORITIES, PRIORITY_NAMES, STATUSES, USERS } from './data';
-import { FILTER_PRESETS, ME } from './filters';
-import type { TaskFilters } from './filters';
-
-const toggle = <T,>(list: T[] | undefined, value: T): T[] => {
-  const current = list || [];
-  return current.includes(value) ? current.filter((v) => v !== value) : [...current, value];
-};
+import {
+  activeFilterCount,
+  FILTER_PRESETS,
+  LABELS,
+  ME,
+  MILESTONES,
+  PRIORITIES,
+  PRIORITY_NAMES,
+  STATUSES,
+  toggle,
+  USERS,
+} from '@sqlive/bench';
+import type { TaskFilters } from '@sqlive/bench';
 
 function ChipGroup<T extends string | number>({
   label,
@@ -52,16 +57,7 @@ export function FilterPanel({
 }) {
   const [open, setOpen] = useState(false);
   const [showSelector, setShowSelector] = useState(false);
-  const activeCount =
-    (filters.statuses?.length || 0) +
-    (filters.priorities?.length || 0) +
-    (filters.assignees?.length || 0) +
-    (filters.milestones?.length || 0) +
-    (filters.labels?.length || 0) +
-    (filters.watchers?.length || 0) +
-    (filters.ownership?.length || 0) +
-    (filters.unreadOnly ? 1 : 0) +
-    (filters.archived ? 1 : 0);
+  const activeCount = activeFilterCount(filters);
 
   // Functional update: two clicks before a re-render must not build on the same stale filters.
   const set = (patch: (prev: TaskFilters) => Partial<TaskFilters>) => onChange((prev) => ({ ...prev, ...patch(prev) }));

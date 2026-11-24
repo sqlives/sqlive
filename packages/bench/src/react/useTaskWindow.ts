@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { Query, WindowMode } from 'sqlive';
-import { TASK_SORT } from './data';
-import type { Task } from './data';
-import { metrics } from './metrics';
-import type { Simulator } from './sim';
+import { TASK_SORT } from '../data';
+import type { Task } from '../data';
+import { metrics } from '../metrics';
+import type { Simulator } from '../sim';
 import type { LiveQueryOptions } from './useLiveQuery';
 
 export type { WindowMode };

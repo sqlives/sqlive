@@ -1,8 +1,8 @@
 import { createDatabase } from 'sqlive';
 import type { Database } from 'sqlive';
 import { WorkerSqlDriver } from 'sqlive/web';
-import { collections } from './data';
-import type { Collections } from './data';
+import { collections } from '@sqlive/bench';
+import type { Collections } from '@sqlive/bench';
 
 export type BenchDB = Database<Collections>;
 export type OpenedDB = { db: BenchDB; driver: WorkerSqlDriver; openMs: number };

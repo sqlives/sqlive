@@ -71,6 +71,20 @@ export const markTaskCommit = () => {
   }
 };
 
+/** Simulator hooks that feed the counters above: pass to `new Simulator(db, ctx, simHooks)`. */
+export const simHooks = {
+  onEventStarted: (at: number) => {
+    metrics.eventsIssued++;
+    metrics.inflight++;
+    markWriteStarted(at);
+  },
+  onWriteSettled: (startedAt: number, ok: boolean) => {
+    metrics.inflight--;
+    if (ok) metrics.writeLatency.push(performance.now() - startedAt);
+    else metrics.writeErrors++;
+  },
+};
+
 let started = false;
 export const startFrameMonitor = () => {
   if (started) return;
@@ -84,13 +98,15 @@ export const startFrameMonitor = () => {
   };
   requestAnimationFrame(loop);
   try {
-    new PerformanceObserver((list) => {
+    // Absent outside Chromium (React Native, Safari, Firefox): the panel shows no long tasks there.
+    const Observer = (globalThis as any).PerformanceObserver;
+    new Observer((list: { getEntries(): { duration: number }[] }) => {
       for (const entry of list.getEntries()) {
         metrics.longTasks++;
         metrics.longTaskMs += entry.duration;
       }
     }).observe({ type: 'longtask', buffered: false });
   } catch {
-    // longtask is Chromium only.
+    // Nothing to observe.
   }
 };

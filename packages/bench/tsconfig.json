@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "baseUrl": ".",
+    // Straight to the sources of sqlive: this package is never built, its apps read its sources too.
+    "paths": {
+      "sqlive": ["../sqlive/src/index.ts"],
+      "sqlive/*": ["../sqlive/src/*/index.ts"]
+    }
+  },
+  "include": ["src"]
+}

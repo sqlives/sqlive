@@ -3,10 +3,14 @@
 An issue tracker on fake data, used to measure sqlive and to try changes by hand. Tasks and comments
 stand in for any list with a child list: a new comment moves its task to the top of the list.
 
+The dataset, filters, load simulator, metrics and hooks live in
+[`packages/bench`](../../packages/bench), shared with the React Native app
+[`apps/rn-bench`](../rn-bench). This app keeps its driver (the sqlite-wasm worker) and its DOM UI.
+
 ## Browser playground
 
 ```bash
-pnpm --filter @sqlive/bench dev
+pnpm --filter @sqlive/bench-web dev
 ```
 
 Opens on port 5199 with the sqlite-wasm worker driver on OPFS (`?mem=1` for an in-memory database).
@@ -22,7 +26,7 @@ Seed some data, then:
 ## Headless benchmark
 
 ```bash
-pnpm --filter @sqlive/bench bench --tasks 20000 --name my-run
+pnpm --filter @sqlive/bench-web bench --tasks 20000 --name my-run
 ```
 
 Runs on the `node:sqlite` driver and writes `.bench_results/<name>.json` (git-ignored) at the repository root:
