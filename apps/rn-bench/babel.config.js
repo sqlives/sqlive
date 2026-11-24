@@ -10,7 +10,9 @@ module.exports = {
     },
     {
       test: /\.tsx$/,
-      plugins: [['@babel/plugin-transform-typescript', { allowDeclareFields: true, allowNamespaces: true, isTSX: true }]],
+      plugins: [
+        ['@babel/plugin-transform-typescript', { allowDeclareFields: true, allowNamespaces: true, isTSX: true }],
+      ],
     },
   ],
 };

@@ -1,0 +1,357 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  buildTaskSelector,
+  createMetricsSampler,
+  DEFAULT_LOAD,
+  markTaskEmission,
+  metrics,
+  randomFilters,
+  Simulator,
+  simHooks,
+  startFrameMonitor,
+} from '@sqlive/bench';
+import type { LoadConfig, MetricGroup, Task, TaskFilters } from '@sqlive/bench';
+import { RANGE_DEBOUNCE_MS, useTaskWindow } from '@sqlive/bench/react';
+import type { Mode, PlaygroundDB } from '../device';
+import { colors, mono } from '../ui';
+import { CommentSheet } from './CommentSheet';
+import { ControlSheet } from './ControlSheet';
+import type { SeedConfig, ViewOptions } from './ControlSheet';
+import { FilterBar } from './FilterBar';
+import { TaskList, uiOptions } from './TaskList';
+
+const MATCH_COUNT_CAP = 10_000;
+
+/** The metrics worth watching while the list is on screen. */
+const STRIP: Record<string, string> = {
+  'events issued/s': 'events/s',
+  'transactions/s': 'txns/s',
+  'write → list emit p50 / p95': 'emit p50/p95',
+  FPS: 'FPS',
+  'max frame gap': 'max gap',
+};
+
+/**
+ * The web playground on a phone: the task list under a live window, the open task's comments, and
+ * the controls that load the database while it is on screen.
+ */
+export function Playground({
+  db,
+  mode,
+  onMode,
+  openMs,
+}: {
+  db: PlaygroundDB;
+  mode: Mode;
+  onMode: (mode: Mode) => void;
+  openMs: number;
+}) {
+  const [selectedId, setSelectedId] = useState<number>();
+  const [filters, setFilters] = useState<TaskFilters>({});
+  const [matchCount, setMatchCount] = useState<{ count: number; capped: boolean }>();
+  const [firstResultMs, setFirstResultMs] = useState<number>();
+  const [view, setView] = useState<ViewOptions>({
+    pageSize: 20,
+    windowMode: 'range',
+    throttleMs: 0,
+    filterChurn: false,
+    verify: false,
+    flash: true,
+    showComments: true,
+  });
+  const [load, setLoad] = useState<LoadConfig>(DEFAULT_LOAD);
+  const [seed, setSeed] = useState<SeedConfig>({ tasks: 20000, withComments: 300, perTask: 50 });
+  const [controls, setControls] = useState(false);
+  const [log, setLog] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [counts, setCounts] = useState('…');
+  const [groups, setGroups] = useState<MetricGroup[]>([]);
+  // Bumped when the data is replaced, so the match count is taken again.
+  const [dataVersion, setDataVersion] = useState(0);
+  const [, forceRender] = useState(0);
+
+  const visibleIds = useRef<number[]>([]);
+  const selectedRef = useRef<number | undefined>(undefined);
+  selectedRef.current = selectedId;
+
+  const sim = useMemo(
+    () =>
+      new Simulator(
+        db,
+        { getOpenTask: () => selectedRef.current, getVisibleTaskIds: () => visibleIds.current },
+        simHooks
+      ),
+    [db]
+  );
+
+  const addLog = useCallback((line: string) => {
+    setLog((prev) => [`${new Date().toLocaleTimeString()}  ${line}`, ...prev].slice(0, 30));
+  }, []);
+
+  useEffect(() => {
+    startFrameMonitor();
+    sim.onChange = () => forceRender((n) => n + 1);
+    void sim
+      .restore()
+      .then(() =>
+        addLog(`Database open (${mode}): ${sim.taskCount.toLocaleString()} tasks found · ${openMs.toFixed(0)} ms`)
+      );
+    return () => sim.stopAll();
+  }, [sim, addLog, mode, openMs]);
+
+  // Load progress only, while a load runs.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (sim.states().length) forceRender((n) => n + 1);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [sim]);
+
+  const refreshCounts = useCallback(async () => {
+    setCounts('…');
+    const t = performance.now();
+    const [i, m] = await Promise.all([sim.tasks.count(), sim.comments.count()]);
+    setCounts(
+      `${i.toLocaleString()} tasks · ${m.toLocaleString()} comments (${(performance.now() - t).toFixed(0)} ms)`
+    );
+  }, [sim]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void refreshCounts(), 2000);
+    return () => clearTimeout(timer);
+  }, [refreshCounts]);
+
+  // The panel's numbers, once a second. The sampler drains what the hot paths collected.
+  const countsRef = useRef(counts);
+  countsRef.current = counts;
+  useEffect(() => {
+    const sample = createMetricsSampler(db, { db: () => [['rows', countsRef.current]] });
+    const timer = setInterval(() => setGroups(sample()), 1000);
+    return () => clearInterval(timer);
+  }, [db]);
+
+  useEffect(() => {
+    uiOptions.flash = view.flash;
+  }, [view.flash]);
+
+  const taskSelector = useMemo(() => buildTaskSelector(filters), [filters]);
+
+  useEffect(() => {
+    if (view.filterChurn) {
+      setMatchCount(undefined);
+      return;
+    }
+    let alive = true;
+    setMatchCount(undefined);
+    sim.countTasksCapped(taskSelector, MATCH_COUNT_CAP).then(
+      (r) => alive && setMatchCount(r),
+      () => alive && setMatchCount(undefined)
+    );
+    return () => {
+      alive = false;
+    };
+  }, [sim, taskSelector, view.filterChurn, dataVersion]);
+
+  useEffect(() => {
+    if (!view.filterChurn) return;
+    const timer = setInterval(() => setFilters(randomFilters()), 500);
+    return () => clearInterval(timer);
+  }, [view.filterChurn]);
+
+  const taskWindow = useTaskWindow({
+    sim,
+    baseSelector: taskSelector,
+    pageSize: view.pageSize,
+    mode: view.windowMode,
+    live: {
+      throttleMs: view.throttleMs,
+      verify: view.verify,
+      onFirstResult: (ms) => {
+        metrics.firstResult.push(ms);
+        setFirstResultMs(ms);
+      },
+      onEmit: (docs) => {
+        markTaskEmission();
+        visibleIds.current = (docs as Task[]).map((d) => d.id);
+      },
+    },
+  });
+  const { query: taskQuery, tasks, error: taskError, win } = taskWindow;
+
+  // In range mode the window moves once scrolling settles; grow mode extends at once.
+  const moveTaskWindow = taskWindow.moveTo;
+  const rangeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const onTaskRange = useCallback(
+    (start: number, stop: number) => {
+      clearTimeout(rangeTimer.current);
+      if (view.windowMode === 'grow') void moveTaskWindow(start, stop);
+      else rangeTimer.current = setTimeout(() => void moveTaskWindow(start, stop), RANGE_DEBOUNCE_MS);
+    },
+    [view.windowMode, moveTaskWindow]
+  );
+
+  const onSelect = useCallback(
+    (id: number) => {
+      setSelectedId(id);
+      void sim.ensureComments(id, 40);
+    },
+    [sim]
+  );
+
+  const run = (label: string, action: () => Promise<string>) => async () => {
+    setBusy(true);
+    try {
+      addLog(`${label}: ${await action()}`);
+    } catch (err: any) {
+      addLog(`${label} failed: ${err?.message || err}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const actions = [
+    {
+      label: 'Clear & seed',
+      run: run('Seed', async () => {
+        sim.stopAll();
+        const r = await sim.seed(seed.tasks, seed.withComments, seed.perTask, (done) =>
+          setCounts(`seeding ${done.toLocaleString()} / ${seed.tasks.toLocaleString()}…`)
+        );
+        void refreshCounts();
+        setDataVersion((n) => n + 1);
+        return `${r.tasks} tasks + ${r.comments} comments in ${r.ms.toFixed(0)} ms`;
+      }),
+    },
+    {
+      label: 'Replay 1000 tasks',
+      run: run('Replay 1000 tasks', async () => `${(await sim.replay(1000)).toFixed(0)} ms (one bulkUpsert)`),
+    },
+    {
+      label: 'Mark all read',
+      run: run('Mark all read', async () => {
+        const r = await sim.markAllRead();
+        return `${r.changed} tasks in ${r.ms.toFixed(0)} ms (update)`;
+      }),
+    },
+    { label: 'Count rows', run: () => void refreshCounts() },
+    {
+      label: 'find x100',
+      run: run('Query x100', async () => {
+        const t = performance.now();
+        for (let i = 0; i < 100; i++) await sim.tasks.find(taskQuery);
+        return `find task list ${((performance.now() - t) / 100).toFixed(2)} ms each`;
+      }),
+    },
+  ];
+
+  const running = sim.states();
+  const strip = groups.flatMap((g) => g.rows).filter(([label]) => label in STRIP);
+
+  return (
+    <View style={s.screen}>
+      <FilterBar
+        filters={filters}
+        onChange={setFilters}
+        selector={taskSelector}
+        matchCount={matchCount}
+        firstResultMs={firstResultMs}
+      />
+      {taskError && <Text style={s.error}>{taskError}</Text>}
+      <Text style={s.status} numberOfLines={1}>
+        {view.windowMode} · pages {win.firstPage}–{win.firstPage + win.pageCount - 1} · limit {taskQuery.limit} ·{' '}
+        {win.after
+          ? `${win.after.inclusive ? 'startAt' : 'startAfter'} ${JSON.stringify(win.after.cursor)}`
+          : 'live head'}
+      </Text>
+      <View style={s.list}>
+        {taskWindow.rowCount === 0 && !taskWindow.loading ? (
+          <Text style={s.empty}>No tasks. Open Controls and seed the database.</Text>
+        ) : (
+          <TaskList
+            rowCount={taskWindow.rowCount}
+            getTask={taskWindow.getTask}
+            hasMore={taskWindow.hasMore}
+            selectedId={selectedId}
+            onSelect={onSelect}
+            onRangeChange={onTaskRange}
+            resetKey={taskWindow.resetKey}
+            footer={`End · ${taskWindow.rowCount.toLocaleString()} tasks`}
+          />
+        )}
+      </View>
+
+      <Pressable style={s.dock} onPress={() => setControls(true)}>
+        <View style={s.stripRow}>
+          {strip.map(([label, value, warn]) => (
+            <View key={label} style={s.stripItem}>
+              <Text style={s.stripLabel} numberOfLines={1}>
+                {STRIP[label]}
+              </Text>
+              <Text style={[s.stripValue, warn && s.warn]} numberOfLines={1}>
+                {value}
+              </Text>
+            </View>
+          ))}
+        </View>
+        <Text style={s.dockText}>
+          {running.length ? running.map((r) => `${r.kind} ${r.done}/${r.total}`).join(' · ') : `${mode} · ${counts}`} ·
+          Controls ›
+        </Text>
+      </Pressable>
+
+      <ControlSheet
+        visible={controls}
+        onClose={() => setControls(false)}
+        mode={mode}
+        onMode={(next) => {
+          setControls(false);
+          if (next !== mode) onMode(next);
+        }}
+        busy={busy}
+        seed={seed}
+        onSeedConfig={setSeed}
+        actions={actions}
+        load={load}
+        onLoadConfig={setLoad}
+        running={running}
+        onToggleLoad={(kind) => (running.some((r) => r.kind === kind) ? sim.stop(kind) : sim.start(kind, load))}
+        onStopAll={() => sim.stopAll()}
+        view={view}
+        onView={setView}
+        groups={groups}
+        log={log}
+      />
+      <CommentSheet
+        sim={sim}
+        taskId={selectedId}
+        task={tasks.find((t) => t.id === selectedId)}
+        enabled={view.showComments}
+        live={{ throttleMs: view.throttleMs, verify: view.verify }}
+        onClose={() => setSelectedId(undefined)}
+      />
+    </View>
+  );
+}
+
+const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
+  error: { color: colors.danger, padding: 8, fontSize: 12 },
+  status: { fontSize: 11, color: colors.muted, fontFamily: mono, paddingHorizontal: 12, paddingVertical: 4 },
+  list: { flex: 1 },
+  empty: { textAlign: 'center', color: colors.muted, marginTop: 40, paddingHorizontal: 24 },
+  dock: {
+    backgroundColor: colors.card,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 4,
+  },
+  stripRow: { flexDirection: 'row', gap: 8 },
+  stripItem: { flexGrow: 1 },
+  stripLabel: { fontSize: 10, color: colors.muted },
+  stripValue: { fontSize: 13, fontFamily: mono, color: colors.text },
+  warn: { color: colors.warn, fontWeight: '700' },
+  dockText: { fontSize: 12, color: colors.accent },
+});

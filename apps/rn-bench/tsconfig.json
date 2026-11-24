@@ -5,7 +5,10 @@
     "paths": {
       "sqlive": ["../../packages/sqlive/src/index.ts"],
       "sqlive/*": ["../../packages/sqlive/src/*/index.ts"],
-      "@sqlive/driver-op-sqlite": ["../../packages/driver-op-sqlite/src/index.ts"]
+      "@sqlive/driver-op-sqlite": ["../../packages/driver-op-sqlite/src/index.ts"],
+      "@sqlive/bench": ["../../packages/bench/src/index.ts"],
+      "@sqlive/bench/react": ["../../packages/bench/src/react/index.ts"],
+      "react": ["./node_modules/@types/react"]
     },
     "types": ["react-native"]
   },
