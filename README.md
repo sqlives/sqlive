@@ -67,7 +67,7 @@ const tasks = defineCollection({
 
 const db = await createDatabase({
   driver: webDriver({
-    worker: new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
+    worker: () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
     fileName: 'app.sqlite3',
   }),
   collections: { tasks },
@@ -84,6 +84,14 @@ await db.collection('tasks').upsert({ id: 1, project_id: 1, updated_at: Date.now
 ```
 
 `db.worker.ts` is one line: `import 'sqlive/web/worker';`.
+
+**Several tabs.** The OPFS storage takes one connection per origin, so with `worker` given as a
+function, one tab (picked with a Web Lock) holds the database in its worker and the other tabs send
+their calls to that worker over a BroadcastChannel. Every commit is announced to the other tabs,
+which re-read the rows it changed: a live query in one tab follows the writes of all of them. When
+the tab holding the database closes, the next one opens it and the rest move over; a write in
+flight at that moment is rejected, since it may or may not have committed. Pass a started `Worker`
+instead to keep the database to one tab.
 
 A document is stored whole, as JSON. Only the fields an index needs (and those marked `.column()`)
 also get a column, so a field that is merely displayed costs nothing extra.
@@ -157,7 +165,9 @@ const db = await createDatabase({
 ## Writing a driver
 
 A driver implements `SqlDriver` (`execute`, `close`, `destroy`): statements run in order, one call
-at a time, all on one connection. `sqlive/testing` checks that, with or without a test runner:
+at a time, all on one connection. A driver whose file other connections write to as well sets
+`shared` (`publish` / `subscribe`), and the database keeps their live queries in step.
+`collection.refresh(keys)` does the same by hand after a write made with raw SQL. `sqlive/testing` checks that, with or without a test runner:
 
 ```ts
 import { checkDriver, driverChecks } from 'sqlive/testing';

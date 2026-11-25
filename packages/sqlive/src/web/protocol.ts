@@ -11,7 +11,26 @@ export type WorkerOpenOptions = {
   vfsName?: string;
   /** How long to keep retrying while another worker holds the pool (a reload). Default 3000. */
   lockWaitMs?: number;
+  /**
+   * Set by the multi-tab driver of the tab that holds the database: the worker also answers the
+   * other tabs, on BroadcastChannels named after `channel` (see {@link TabMessage}).
+   */
+  serve?: { channel: string; tab: string };
 };
+
+/**
+ * Between tabs of one database, on the BroadcastChannel `<channel>`:
+ * - `connect`: a tab asks the worker of the tab holding the database to answer it. The worker
+ *   replies `ready` on `<channel>:tab:<tab>`, and from then on takes WorkerRequests on that channel
+ *   and posts the WorkerResponses back on it.
+ * - `leader`: a tab now holds the database; every other tab connects to it.
+ *
+ * Changes are published on `<channel>:changes` as `{ from, changes }`.
+ */
+export type TabMessage =
+  | { type: 'connect'; tab: string }
+  | { type: 'leader'; tab: string }
+  | { type: 'ready'; leader: string; info: WorkerOpenResult };
 
 export type WorkerOpenResult = {
   /** `opfs-sahpool` or `memory`. */
