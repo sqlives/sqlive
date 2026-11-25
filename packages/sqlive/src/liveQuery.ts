@@ -59,6 +59,8 @@ export class LiveQuery {
   private running = false;
   private destroyed = false;
   private held: ChangeMap | undefined;
+  /** A refresh came in while a run was in flight. */
+  private stale = false;
   private emitted: any[] | undefined;
   private throttleTimer: any;
   private lastEmitAt = 0;
@@ -88,6 +90,14 @@ export class LiveQuery {
     this.destroyed = true;
     this.host.stats.liveQueries--;
     if (this.throttleTimer) clearTimeout(this.throttleTimer);
+  }
+
+  /** Re-runs the query: something changed that no ChangeMap describes. */
+  refresh() {
+    if (this.destroyed) return;
+    // The run in flight may have read before the change: run once more after it.
+    if (this.running) this.stale = true;
+    else void this.rerun(true);
   }
 
   onChanges(changes: ChangeMap) {
@@ -186,6 +196,12 @@ export class LiveQuery {
       this.host.stats.requeryTotalMs += performance.now() - started;
     }
     if (this.destroyed) return;
+    if (this.stale) {
+      // Changes held so far are kept, and applied after the run that sees everything.
+      this.stale = false;
+      void this.rerun(true);
+      return;
+    }
     this.adoptRows(rows);
     this.running = false;
     const held = this.held;

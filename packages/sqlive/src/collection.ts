@@ -10,10 +10,12 @@ import type { ColumnDef, TableDef } from './table';
 import { SqliveQueryError } from './types';
 import { WindowQuery } from './window';
 import type { WindowOptions } from './window';
-import type { ChangeMap, Query, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
+import type { ChangedDoc, ChangeMap, Query, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
 
 /** Keeps `IN (...)` lists well under SQLite's variable limit. */
 const IDS_PER_STATEMENT = 500;
+/** Past this many changed keys, `refresh` re-runs the live queries instead of reading the rows. */
+const REFRESH_KEYS_MAX = 2000;
 
 export type Key = string | number;
 
@@ -43,6 +45,12 @@ export type CollectionHost = LiveQueryHost & {
   write<T>(op: WriteOp): Promise<T>;
   /** Report every change, even while no live query is running. */
   observed?: boolean;
+  /**
+   * Other connections share the database: every write reports which keys it changed, so they can
+   * be told, even while no live query here runs. Without `observed` or a live query nobody reads
+   * the documents, so they are only parsed if asked for.
+   */
+  shared?: boolean;
   /** From plugins: picks the driver of a planned page. */
   chooseDriver?: (table: TableDef, candidates: DriverCandidate[]) => number | undefined;
   /** From plugins: told about every query compiled. */
@@ -206,8 +214,50 @@ export class Collection<Doc = any> {
     this.liveQueries.forEach((query) => query.onChanges(changes));
   }
 
+  /**
+   * Brings live queries up to date after rows changed outside this database: written by another
+   * tab, or with raw SQL through `db.driver`. Given `keys`, re-reads those rows and applies them like
+   * a local commit (removed when gone); without them, or with many, re-runs every live query.
+   */
+  async refresh(keys?: Key[] | null): Promise<void> {
+    if (!this.liveQueries.size) return;
+    if (!keys || keys.length > REFRESH_KEYS_MAX) {
+      this.liveQueries.forEach((query) => query.refresh());
+      return;
+    }
+    if (!keys.length) return;
+    const changes: ChangeMap = new Map(keys.map((key) => [String(key), null]));
+    for (const part of chunk(
+      keys.map((key) => this.def.keyParam(key)),
+      IDS_PER_STATEMENT
+    )) {
+      const rows = await this.host.read({
+        sql: `SELECT ${this.pk} AS k, ${this.data} AS d FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
+        params: part,
+      });
+      rows.forEach((row) => changes.set(String(row.k), { raw: row.d, doc: JSON.parse(row.d) }));
+    }
+    this.notify(changes);
+  }
+
   private get watched(): boolean {
+    return this.liveQueries.size > 0 || !!this.host.observed || !!this.host.shared;
+  }
+
+  /** Whether a change's document will be read: otherwise it is parsed only if someone asks. */
+  private get readsDocs(): boolean {
     return this.liveQueries.size > 0 || !!this.host.observed;
+  }
+
+  private change(raw: string): NonNullable<ChangedDoc> {
+    if (this.readsDocs) return { raw, doc: JSON.parse(raw) };
+    let doc: any;
+    return {
+      raw,
+      get doc() {
+        return (doc ??= JSON.parse(raw));
+      },
+    };
   }
 
   private parseRows(rows: SqlRow[]): Doc[] {
@@ -599,14 +649,14 @@ export class Collection<Doc = any> {
     if (!this.watched || !written.length) return undefined;
     const changes: ChangeMap = new Map();
     // Parsed from what was stored, never the caller's object: observers must not see later edits.
-    written.forEach(({ key, raw }) => changes.set(key, { raw, doc: JSON.parse(raw) }));
+    written.forEach(({ key, raw }) => changes.set(key, this.change(raw)));
     return changes;
   }
 
   private changesFromRows(rows: SqlRow[]): ChangeMap | undefined {
     if (!this.watched || !rows.length) return undefined;
     const changes: ChangeMap = new Map();
-    rows.forEach((row) => changes.set(String(row.k), { raw: row.d, doc: JSON.parse(row.d) }));
+    rows.forEach((row) => changes.set(String(row.k), this.change(row.d)));
     return changes;
   }
 

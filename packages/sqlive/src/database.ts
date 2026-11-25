@@ -21,6 +21,9 @@ export type DatabaseOptions<C extends Record<string, CollectionSchema>> = {
 /** Writes that commit together or not at all. A single write call is a unit of one. */
 type Unit = { ops: WriteOp[]; resolve: (values: any[]) => void; reject: (err: unknown) => void };
 
+/** Past this many keys changed in one table, other connections are told "many" and re-run their queries. */
+const PUBLISH_KEYS_MAX = 2000;
+
 const BATCH_METHODS = ['upsert', 'bulkUpsert', 'patch', 'update', 'remove', 'removeByIds', 'removeWhere'] as const;
 
 /** The writes of a collection inside a batch. They return nothing: the batch settles for all of them. */
@@ -84,6 +87,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   private readonly host: CollectionHost;
   private readonly beforeCommit: NonNullable<Plugin['beforeCommit']>[];
   private readonly afterCommit: NonNullable<Plugin['afterCommit']>[];
+  private unsubscribe?: () => void;
 
   constructor(private readonly options: DatabaseOptions<C>) {
     this.maxOps = options.maxOpsPerTransaction || 1000;
@@ -174,7 +178,16 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     }
     await driver.execute(statements, { transaction: true });
     this.sqlDriver = driver;
+    if (driver.shared) this.host.shared = true;
     defs.forEach((def) => this.collections.set(def.name, new Collection(this.host, def)));
+    this.unsubscribe = driver.shared?.subscribe((changes) => {
+      for (const { table, keys } of changes) {
+        this.collections
+          .get(table)
+          ?.refresh(keys)
+          .catch((err) => console.warn(`[sqlive] could not apply another connection's changes to ${table}`, err));
+      }
+    });
     // Collections a past schema had and this one does not: their tables stay unless a plugin drops them.
     const tableNames = existing.map((row) => String(row.name));
     const removed = [...signatures.keys()]
@@ -224,6 +237,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       read: this.host.read,
       stats: this.stats,
       observed: this.host.observed,
+      shared: this.host.shared,
       chooseDriver: this.host.chooseDriver,
       onQuery: this.host.onQuery,
       write: <T>(op: WriteOp) => {
@@ -307,6 +321,8 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   /** Waits for queued writes, then closes the driver. */
   async close(): Promise<void> {
     await this.drain();
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     if (this.sqlDriver) {
       for (const plugin of this.options.plugins || []) await plugin.onClose?.(this.sqlDriver);
     }
@@ -317,6 +333,8 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   /** Closes the database and deletes its file. */
   async destroy(): Promise<void> {
     await this.drain();
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     if (this.sqlDriver) await this.sqlDriver.destroy();
     this.sqlDriver = undefined;
   }
@@ -490,7 +508,16 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       settle.push(() => (failure ? unit.reject(failure.err) : unit.resolve(values)));
     });
     changesByCollection.forEach((changes, name) => this.collections.get(name)?.notify(changes));
-    if (changesByCollection.size) this.afterCommit.forEach((hook) => hook(changesByCollection));
+    if (changesByCollection.size) {
+      this.afterCommit.forEach((hook) => hook(changesByCollection));
+      this.sqlDriver?.shared?.publish(
+        [...changesByCollection].map(([table, changes]) => ({
+          table,
+          // A long list costs more to send and read back than the other side re-running its queries.
+          keys: changes.size > PUBLISH_KEYS_MAX ? null : [...changes.keys()],
+        }))
+      );
+    }
     settle.forEach((fn) => fn());
   }
 }

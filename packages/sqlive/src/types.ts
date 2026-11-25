@@ -41,6 +41,22 @@ export interface SqlDriver {
   close(): Promise<void>;
   /** Closes the database and deletes its file. */
   destroy(): Promise<void>;
+  /**
+   * Set by a driver whose database other connections write to as well (browser tabs sharing one
+   * file). The database then tells the others what each of its commits changed, and re-reads what
+   * theirs changed, so live queries in every connection stay current.
+   */
+  readonly shared?: SharedChanges;
+}
+
+/** What one commit changed in one table: the primary keys, or `null` when there were too many to list. */
+export type TableChange = { table: string; keys: string[] | null };
+
+export interface SharedChanges {
+  /** Called after each local commit. */
+  publish(changes: TableChange[]): void;
+  /** Called with the changes of every commit made by another connection; returns the unsubscribe. */
+  subscribe(listener: (changes: TableChange[]) => void): () => void;
 }
 
 export type SqlDriverGetter = () => Promise<SqlDriver>;
