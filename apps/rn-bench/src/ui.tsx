@@ -1,5 +1,5 @@
-import React from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useState } from 'react';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { sqliteVersion } from './device';
 
@@ -108,6 +108,61 @@ export function NumField({ label, value, onChange }: { label: string; value: num
   );
 }
 
+/**
+ * A dropdown: a field showing the picked option, or `placeholder`, that opens the options in a
+ * sheet over the screen. Picking one closes it.
+ */
+export function Select<T>({
+  options,
+  value,
+  placeholder,
+  onChange,
+  style,
+}: {
+  options: { value: T; label: string }[];
+  value?: T;
+  placeholder: string;
+  onChange: (value: T) => void;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const [open, setOpen] = useState(false);
+  const picked = options.find((o) => o.value === value);
+  return (
+    <>
+      <Pressable onPress={() => setOpen(true)} style={[styles.select, style]} hitSlop={4}>
+        <Text style={[styles.selectText, !picked && styles.selectPlaceholder]} numberOfLines={1}>
+          {picked ? picked.label : placeholder}
+        </Text>
+        <Text style={styles.selectArrow}>▾</Text>
+      </Pressable>
+      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+        <Pressable style={styles.backdrop} onPress={() => setOpen(false)}>
+          <View style={styles.menu}>
+            <Text style={styles.menuTitle}>{placeholder}</Text>
+            <ScrollView>
+              {options.map((o, i) => (
+                <Pressable
+                  key={i}
+                  onPress={() => {
+                    setOpen(false);
+                    onChange(o.value);
+                  }}
+                  style={({ pressed }) => [styles.option, pressed && styles.optionPressed]}
+                >
+                  <Text style={[styles.optionText, o === picked && styles.optionPicked]}>
+                    {o === picked ? '✓ ' : ''}
+                    {o.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        </Pressable>
+      </Modal>
+    </>
+  );
+}
+
 export function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <View style={styles.section}>
@@ -164,6 +219,40 @@ export const styles = StyleSheet.create({
     backgroundColor: colors.card,
     color: colors.text,
   },
+  select: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    backgroundColor: colors.card,
+  },
+  selectText: { flex: 1, fontSize: 14, color: colors.text },
+  selectPlaceholder: { color: colors.muted },
+  selectArrow: { fontSize: 12, color: colors.muted },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.35)', justifyContent: 'flex-end' },
+  menu: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 14,
+    borderTopRightRadius: 14,
+    paddingBottom: 28,
+    maxHeight: '70%',
+  },
+  menuTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.muted,
+    padding: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  option: { paddingVertical: 13, paddingHorizontal: 16 },
+  optionPressed: { backgroundColor: colors.accentSoft },
+  optionText: { fontSize: 15, color: colors.text },
+  optionPicked: { color: colors.accent, fontWeight: '600' },
   section: { backgroundColor: colors.card, borderRadius: 10, padding: 12, gap: 8 },
   sectionTitle: { fontSize: 12, fontWeight: '700', color: colors.muted, textTransform: 'uppercase' },
 });

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   activeFilterCount,
   FILTER_PRESETS,
@@ -14,7 +14,9 @@ import {
   USERS,
 } from '@sqlive/bench';
 import type { TaskFilters } from '@sqlive/bench';
-import { Chip, colors, mono } from '../ui';
+import { Button, Chip, colors, mono, Select } from '../ui';
+
+const PRESET_OPTIONS = FILTER_PRESETS.map((p) => ({ value: p.key, label: p.label }));
 
 function ChipGroup<T extends string | number>({
   label,
@@ -46,7 +48,7 @@ function ChipGroup<T extends string | number>({
 
 const named = (items: { id: number; name: string }[]) => items.map((item) => ({ value: item.id, label: item.name }));
 
-/** Presets in a row, every filter behind "Filters", and what the current one matches. */
+/** A preset dropdown, every filter behind "Filters", and what the current one matches. */
 export function FilterBar({
   filters,
   onChange,
@@ -68,17 +70,20 @@ export function FilterBar({
 
   return (
     <View style={s.bar}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.presets}>
+      <View style={s.presets}>
+        <Select
+          options={PRESET_OPTIONS}
+          value={FILTER_PRESETS.find((p) => JSON.stringify(p.filters) === JSON.stringify(filters))?.key}
+          placeholder="Preset…"
+          onChange={(key) => {
+            const preset = FILTER_PRESETS.find((p) => p.key === key);
+            if (preset) onChange(preset.filters);
+          }}
+          style={s.select}
+        />
         <Chip label={`Filters${active ? ` (${active})` : ''}`} on={open} onPress={() => setOpen(!open)} />
-        {FILTER_PRESETS.map((preset) => (
-          <Chip
-            key={preset.key}
-            label={preset.label}
-            on={JSON.stringify(preset.filters) === JSON.stringify(filters)}
-            onPress={() => onChange(preset.filters)}
-          />
-        ))}
-      </ScrollView>
+        <Button label="Clear" kind="plain" onPress={() => onChange({})} disabled={!active} style={s.clear} />
+      </View>
       <Pressable onPress={() => setShowSelector(!showSelector)}>
         <Text style={s.summary}>
           {matchCount === undefined
@@ -148,7 +153,6 @@ export function FilterBar({
             ]}
             onToggle={(v) => set((f) => (v === 'unread' ? { unreadOnly: !f.unreadOnly } : { archived: !f.archived }))}
           />
-          <Chip label="Clear all" on={false} onPress={() => onChange({})} />
         </View>
       )}
     </View>
@@ -163,7 +167,9 @@ const s = StyleSheet.create({
     paddingVertical: 8,
     gap: 6,
   },
-  presets: { gap: 6, paddingHorizontal: 12 },
+  presets: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12 },
+  select: { flex: 1 },
+  clear: { paddingVertical: 5 },
   summary: { fontSize: 12, color: colors.muted, paddingHorizontal: 12 },
   selector: { fontSize: 11, fontFamily: mono, color: colors.text, paddingHorizontal: 12 },
   body: { paddingHorizontal: 12, gap: 8 },
