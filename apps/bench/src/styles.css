@@ -416,6 +416,18 @@ button.link {
   background: var(--panel);
 }
 
+.composer {
+  display: flex;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.composer button {
+  flex: 1;
+  text-align: center;
+}
+
 .messages {
   flex: 1;
   min-height: 0;

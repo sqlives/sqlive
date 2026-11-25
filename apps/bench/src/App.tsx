@@ -473,6 +473,15 @@ export function App({ opened }: { opened: OpenedDB }) {
                   : 'Start of the thread'
           }
         />
+        <div className="composer">
+          <button
+            className="active"
+            disabled={selectedId === undefined}
+            onClick={() => selectedId !== undefined && void sim.commentEvent(selectedId)}
+          >
+            Add a comment
+          </button>
+        </div>
       </section>
     </div>
   );
