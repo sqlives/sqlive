@@ -72,7 +72,10 @@ export class Simulator {
       return Number(rows[0]?.id || 0);
     };
     this.taskCount = await lastIdOf('tasks');
-    this.gen.bumpCommentSeq((await lastIdOf('comments')) + 1);
+    // With other tabs writing too, each starts its comment ids at a random distance past the last
+    // one, so two tabs adding comments do not overwrite each other's.
+    const gap = this.db.driver.shared ? 1 + Math.floor(Math.random() * 2 ** 24) : 1;
+    this.gen.bumpCommentSeq((await lastIdOf('comments')) + gap);
   }
 
   /**

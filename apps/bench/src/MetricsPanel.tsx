@@ -1,18 +1,26 @@
 import { useEffect, useState } from 'react';
 import { createMetricsSampler, fmt } from '@sqlive/bench';
 import type { MetricGroup } from '@sqlive/bench';
-import type { WorkerSqlDriver } from 'sqlive/web';
-import type { BenchDB } from './db';
+import { TabsSqlDriver } from 'sqlive/web';
+import type { BenchDB, BenchDriver } from './db';
 
 const INTERVAL = 1000;
 
-export function MetricsPanel({ db, driver, counts }: { db: BenchDB; driver: WorkerSqlDriver; counts: string }) {
+export function MetricsPanel({ db, driver, counts }: { db: BenchDB; driver: BenchDriver; counts: string }) {
   const [groups, setGroups] = useState<MetricGroup[]>([]);
 
   useEffect(() => {
     const sample = createMetricsSampler(db, {
       writes: () => [['worker ms (last call)', fmt(driver.lastWorkerMs, 2)]],
       db: () => [
+        [
+          'this tab',
+          driver instanceof TabsSqlDriver
+            ? driver.role === 'leader'
+              ? 'holds the database'
+              : 'via another tab'
+            : 'single tab',
+        ],
         ['sqlite', driver.info?.sqliteVersion || '?'],
         ['fallback', driver.info?.fallbackReason || '–', !!driver.info?.fallbackReason],
         ['rows', counts],

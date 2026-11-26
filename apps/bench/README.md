@@ -14,6 +14,9 @@ pnpm --filter @sqlive/bench-web dev
 ```
 
 Opens on port 5199 with the sqlite-wasm worker driver on OPFS (`?mem=1` for an in-memory database).
+Open it in a second tab to try several tabs on one database: one holds it (the metrics panel says
+which), and a load started in either tab moves the lists of both. `?tabs=0` gives each tab its own
+worker instead, and a second tab then falls back to memory.
 Seed some data, then:
 
 - scroll the task list: it is virtualized, and its live query covers only the pages on screen
