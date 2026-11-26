@@ -1,0 +1,74 @@
+import { readFileSync } from 'node:fs';
+import { defineConfig } from 'vitepress';
+
+const { version } = JSON.parse(readFileSync(new URL('../../../packages/sqlive/package.json', import.meta.url), 'utf8'));
+
+const repo = 'https://github.com/sqlives/sqlive';
+// The site is served from the repository's GitHub Pages path; the bench is built next to it.
+const base = process.env.DOCS_BASE || '/sqlive/';
+
+export default defineConfig({
+  base,
+  title: 'sqlive',
+  description: 'Live queries for SQLite, in the browser, on Node and on React Native',
+  cleanUrls: true,
+  lastUpdated: true,
+  head: [['meta', { name: 'theme-color', content: '#3b82f6' }]],
+  themeConfig: {
+    nav: [
+      { text: 'Guide', link: '/guide/', activeMatch: '/guide/' },
+      { text: 'Drivers', link: '/drivers/web', activeMatch: '/drivers/' },
+      // Not a VitePress page: a separate app built into `bench/` of the site (`pnpm build:site`).
+      // `_self` keeps the router from handling it; the base is added like any other link.
+      { text: 'Bench', link: '/bench/', target: '_self' },
+      {
+        text: `v${version}`,
+        items: [{ text: 'Changelog', link: `${repo}/releases` }],
+      },
+    ],
+    sidebar: {
+      '/guide/': [
+        {
+          text: 'Introduction',
+          items: [
+            { text: 'What is sqlive?', link: '/guide/' },
+            { text: 'Getting started', link: '/guide/getting-started' },
+          ],
+        },
+        {
+          text: 'Essentials',
+          items: [
+            { text: 'Schema', link: '/guide/schema' },
+            { text: 'Queries', link: '/guide/queries' },
+            { text: 'Writes', link: '/guide/writes' },
+            { text: 'Live queries', link: '/guide/live-queries' },
+            { text: 'Long lists', link: '/guide/windows' },
+            { text: 'UI frameworks', link: '/guide/frameworks' },
+          ],
+        },
+        {
+          text: 'Advanced',
+          items: [
+            { text: 'Indexes and storage', link: '/guide/indexes' },
+            { text: 'Plugins', link: '/guide/plugins' },
+            { text: 'Writing a driver', link: '/guide/writing-a-driver' },
+          ],
+        },
+      ],
+      '/drivers/': [
+        {
+          text: 'Drivers',
+          items: [
+            { text: 'Browser (sqlite-wasm)', link: '/drivers/web' },
+            { text: 'React Native (op-sqlite)', link: '/drivers/react-native' },
+            { text: 'Node', link: '/drivers/node' },
+          ],
+        },
+      ],
+    },
+    search: { provider: 'local' },
+    socialLinks: [{ icon: 'github', link: repo }],
+    editLink: { pattern: `${repo}/edit/main/apps/docs/:path` },
+    footer: { message: 'Released under the MIT License.' },
+  },
+});

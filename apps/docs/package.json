@@ -1,0 +1,16 @@
+{
+  "name": "@sqlive/docs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The sqlive documentation site",
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview",
+    "build:site": "vitepress build && BENCH_BASE=/sqlive/bench/ pnpm --filter @sqlive/bench-web build && rm -rf .vitepress/dist/bench && cp -R ../bench/dist .vitepress/dist/bench"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  }
+}

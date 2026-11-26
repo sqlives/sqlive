@@ -6,3 +6,4 @@ apps/rn-bench/ios
 apps/rn-bench/android
 apps/rn-bench/node_modules
 apps/rn-bench/vendor
+apps/docs/.vitepress/cache

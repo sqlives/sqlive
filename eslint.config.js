@@ -1,7 +1,15 @@
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/coverage/**', '**/node_modules/**', 'apps/rn-bench/{ios,android,vendor}/**'] },
+  {
+    ignores: [
+      '**/dist/**',
+      '**/coverage/**',
+      '**/node_modules/**',
+      'apps/rn-bench/{ios,android,vendor}/**',
+      '**/.vitepress/cache/**',
+    ],
+  },
   ...tseslint.configs.recommended,
   {
     // React Native's own config files are CommonJS.
