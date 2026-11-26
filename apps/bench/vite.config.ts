@@ -6,6 +6,8 @@ const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 const packages = here('../../packages');
 
 export default defineConfig({
+  // `/sqlive/bench/` when built into the docs site (apps/docs `build:site`).
+  base: process.env.BENCH_BASE || '/',
   plugins: [react()],
   resolve: {
     // Straight to the package sources: no build step, and edits to them show up on reload.
