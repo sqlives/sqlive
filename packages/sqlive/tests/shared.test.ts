@@ -39,7 +39,10 @@ class SharedNode implements SqlDriver {
       subscribe: (listener) => bus.add(this, listener),
     };
   }
-  execute(statements: SqlStatement[], options?: ExecuteOptions) {
+  /** Runs before the next transaction: a write from elsewhere, landing between a read and a commit. */
+  beforeTransaction?: () => Promise<void>;
+  async execute(statements: SqlStatement[], options?: ExecuteOptions) {
+    if (options?.transaction && this.beforeTransaction) await this.beforeTransaction();
     return this.inner.execute(statements, options);
   }
   close() {
@@ -60,9 +63,10 @@ const open = async () => {
   dir = mkdtempSync(join(tmpdir(), 'sqlive-shared-'));
   const file = join(dir, 'db.sqlite');
   const bus = new Bus();
-  const a = await createDatabase({ driver: new SharedNode(file, bus), collections: { notes } });
-  const b = await createDatabase({ driver: new SharedNode(file, bus), collections: { notes } });
-  return { a, b, bus };
+  const drivers = [new SharedNode(file, bus), new SharedNode(file, bus)];
+  const a = await createDatabase({ driver: drivers[0], collections: { notes } });
+  const b = await createDatabase({ driver: drivers[1], collections: { notes } });
+  return { a, b, bus, drivers };
 };
 
 const watch = (live: { subscribe: (fn: (docs: any[]) => void) => () => void }) => {
@@ -107,6 +111,41 @@ describe('a database shared between connections', () => {
     await expect.poll(() => list.last()?.map((d) => d.id)).toEqual([100, 101]);
 
     list.stop();
+    await a.close();
+    await b.close();
+  });
+
+  it('modify reads again when another connection wrote between its read and its write', async () => {
+    const { a, b, drivers } = await open();
+    await a.collection('notes').upsert({ id: 1, folder: 1, at: 1, text: 'first' });
+    const list = watch(b.collection('notes').live({ selector: { folder: 1 } }));
+    // Right before a's next transaction, b changes the row a has just read.
+    drivers[0].beforeTransaction = async () => {
+      drivers[0].beforeTransaction = undefined;
+      await b.collection('notes').patch(1, { at: 7 });
+    };
+    const seen: number[] = [];
+    const doc = await a.collection('notes').modify(1, (note) => {
+      seen.push(note!.at);
+      return { ...note!, text: `${note!.text} + edit` };
+    });
+    // The first try saw at = 1 and was not written; the second built on b's write.
+    expect(seen).toEqual([1, 7]);
+    expect(doc).toMatchObject({ at: 7, text: 'first + edit' });
+    expect(await b.collection('notes').get(1)).toMatchObject({ at: 7, text: 'first + edit' });
+    await expect.poll(() => list.last()?.[0]?.text).toBe('first + edit');
+    list.stop();
+    await a.close();
+    await b.close();
+  });
+
+  it('upsert with ifNewer does not undo a newer write from another connection', async () => {
+    const { a, b } = await open();
+    await a.collection('notes').upsert({ id: 1, folder: 1, at: 10, text: 'new' });
+    expect(await b.collection('notes').upsert({ id: 1, folder: 1, at: 5, text: 'late' }, { ifNewer: 'at' })).toBe(
+      false
+    );
+    expect((await a.collection('notes').get(1))!.text).toBe('new');
     await a.close();
     await b.close();
   });

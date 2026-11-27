@@ -7,7 +7,7 @@ import type { Explanation } from './explain';
 import type { PendingWrite, QueryEvent } from './plugin';
 import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
 import type { ColumnDef, TableDef } from './table';
-import { SqliveQueryError } from './types';
+import { SqliveError, SqliveQueryError } from './types';
 import { WindowQuery } from './window';
 import type { WindowOptions } from './window';
 import type { ChangedDoc, ChangeMap, Query, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
@@ -16,8 +16,22 @@ import type { ChangedDoc, ChangeMap, Query, SqlRow, SqlStatement, SqlValue, Upda
 const IDS_PER_STATEMENT = 500;
 /** Past this many changed keys, `refresh` re-runs the live queries instead of reading the rows. */
 const REFRESH_KEYS_MAX = 2000;
+/** How many times `modify` reads again after another write changed the document under it. */
+const MODIFY_ATTEMPTS = 20;
+/** What a `modify` attempt resolves to when the document changed before it could be written. */
+const RETRY = Symbol('retry');
 
 export type Key = string | number;
+
+export type UpsertOptions<Doc = any> = {
+  /**
+   * A field that orders versions of a document, such as `updated_at`: an existing document is
+   * replaced only if its value is not greater than the incoming one, so an event that arrives late
+   * cannot undo a newer write. Equal values are written. The comparison runs in SQLite, in the same
+   * statement as the write.
+   */
+  ifNewer?: (keyof Doc & string) | (string & {});
+};
 
 export type WriteOp = {
   collection: string;
@@ -395,13 +409,22 @@ export class Collection<Doc = any> {
 
   // ------------------------------------------------------------------ writes
 
-  /** Inserts the document, or replaces the one with the same primary key. */
-  async upsert(doc: Doc): Promise<void> {
-    await this.bulkUpsert([doc]);
+  /**
+   * Inserts the document, or replaces the one with the same primary key. Resolves to whether it
+   * was written, which is always the case without `ifNewer`.
+   */
+  async upsert(doc: Doc, options?: UpsertOptions<Doc>): Promise<boolean> {
+    return (await this.bulkUpsert([doc], options)) > 0;
   }
 
-  async bulkUpsert(docs: Doc[]): Promise<void> {
-    if (!docs.length) return;
+  /** Resolves to how many documents were written: all of them without `ifNewer`. */
+  async bulkUpsert(docs: Doc[], options?: UpsertOptions<Doc>): Promise<number> {
+    if (!docs.length) return 0;
+    const ifNewer = options?.ifNewer as string | undefined;
+    // Built first: a field that cannot be compared throws before anything is queued.
+    const sql = ifNewer
+      ? this.def.upsertSql({ onlyIf: this.def.notOlderCondition(ifNewer), returning: true })
+      : this.def.upsertSql();
     const batchParams: SqlValue[][] = [];
     const written: { key: string; raw: string }[] = [];
     const normalized: Doc[] = [];
@@ -412,16 +435,90 @@ export class Collection<Doc = any> {
       written.push({ key: String(doc[this.def.primaryPath]), raw });
       normalized.push(doc);
     }
-    await this.host.write(
-      this.op(
-        { kind: 'upsert', docs: normalized },
-        {
-          keys: this.def.hasComputed ? written.map((w) => w.key) : undefined,
-          statements: [{ sql: this.def.upsertSql(), batchParams }],
-          finish: () => ({ changes: this.changesFromWritten(written), value: undefined }),
-        }
-      )
+    return this.host.write<number>(
+      this.op(ifNewer ? { kind: 'upsert', docs: normalized, ifNewer } : { kind: 'upsert', docs: normalized }, {
+        keys: this.def.hasComputed ? written.map((w) => w.key) : undefined,
+        statements: [{ sql, batchParams }],
+        // With a condition, only the rows that came back were written.
+        finish: ifNewer
+          ? ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.length })
+          : () => ({ changes: this.changesFromWritten(written), value: written.length }),
+      })
     );
+  }
+
+  /**
+   * Reads the document, passes it to `fn` and stores what `fn` returns, without losing a write
+   * made in between: for a change `patch` and `update` cannot express, such as adding to an array.
+   *
+   *   await tasks.modify(id, (task) => task && { ...task, label_ids: [...task.label_ids, 3] });
+   *
+   * `fn` gets the stored document, or `null` when there is none, and returns the document to
+   * store, or `undefined` / `null` to leave things as they are (so `task && {...}` reads well).
+   * It must be synchronous, and may run more than once: the document is written only if it is
+   * still the one `fn` saw, and when another write got there first (another tab, a write issued in
+   * the same tick), it runs again on the new one. The document passed in is a fresh copy, so `fn`
+   * may change it and return it.
+   *
+   * Resolves to the stored document afterwards. Not available inside `db.batch`, whose writes are
+   * built before anything is read.
+   */
+  async modify(key: Key, fn: (doc: Doc | null) => Doc | null | undefined): Promise<Doc | null> {
+    const keyParam = this.def.keyParam(key);
+    for (let attempt = 0; attempt < MODIFY_ATTEMPTS; attempt++) {
+      const result = await this.host.write<{ doc: Doc | null } | typeof RETRY>(this.modifyOp(keyParam, fn));
+      if (result !== RETRY) return result.doc;
+    }
+    throw new SqliveError(
+      `collection ${this.def.name}: ${String(key)} kept changing while being modified, gave up after ${MODIFY_ATTEMPTS} tries`
+    );
+  }
+
+  private modifyOp(keyParam: string | number, fn: (doc: Doc | null) => Doc | null | undefined): WriteOp {
+    const docs: Doc[] = [];
+    let unchanged: { doc: Doc | null } | undefined;
+    return {
+      ...this.op({ kind: 'upsert', docs }, { finish: () => ({ value: undefined }) }),
+      // A prepared write: the database keeps it out of a transaction that already wrote this key.
+      tracked: true,
+      keys: [String(keyParam)],
+      prepare: {
+        reads: [{ sql: `SELECT ${this.data} AS d FROM ${this.table} WHERE ${this.pk} = ?`, params: [keyParam] }],
+        build: ([rows]) => {
+          // Built again when a failed group is retried one write at a time.
+          docs.length = 0;
+          unchanged = undefined;
+          const before: string | undefined = rows[0]?.d;
+          const next = fn(before === undefined ? null : JSON.parse(before));
+          if (next && typeof (next as any).then === 'function') {
+            throw new SqliveError('the modify callback must be synchronous');
+          }
+          if (next === undefined || next === null) {
+            // Parsed again: `fn` may have changed its copy before deciding to keep things as they are.
+            unchanged = { doc: before === undefined ? null : JSON.parse(before) };
+            return [];
+          }
+          const doc = this.def.normalizeDoc(next);
+          if (String(this.def.keyParam(doc[this.def.primaryPath])) !== String(keyParam)) {
+            throw new SqliveError(`collection ${this.def.name}: modify cannot change the primary key`);
+          }
+          docs.push(doc);
+          const raw = JSON.stringify(doc);
+          // Written only if the row is still what was read: absent, or holding the same document.
+          // Otherwise nothing comes back and the write is tried again on what is there now.
+          const onlyIf = before === undefined ? '0' : `${this.table}.${this.data} = ?`;
+          const params = this.def.upsertParams(doc, raw);
+          if (before !== undefined) params.push(before);
+          return [{ sql: this.def.upsertSql({ onlyIf, returning: true }), params }];
+        },
+      },
+      finish: ([rows]) => {
+        if (unchanged) return { value: unchanged };
+        if (!rows?.length) return { value: RETRY };
+        // From what was stored, not `fn`'s object, which the caller may still hold and change.
+        return { changes: this.changesFromRows(rows), value: { doc: JSON.parse(rows[0].d) } };
+      },
+    };
   }
 
   /** Shallow merge of `patch` into the stored document. Resolves to whether the document exists. */

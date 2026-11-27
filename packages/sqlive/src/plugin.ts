@@ -29,11 +29,11 @@ export type QueryEvent = {
 
 /**
  * What one write call asked for, before it runs: `beforeCommit` sees these. A patch or an update
- * is described by its arguments, not its result, which only the commit computes. Treat every
- * value as read-only.
+ * is described by its arguments, not its result, which only the commit computes. A `modify` is an
+ * upsert of the document its function returned. Treat every value as read-only.
  */
 export type PendingWrite = { collection: string } & (
-  | { kind: 'upsert'; docs: readonly any[] }
+  | { kind: 'upsert'; docs: readonly any[]; ifNewer?: string }
   | { kind: 'patch'; key: string | number; patch: Readonly<Record<string, unknown>> }
   | { kind: 'update'; query: Query; update: UpdateQuery }
   | { kind: 'remove'; keys: readonly (string | number)[] }

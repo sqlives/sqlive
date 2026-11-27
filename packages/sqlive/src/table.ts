@@ -1,5 +1,5 @@
 import type { CollectionSchema, FieldDef } from './schema';
-import { SqliveError } from './types';
+import { SqliveError, SqliveQueryError } from './types';
 import type { SqlStatement, SqlValue } from './types';
 
 /**
@@ -476,8 +476,13 @@ export class TableDef {
     return composite.fields.map((f) => doc[f]).join(composite.separator);
   }
 
-  /** `INSERT ... ON CONFLICT DO UPDATE`: a write replaces the whole document. */
-  upsertSql(): string {
+  /**
+   * `INSERT ... ON CONFLICT DO UPDATE`: a write replaces the whole document. With `onlyIf`, an
+   * existing row is replaced only when that condition holds (`excluded` is the incoming row); with
+   * `returning`, the rows actually written come back as `k` and `d`, which is how a caller learns
+   * which ones the condition skipped.
+   */
+  upsertSql(options: { onlyIf?: string; returning?: boolean } = {}): string {
     const fields = [this.primaryPath, ...this.columns.map((c) => c.name), DATA_COLUMN];
     const updates = fields
       .filter((f) => f !== this.primaryPath)
@@ -485,8 +490,33 @@ export class TableDef {
     return (
       `INSERT INTO ${quoteIdent(this.name)} (${fields.map(quoteIdent).join(', ')}) ` +
       `VALUES (${fields.map(() => '?').join(', ')}) ` +
-      `ON CONFLICT(${quoteIdent(this.primaryPath)}) DO UPDATE SET ${updates.join(', ')}`
+      `ON CONFLICT(${quoteIdent(this.primaryPath)}) DO UPDATE SET ${updates.join(', ')}` +
+      (options.onlyIf ? ` WHERE ${options.onlyIf}` : '') +
+      (options.returning ? ` RETURNING ${quoteIdent(this.primaryPath)} AS k, ${quoteIdent(DATA_COLUMN)} AS d` : '')
     );
+  }
+
+  /**
+   * The `onlyIf` of an upsert that must not replace a newer document: true unless the stored
+   * row's `path` is greater than the incoming one's. A missing value on either side does not
+   * block the write, as there is nothing to compare.
+   */
+  notOlderCondition(path: string): string {
+    const info = this.resolvePath(path);
+    const table = quoteIdent(this.name);
+    let stored: string;
+    let incoming: string;
+    if (info.kind === 'column') {
+      stored = `${table}.${quoteIdent(info.field)}`;
+      incoming = `excluded.${quoteIdent(info.field)}`;
+    } else if (info.kind === 'json') {
+      const literal = jsonPathLiteral(info.path);
+      stored = `json_extract(${table}.${quoteIdent(DATA_COLUMN)}, ${literal})`;
+      incoming = `json_extract(excluded.${quoteIdent(DATA_COLUMN)}, ${literal})`;
+    } else {
+      throw new SqliveQueryError(`ifNewer needs a field with one value, and ${path} is an array`);
+    }
+    return `NOT COALESCE(${stored} > ${incoming}, 0)`;
   }
 
   upsertParams(doc: any, raw: string): SqlValue[] {

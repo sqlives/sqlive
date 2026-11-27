@@ -323,6 +323,105 @@ describe('writes', () => {
     await expect(jobs.update({}, { $push: { x: 1 } } as any)).rejects.toThrow('not supported');
   });
 
+  it('upsert with ifNewer keeps a newer stored document', async () => {
+    const { tasks } = await open();
+    const live = tasks.live({ selector: { project_id: 1 }, sort: [{ id: 'asc' }] });
+    const seen: Task[][] = [];
+    const stop = live.subscribe((docs) => seen.push(docs));
+    const task = { ...makeTask(2, rng(1)), project_id: 1, updated_at: 100, title: 'v100' };
+    expect(await tasks.upsert(task, { ifNewer: 'updated_at' })).toBe(true);
+    // Older: skipped, and live queries are not told about it.
+    const emitted = seen.length;
+    expect(await tasks.upsert({ ...task, updated_at: 50, title: 'v50' }, { ifNewer: 'updated_at' })).toBe(false);
+    expect((await tasks.get(2))!.title).toBe('v100');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen.length).toBe(emitted);
+    // Equal and newer are written.
+    expect(await tasks.upsert({ ...task, title: 'again' }, { ifNewer: 'updated_at' })).toBe(true);
+    expect(await tasks.upsert({ ...task, updated_at: 200, title: 'v200' }, { ifNewer: 'updated_at' })).toBe(true);
+    expect(live.getSnapshot().map((d) => d.title)).toEqual(['v200']);
+
+    // A bulk upsert writes the ones that are not older, and says how many.
+    const others = [3, 4].map((id) => ({ ...makeTask(id, rng(id)), updated_at: 100 }));
+    await tasks.bulkUpsert(others);
+    const count = await tasks.bulkUpsert(
+      [
+        { ...task, updated_at: 150 },
+        { ...others[0], updated_at: 101, title: 'newer' },
+        { ...others[1], updated_at: 99, title: 'older' },
+        { ...makeTask(5, rng(5)), updated_at: 1 },
+      ],
+      { ifNewer: 'updated_at' }
+    );
+    expect(count).toBe(2);
+    expect((await tasks.findByIds([2, 3, 4, 5])).map((d) => d.updated_at)).toEqual([200, 101, 100, 1]);
+    stop();
+  });
+
+  it('ifNewer compares fields without a column, and a missing value never blocks', async () => {
+    const { tasks } = await open();
+    const task = { ...makeTask(1, rng(1)), milestone: { id: 5 } };
+    await tasks.upsert(task);
+    expect(await tasks.upsert({ ...task, milestone: { id: 4 } }, { ifNewer: 'milestone.id' })).toBe(false);
+    expect(await tasks.upsert({ ...task, milestone: { id: 6 } }, { ifNewer: 'milestone.id' })).toBe(true);
+    expect(await tasks.upsert({ ...task, milestone: undefined }, { ifNewer: 'milestone.id' })).toBe(true);
+    expect((await tasks.get(1))!.milestone).toBeUndefined();
+    await expect(tasks.upsert(task, { ifNewer: 'labels.id' })).rejects.toThrow('is an array');
+  });
+
+  it('modify reads, changes and writes a document without losing concurrent writes', async () => {
+    const { tasks } = await open();
+    await tasks.upsert({ ...makeTask(1, rng(1)), labels: [], unread: false });
+    const addLabel = (id: number) => tasks.modify(1, (task) => task && { ...task, labels: [...task.labels, { id }] });
+    // Issued in one tick, so they share commit windows: each one still builds on the last.
+    const results = await Promise.all([1, 2, 3, 4, 5].map(addLabel).concat([tasks.patch(1, { unread: true })] as any));
+    expect(results[4]).toMatchObject({ labels: [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }] });
+    const stored = (await tasks.get(1))!;
+    expect(stored.labels.map((l) => l.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(stored.unread).toBe(true);
+
+    // An upsert just before it in the same commit: modify reads again rather than undo it.
+    const [, afterUpsert] = await Promise.all([
+      tasks.upsert({ ...stored, status: 'done' }),
+      tasks.modify(1, (task) => task && { ...task, labels: [] }),
+    ]);
+    expect([afterUpsert!.status, afterUpsert!.labels]).toEqual(['done', []]);
+
+    // A change in place is fine: the document passed in is a copy.
+    await tasks.modify(1, (task) => {
+      task!.title = 'Edited';
+      return task!;
+    });
+    expect((await tasks.get(1))!.title).toBe('Edited');
+
+    // `undefined` leaves it alone, and resolves to what is stored.
+    const kept = await tasks.modify(1, (task) => {
+      task!.title = 'Not kept';
+      return undefined;
+    });
+    expect(kept!.title).toBe('Edited');
+    expect((await tasks.get(1))!.title).toBe('Edited');
+
+    // A missing document comes in as null and can be created.
+    expect(await tasks.modify(9, (task) => task ?? undefined)).toBeNull();
+    const created = await tasks.modify(9, (task) => task ?? { ...makeTask(9, rng(9)), title: 'Created' });
+    expect(created!.title).toBe('Created');
+    expect(await tasks.count()).toBe(2);
+
+    await expect(tasks.modify(1, (task) => ({ ...task!, id: 2 }))).rejects.toThrow('primary key');
+    await expect(tasks.modify(1, (async (task: Task) => task) as any)).rejects.toThrow('synchronous');
+    expect((await tasks.get(1))!.title).toBe('Edited');
+  });
+
+  it('modify keeps computed columns current', async () => {
+    const { db } = await open();
+    const contacts = db.collection('contacts');
+    await contacts.upsert({ id: 1, name: 'Ann', visits: 0, tags: [] } as any);
+    await Promise.all([1, 2, 3].map(() => contacts.modify(1, (c: any) => ({ ...c, visits: c.visits + 1 }))));
+    await contacts.modify(1, (c: any) => ({ ...c, name: '  BOB ', tags: ['x'] }));
+    expect(await contacts.find({ selector: { name_key: 'bob' } })).toMatchObject([{ visits: 3, tags: ['x'] }]);
+  });
+
   it('removes by key and by query', async () => {
     const { tasks } = await open();
     const random = rng(7);
