@@ -1,10 +1,11 @@
 # Schema
 
 A collection is declared with `defineCollection`. The document type comes from `fields`, so
-selectors, sorts and patches are type-checked.
+selectors, sorts and writes are type-checked.
 
 ```ts
 import { defineCollection, t } from 'sqlive';
+import type { DocOf } from 'sqlive';
 
 export const tasks = defineCollection({
   version: 1,
@@ -26,32 +27,135 @@ export const tasks = defineCollection({
     { path: 'label_ids', multi: true, orderBy: ['project_id', 'archived', 'updated_at'] },
   ],
 });
+
+export type Task = DocOf<typeof tasks>;
+```
+
+The other pages of this guide use this collection.
+
+## defineCollection
+
+| Option       | Default | What                                                                       |
+| ------------ | ------- | -------------------------------------------------------------------------- |
+| `fields`     |         | The fields of a document, built with [`t`](#field-types)                   |
+| `primaryKey` |         | The field that identifies a document: a required `t.int()` or `t.string()` |
+| `indexes`    | `[]`    | The [indexes](#indexes) to keep                                            |
+| `version`    | `0`     | Bump it when stored data must be rebuilt, see [Versions](#versions)        |
+
+Pass the collections to `createDatabase` under the names they are reached by:
+
+```ts
+const db = await createDatabase({ driver, collections: { tasks, comments } });
+db.collection('tasks'); // typed as Collection<Task>
+```
+
+### primaryKey
+
+An integer primary key is the table's rowid: the cheapest key there is, with no index of its own.
+A string key gets a unique index. Either way, it is also the last tie-break of every sort.
+
+```ts
+defineCollection({ fields: { id: t.int(), ... }, primaryKey: 'id' }); // rowid
+defineCollection({ fields: { key: t.string(), ... }, primaryKey: 'key' }); // TEXT UNIQUE
 ```
 
 ## Field types
 
-| Builder                  | Type                           |
-| ------------------------ | ------------------------------ |
-| `t.string()`             | `string`                       |
-| `t.string<'a' \| 'b'>()` | a string union                 |
-| `t.int()`, `t.float()`   | `number`                       |
-| `t.boolean()`            | `boolean`                      |
-| `t.array(item)`          | `item[]`                       |
-| `t.object({ ... })`      | an object with typed members   |
-| `t.json<T>()`            | anything JSON holds, typed `T` |
-| `t.computed(type, fn)`   | derived on write, see below    |
+### t.string
 
-Every builder has:
+A string. With a type argument, a union of strings.
 
-- `.nullable()`: the value may be `null`.
-- `.optional()`: the key may be missing.
-- `.column()`: keep a real column for this scalar even though no index needs one. Use it for a
-  field that is filtered on often but not worth an index.
+```ts
+title: t.string(),
+status: t.string<'open' | 'in_progress' | 'done'>(),
+```
+
+### t.int and t.float
+
+A number. `int` is stored as an integer in its column, `float` as a real; in the document both are
+plain JSON numbers.
+
+```ts
+updated_at: t.int(),
+score: t.float(),
+```
+
+### t.boolean
+
+`true` or `false`. In a column it is stored as `1` or `0`; selectors take `true` and `false`.
+
+```ts
+archived: t.boolean(),
+```
+
+### t.array
+
+An array of one item type. An array field can be queried by element (`{ label_ids: 3 }`) and
+indexed with a [`multi` index](#array-indexes).
+
+```ts
+label_ids: t.array(t.int()),
+labels: t.array(t.object({ id: t.int(), name: t.string() })),
+```
+
+### t.object
+
+An object with typed members. Its members can be reached with dotted paths in selectors, sorts and
+indexes: `'assignee.id'`.
+
+```ts
+assignee: t.object({ id: t.int(), name: t.string() }).nullable(),
+```
+
+### t.json
+
+Anything JSON can hold, typed by its argument and not checked further. For data the app reads but
+does not query on.
+
+```ts
+meta: t.json<{ source?: string; raw?: unknown }>().optional(),
+```
+
+### t.computed
+
+A value derived from the document on every write, for indexing on something the document does not
+hold as a plain field. See [Computed fields](#computed-fields).
+
+```ts
+title_key: t.computed(t.string(), (doc: { title: string }) => doc.title.trim().toLowerCase()),
+```
+
+## Modifiers
+
+### .nullable()
+
+The value may be `null`.
+
+```ts
+assignee: t.object({ id: t.int() }).nullable(), // { id: 7 } or null
+```
+
+### .optional()
+
+The key may be missing from the document.
+
+```ts
+meta: t.json<Record<string, string>>().optional(), // the type is `meta?: ...`
+```
+
+### .column()
+
+Keeps a real column for a scalar even though no index needs one. For a field that is filtered on
+often but is not worth an index: the filter reads the column instead of the JSON.
+
+```ts
+priority: t.int().column(),
+```
 
 ## Where fields are stored
 
-A document is always stored whole, as JSON, and reading it is one column and one `JSON.parse`.
-A field also gets a column of its own only when SQL needs it:
+A document is always stored whole, as JSON, and reading it is one column and one `JSON.parse`. A
+field also gets a column of its own only when SQL needs one:
 
 | Field                                         | Stored                                       |
 | --------------------------------------------- | -------------------------------------------- |
@@ -62,22 +166,56 @@ A field also gets a column of its own only when SQL needs it:
 | An array with a `multi` index                 | A side table, one row per element            |
 | Anything else                                 | The JSON only; still queryable, by a scan    |
 
-So a field that is only displayed costs nothing beyond its bytes in the document. An integer
-primary key is the table's rowid, which saves an index.
+So a field that is only displayed costs nothing beyond its bytes in the document.
 
 ## Indexes
 
-- `['project_id', 'updated_at']`: an ordinary index over those fields, in order. The primary key is
-  appended when it is not already last.
-- A field can be a path into an object: `'assignee.id'`. The value at that path gets a column of
-  its own.
-- `{ path: 'assignee.id' }` is the same as `['assignee.id']`.
-- `{ path: 'label_ids', multi: true }` indexes the elements of an array. For an array of objects
-  the path names the member: `'labels.id'`.
-- `orderBy` on a `multi` index also stores those fields, so "has label 3, newest first, 50 rows"
-  reads 50 index entries however common the label is. It costs one index entry per element,
-  rewritten whenever an `orderBy` field changes; leave it out for arrays that are not shown as a
-  sorted, limited list. `orderBy` fields must always hold a value.
+Each entry of `indexes` is one SQLite index. The primary key is appended to every index when it is
+not already last, so an index also serves the tie-break of a sort.
+
+### Fields
+
+A list of fields, in order: the equality fields of a list first, its sort field last.
+
+```ts
+indexes: [['project_id', 'archived', 'updated_at']];
+// serves: { project_id: 1, archived: false }, sorted by updated_at
+```
+
+### Paths
+
+A field of an index can be a path into an object. The value at that path gets a column of its own,
+kept current on every write.
+
+```ts
+indexes: [['project_id', 'assignee.id', 'updated_at']];
+// serves: { project_id: 1, 'assignee.id': 7 }, sorted by updated_at
+```
+
+`{ path: 'assignee.id' }` is the same as `['assignee.id']`.
+
+### Array indexes
+
+`multi: true` indexes the elements of an array: a side table with one row per element. For an array
+of objects, the path names the member.
+
+```ts
+indexes: [
+  { path: 'label_ids', multi: true }, // serves { label_ids: 3 }
+  { path: 'labels.id', multi: true }, // serves { 'labels.id': 3 }
+];
+```
+
+`orderBy` also stores those fields in the side table, so "has label 3, newest first, 50 rows"
+reads 50 index entries however common the label is:
+
+```ts
+indexes: [{ path: 'label_ids', multi: true, orderBy: ['project_id', 'archived', 'updated_at'] }];
+// serves: { project_id: 1, archived: false, label_ids: 3 }, sorted by updated_at, limit 50
+```
+
+It costs one index entry per element, rewritten whenever an `orderBy` field changes; leave it out
+for arrays that are not shown as a sorted, limited list. `orderBy` fields must always hold a value.
 
 See [Indexes and storage](./indexes) for how queries use them.
 
@@ -87,26 +225,67 @@ A computed field is derived from the document on every write, for indexing on so
 document does not hold as a plain field:
 
 ```ts
-fields: {
-  // ...
-  tags: t.array(t.object({ id: t.int(), name: t.string() })),
-  tag_ids: t.computed(t.array(t.int()), (doc) => doc.tags.map((tag) => tag.id)),
-},
-indexes: [{ path: 'tag_ids', multi: true }],
+export const tasks = defineCollection({
+  fields: {
+    // ...
+    tags: t.array(t.object({ id: t.int(), name: t.string() })),
+    tag_ids: t.computed(t.array(t.int()), (doc: { tags: { id: number }[] }) => doc.tags.map((tag) => tag.id)),
+  },
+  primaryKey: 'id',
+  indexes: [{ path: 'tag_ids', multi: true }],
+});
+
+const col = db.collection('tasks');
+await col.upsert({ ...task, tags: [{ id: 3, name: 'bug' }] }); // no tag_ids passed
+await col.find({ selector: { tag_ids: 3 } });
 ```
 
-The app writes `tags` once and queries `{ tag_ids: 3 }`. The function must be pure and
-synchronous. Its result lives in a column, not in the document, so it never comes back from a
-read. Changing the function changes what is stored: bump the collection's `version`.
+- The function must be pure and synchronous.
+- Its result lives in a column, not in the document, so it never comes back from a read.
+- Changing the function changes what is stored: bump the collection's `version`.
 
 ## Versions
 
-`version` (default 0) says when stored data must be rebuilt for a reason the layout does not show,
-such as a changed computed field. Added or removed indexes and columns are detected without it.
+`version` says when stored data must be rebuilt for a reason the layout does not show, such as a
+changed computed field. Added or removed indexes and columns are detected without it.
+
+```ts
+defineCollection({ version: 2, fields, primaryKey: 'id', indexes });
+```
+
 Without plugins, a collection whose stored layout or version no longer matches is created again,
-empty. The [`migration` plugin](./plugins#migration) keeps the data instead.
+empty. The [`migration` plugin](./plugins#migration) keeps the data instead, and runs a step per
+version.
 
-## Coming from RxDB
+## fromJsonSchema
 
-`fromJsonSchema()` turns an RxDB-style JSON schema into a collection schema, so an existing schema
-does not have to be rewritten by hand.
+Turns an RxDB-style JSON schema into a collection schema, so an existing schema does not have to be
+rewritten by hand. `indexes`, `primaryKey` (including a composite key) and `version` are taken over.
+
+```ts
+import { fromJsonSchema } from 'sqlive';
+
+export const jobs = fromJsonSchema({
+  version: 0,
+  primaryKey: 'id',
+  type: 'object',
+  properties: {
+    id: { type: 'string', maxLength: 64 },
+    name: { type: 'string' },
+    run_at: { type: 'integer' },
+    args: { type: 'object' },
+  },
+  required: ['id', 'name'],
+  indexes: [['name', 'run_at']],
+});
+```
+
+| Option    | Default   | What                                                                                   |
+| --------- | --------- | -------------------------------------------------------------------------------------- |
+| `columns` | `indexed` | `indexed` keeps a column only for indexed fields; `all` for every top-level scalar too |
+
+```ts
+fromJsonSchema(schema, { columns: 'all' });
+```
+
+The document type is `any` unless given: `fromJsonSchema<Job>(schema)`.

@@ -1,6 +1,7 @@
 # Plugins
 
-Plugins are passed per database. A database without them pays nothing for them.
+Plugins are passed per database. A database without them pays nothing for them: no call and no
+allocation on the read or write path.
 
 ```ts
 import { devtools, migration, optimizer } from 'sqlive/plugins';
@@ -8,24 +9,64 @@ import { devtools, migration, optimizer } from 'sqlive/plugins';
 const db = await createDatabase({
   driver,
   collections: { tasks },
-  plugins: [
-    migration({ collections: { tasks: { steps: { 2: (doc) => ({ ...doc, starred: false }) } } } }),
-    optimizer(),
-    ...(import.meta.env.DEV ? [devtools()] : []),
-  ],
+  plugins: [migration(), optimizer(), ...(import.meta.env.DEV ? [devtools()] : [])],
 });
 ```
 
+| Plugin                        | Does                                                            |
+| ----------------------------- | --------------------------------------------------------------- |
+| [`migration()`](#migration)   | Keeps the data when a schema changes                            |
+| [`optimizer()`](#optimizer)   | Picks the condition that drives a page from SQLite's statistics |
+| [`devtools()`](#devtools)     | Warns about queries that scan a table or sort every match       |
+| [Your own](#writing-a-plugin) | Hooks on open, schema changes, queries and commits              |
+
 ## migration
 
-Keeps data when a schema changes.
+Keeps the data when a schema changes. Without it, a collection whose stored layout no longer
+matches its schema is dropped and created again, empty: fine for a cache of a server, not for
+anything else.
 
-- Added or removed indexes and columns are applied with SQL alone, without reading documents into
-  JavaScript.
-- Anything else (a new `version`) rewrites the collection through the `steps` of each version, in
-  batches, in one transaction: if a step throws, nothing changes.
+```ts
+migration({
+  collections: {
+    tasks: {
+      steps: {
+        // version 1 → 2: every task gets `starred`
+        2: (doc) => ({ ...doc, starred: false }),
+        // version 2 → 3: drop archived tasks, rename `owner` to `assignee`
+        3: (doc) => (doc.archived ? null : { ...omit(doc, 'owner'), assignee: doc.owner }),
+      },
+    },
+    search_cache: { onMismatch: 'rebuild' },
+  },
+  onProgress: ({ collection, done, total }) => setProgress(collection, done / total),
+});
+```
 
-Per collection, `onMismatch` says what to do when the stored layout differs from the schema:
+What happens on a mismatch depends on what changed:
+
+- **Indexes or columns added or removed:** applied with SQL alone, without reading documents into
+  JavaScript. A new index is filled from the stored rows.
+- **A new `version`:** the collection is rewritten through the `steps` of each version past the
+  stored one, in batches, inside one transaction. If a step throws, nothing changes and the
+  database does not open.
+
+### Options
+
+| Option        | Default | What                                                                                   |
+| ------------- | ------- | -------------------------------------------------------------------------------------- |
+| `collections` | `{}`    | Per collection: `onMismatch` and `steps`. Collections not listed migrate with no steps |
+| `batchSize`   | `5000`  | Documents read per round trip while rewriting                                          |
+| `onProgress`  |         | Called as a rewrite progresses: `{ collection, done, total }`                          |
+| `dropRemoved` | `false` | Drop the tables of collections the schema no longer declares                           |
+
+### steps
+
+`steps[n]` turns a document of version `n - 1` into one of version `n`. A version without a step
+keeps its documents as they are. Return `null` to drop the document. Steps run in order, so a
+database three versions behind runs three steps per document.
+
+### onMismatch
 
 | Value       | What                                                                |
 | ----------- | ------------------------------------------------------------------- |
@@ -33,26 +74,115 @@ Per collection, `onMismatch` says what to do when the stored layout differs from
 | `'rebuild'` | Drop the stored rows and start empty. For data that is only a cache |
 | `'error'`   | Refuse to open                                                      |
 
-`onProgress` reports long rewrites; `dropRemoved` removes tables of collections the schema no
-longer declares.
+### dropRemoved
 
-::: warning Without this plugin
-A collection whose stored layout no longer matches its schema is dropped and created again, empty.
-That suits data that is only a cache of a server; anything else needs `migration()`.
-:::
+A collection taken out of the schema keeps its table in the file until this is set. It is off by
+default, because a collection left out by mistake would lose its data. Only tables sqlive created
+are dropped.
+
+```ts
+migration({ dropRemoved: true });
+```
 
 ## optimizer
 
-When several conditions could drive a sorted page, picks the most selective one from SQLite's
-statistics. It runs `ANALYZE` on open when statistics are missing, and `PRAGMA optimize` on close.
+When several conditions of a query could each drive a sorted page (a label with a `multi` index and
+a status with an index of its own, say), the one listed first in the selector does by default.
+That is the right choice only when it is also the rarer one. The optimizer picks the condition
+whose values cover the fewest rows, from SQLite's statistics.
+
+```ts
+const opt = optimizer({ analysisLimit: 1000 });
+const db = await createDatabase({ driver, collections, plugins: [opt] });
+
+// After a large import, refresh the statistics now instead of at the next open:
+await tasks.bulkUpsert(hugeImport);
+await opt.refresh();
+```
+
+| Option            | Default | What                                                                           |
+| ----------------- | ------- | ------------------------------------------------------------------------------ |
+| `analysisLimit`   | `1000`  | Rows `ANALYZE` reads per index. Rough statistics are enough; 0 reads every row |
+| `optimizeOnClose` | `true`  | Run `PRAGMA optimize` while closing, to refresh statistics that grew stale     |
+
+It runs `ANALYZE` on open when statistics are missing. `explain(query).driver` shows which
+condition it picked, and `opt.estimate(candidate)` how many rows it expects that condition to read.
 
 ## devtools
 
-Explains every distinct query once and warns when SQLite would scan a whole table or sort every
-match. Meant for development builds.
+Explains every distinct query the app runs, once, and warns when SQLite would scan a whole table or
+sort every match: the two usual reasons a list that was quick with test data gets slow with real
+data. The fix is nearly always an index; the warning says which step needs one.
+
+```ts
+devtools(); // console.warn
+
+devtools({
+  onWarning: (report) =>
+    reportToDevServer({ collection: report.collection, sql: report.statement.sql, warnings: report.warnings }),
+});
+```
+
+| Option          | Default        | What                                                       |
+| --------------- | -------------- | ---------------------------------------------------------- |
+| `onWarning`     | `console.warn` | Called once per distinct statement whose plan has warnings |
+| `maxStatements` | `500`          | Distinct statements remembered, so each is explained once  |
+
+A report has the query's `collection`, `kind` (`find`, `live`, `count`), `statement`, `plan` and
+`warnings`. Meant for development builds: each new statement costs an extra round trip.
 
 ## Writing a plugin
 
-A plugin is an object with hooks: on open, on a schema mismatch, when a query is compiled, before
-and after a commit. The hook types are exported from `sqlive` (`Plugin`, `SchemaMismatch`,
-`QueryEvent`, `PendingWrite`).
+A plugin is an object with a `name` and any of these hooks:
+
+| Hook               | Called                                                         | For                          |
+| ------------------ | -------------------------------------------------------------- | ---------------------------- |
+| `onSchemaMismatch` | While opening, per collection whose stored layout differs      | migrations                   |
+| `onOpen`           | Once the tables match the schemas                              | setup, cleanup of old tables |
+| `beforeCommit`     | With the writes of a transaction, right before it is sent      | validation, permissions      |
+| `afterCommit`      | After a commit, with each changed document's final state       | logs, counters, sync queues  |
+| `chooseDriver`     | While compiling a query that several conditions could drive    | query planning               |
+| `onQuery`          | With every query compiled (once per `live()`, once per `find`) | inspection                   |
+| `onClose`          | While closing, after the last write                            | statistics, flushing         |
+
+The types are exported from `sqlive`: `Plugin`, `PendingWrite`, `SchemaMismatch`, `QueryEvent`.
+
+### Example: validation
+
+`beforeCommit` sees what each call asked for. Throwing rejects that call (or that whole
+`db.batch`), and nothing of it is written; other writes sharing the commit go ahead.
+
+```ts
+import type { Plugin } from 'sqlive';
+
+const noEmptyTitles: Plugin = {
+  name: 'no-empty-titles',
+  beforeCommit(writes) {
+    for (const write of writes) {
+      if (write.collection !== 'tasks' || write.kind !== 'upsert') continue;
+      if (write.docs.some((task) => !task.title.trim())) throw new Error('a task needs a title');
+    }
+  },
+};
+```
+
+A `PendingWrite` has a `kind` (`upsert`, `patch`, `update`, `remove`, `removeWhere`) and the
+arguments of the call. A `modify` arrives as an `upsert` of the document its function returned.
+
+### Example: an outbox
+
+`afterCommit` sees only what was committed, once. Each document is its final state after the
+transaction, or `null` when it was removed.
+
+```ts
+const outbox: Plugin = {
+  name: 'outbox',
+  afterCommit(changes) {
+    changes.get('tasks')?.forEach((change, key) => {
+      queue.push({ key, deleted: change === null, doc: change?.doc });
+    });
+  },
+};
+```
+
+Treat the documents as read-only: live queries share them.
