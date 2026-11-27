@@ -2,21 +2,23 @@
 
 `sqlive/web` runs SQLite compiled to WebAssembly (`@sqlite.org/sqlite-wasm`) in a Web Worker and
 stores the database in the Origin Private File System (OPFS), through SQLite's `opfs-sahpool` VFS.
+Every call goes to the worker, so SQLite never runs on the main thread.
 
 ```bash
 npm install sqlive @sqlite.org/sqlite-wasm
 ```
 
 ```ts
-// db.worker.ts
+// db.worker.ts: the whole worker
 import 'sqlive/web/worker';
 ```
 
 ```ts
+// db.ts
 import { createDatabase } from 'sqlive';
 import { webDriver } from 'sqlive/web';
 
-const db = await createDatabase({
+export const db = await createDatabase({
   driver: webDriver({
     worker: () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
     fileName: 'app.sqlite3',
@@ -25,18 +27,72 @@ const db = await createDatabase({
 });
 ```
 
-Every call goes to the worker, so SQLite never runs on the main thread.
-
 ## Options
 
-| Option       | Default  | What                                                                                    |
-| ------------ | -------- | --------------------------------------------------------------------------------------- |
-| `worker`     |          | A function that starts the worker, or a started `Worker` (one tab only, see below)      |
-| `fileName`   |          | Name of the database file inside OPFS                                                   |
-| `persistent` | `true`   | `false` keeps the database in memory                                                    |
-| `vfsName`    | `sqlive` | Name of the OPFS pool. One per app                                                      |
-| `lockWaitMs` | `3000`   | How long to keep retrying while another worker still holds the pool, as during a reload |
-| `multiTab`   | `true`   | With `worker` as a function: share the database between tabs                            |
+| Option                      | Default  | What                                                         |
+| --------------------------- | -------- | ------------------------------------------------------------ |
+| [`worker`](#worker)         |          | A function that starts the worker, or a started `Worker`     |
+| [`fileName`](#filename)     |          | Name of the database file inside OPFS                        |
+| [`persistent`](#persistent) | `true`   | `false` keeps the database in memory                         |
+| [`vfsName`](#vfsname)       | `sqlive` | Name of the OPFS pool. One per app                           |
+| [`lockWaitMs`](#lockwaitms) | `3000`   | How long to retry while another worker still holds the pool  |
+| [`multiTab`](#multitab)     | `true`   | With `worker` as a function: share the database between tabs |
+
+### worker
+
+The worker that runs SQLite: a file whose only line is `import 'sqlive/web/worker'`.
+
+```ts
+// A function: only the tab that holds the database starts it. Needed for several tabs.
+worker: () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
+
+// A started worker: this tab only (see multiTab).
+worker: new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
+```
+
+`new URL(..., import.meta.url)` is how Vite, webpack 5 and most bundlers find and bundle a worker
+file.
+
+### fileName
+
+The name of the database file inside the pool. Two databases of one app are two names:
+
+```ts
+webDriver({ worker, fileName: `user-${userId}.sqlite3` });
+```
+
+### persistent
+
+`false` keeps the database in memory: gone on reload. For tests in a browser, or a session that
+should leave nothing behind.
+
+```ts
+webDriver({ worker, fileName: 'scratch.sqlite3', persistent: false });
+```
+
+### vfsName
+
+The name of the OPFS pool, a directory in OPFS that holds the database files. Tabs of one origin
+share it. Keep the default unless two independent apps share an origin.
+
+### lockWaitMs
+
+A reload starts a new worker while the old one may still hold the pool for a moment. The driver
+retries for this long before it gives up and opens in memory.
+
+```ts
+webDriver({ worker, fileName: 'app.sqlite3', lockWaitMs: 5000 });
+```
+
+### multiTab
+
+On by default when `worker` is a function: the tabs of the app share one database, see
+[Several tabs](#several-tabs). `false` keeps it to one tab; a second tab then cannot get the pool
+and opens in memory.
+
+```ts
+webDriver({ worker, fileName: 'app.sqlite3', multiTab: false });
+```
 
 ## Requirements
 
@@ -44,7 +100,13 @@ Every call goes to the worker, so SQLite never runs on the main thread.
 - **No cross-origin isolation needed.** `opfs-sahpool` does not use `SharedArrayBuffer`, so the page
   needs no COOP/COEP headers and can be served from any static host, GitHub Pages included.
 - Where OPFS is missing (an old browser, some private windows), the database opens in memory.
-  `driver.info.fallbackReason` says why.
+
+To find out which happened, read the driver's name:
+
+```ts
+db.driver.name; // 'wasm:opfs-sahpool', or 'wasm:memory' when it fell back
+(db.driver as WorkerSqlDriver | TabsSqlDriver).info?.fallbackReason; // why it fell back
+```
 
 ## Several tabs
 
@@ -69,20 +131,29 @@ What to know:
   committed. Reads in flight are sent again to the next leader.
 - Calls made while there is no leader wait for one.
 - `db.destroy()` works only in the leader tab.
-- `TabsSqlDriver` (from `sqlive/web`) is the driver behind this; its `role` and `onRoleChange` say
-  whether a tab is the leader.
 
-To keep the database to one tab, pass a started `Worker` instead of a function, or `multiTab: false`.
-A second tab then cannot get the pool and opens in memory.
+### Which tab holds the database
+
+`TabsSqlDriver` is the driver behind this. Its `role` and `onRoleChange` say whether this tab is the
+leader, for example to run background work in one tab only:
+
+```ts
+import { TabsSqlDriver } from 'sqlive/web';
+
+const driver = db.driver;
+if (driver instanceof TabsSqlDriver) {
+  if (driver.role === 'leader') startBackgroundSync();
+  driver.onRoleChange = (role) => role === 'leader' && startBackgroundSync();
+}
+```
 
 ## Reloads
 
-A reload starts a new worker while the old one may still hold the pool for a moment. The driver
-retries for `lockWaitMs`. Terminating the worker on `pagehide` gives the pool back sooner:
+A reload starts a new worker while the old one may still hold the pool for a moment; the driver
+retries for [`lockWaitMs`](#lockwaitms). Terminating the worker on `pagehide` gives the pool back
+sooner. The multi-tab driver does this for you; with a started worker, do it yourself:
 
 ```ts
 const worker = new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' });
 addEventListener('pagehide', () => worker.terminate());
 ```
-
-The multi-tab driver does this for you.

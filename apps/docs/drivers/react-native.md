@@ -22,15 +22,21 @@ The app opens the op-sqlite database itself, so where the file lives, the backen
 SQLCipher) and the encryption key stay its own choice. The driver takes that database over: give
 it a database nothing else writes to.
 
+```ts
+// An encrypted database in the app's documents folder, with op-sqlite's SQLCipher build:
+const raw = open({ name: 'app.db', location: documentsPath, encryptionKey: key });
+const driver = new OpSqliteDriver(raw);
+```
+
 ## Options
 
-| Option         | Default | What                                                                                                     |
-| -------------- | ------- | -------------------------------------------------------------------------------------------------------- |
-| `sync`         | `false` | Run every call on the JS thread with op-sqlite's synchronous API                                         |
-| `yieldAfterMs` | `8`     | Sync mode: hand the JS thread back after this long of SQLite work in a row; `false` never does           |
-| `wal`          | `true`  | Set `journal_mode=WAL` and `synchronous=NORMAL` on open: no fsync per commit, reads don't wait on writes |
+| Option                          | Default | What                                                              |
+| ------------------------------- | ------- | ----------------------------------------------------------------- |
+| [`sync`](#sync)                 | `false` | Run every call on the JS thread with op-sqlite's synchronous API  |
+| [`yieldAfterMs`](#yieldafterms) | `8`     | Sync mode: give the JS thread back after this long of SQLite work |
+| [`wal`](#wal)                   | `true`  | Set `journal_mode=WAL` and `synchronous=NORMAL` on open           |
 
-## Async or sync
+### sync
 
 **Async (default).** Each statement goes to op-sqlite's database thread, and the JS thread stays
 free while SQLite works. A write transaction costs one thread hop per statement.
@@ -39,10 +45,22 @@ free while SQLite works. A write transaction costs one thread hop per statement.
 with no hops, and the statements of a bulk write are prepared once and reused. Writes commit
 sooner, but the JS thread waits while SQLite runs.
 
+```ts
+new OpSqliteDriver(open({ name: 'app.db' }), { sync: true });
+```
+
+### yieldAfterMs
+
 To keep a bulk write from freezing the screen, sync mode gives the JS thread back (one
 `setTimeout(0)`) once SQLite has held it for `yieldAfterMs` without a break: between statements,
 or every 64 rows of a batch. A transaction stays open across the break and later calls wait for
-it, so it still commits as a whole.
+it, so it still commits as a whole. `false` never gives it back: the fastest, and the screen
+freezes for as long as a call runs.
+
+```ts
+new OpSqliteDriver(raw, { sync: true, yieldAfterMs: 16 }); // at most a frame at a time
+new OpSqliteDriver(raw, { sync: true, yieldAfterMs: false }); // a migration screen, say
+```
 
 Measured on an iOS simulator, seeding 100k rows:
 
@@ -57,6 +75,19 @@ its result late.
 
 So sync suits apps whose queries all use an index and stay small; async is the safe default when
 that is not known. Measure both on a device before choosing.
+
+### wal
+
+On open, the driver sets `journal_mode=WAL` and `synchronous=NORMAL`: a commit does not wait for
+an fsync, and reads do not wait on writes. If the device loses power, the last commits can be lost,
+but the database is never corrupted. `false` leaves the database's journal settings alone, for
+an app that sets its own.
+
+```ts
+const raw = open({ name: 'app.db' });
+raw.executeSync('PRAGMA journal_mode = DELETE');
+new OpSqliteDriver(raw, { wal: false });
+```
 
 ## Checking on a device
 
