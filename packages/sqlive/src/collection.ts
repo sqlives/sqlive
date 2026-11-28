@@ -8,6 +8,8 @@ import type { PendingWrite, QueryEvent } from './plugin';
 import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
 import type { ColumnDef, TableDef } from './table';
 import { SqliveError, SqliveQueryError } from './types';
+import { compileSearch, searchHits } from './searchQuery';
+import type { SearchHit, SearchOptions } from './searchQuery';
 import { WindowQuery } from './window';
 import type { WindowOptions } from './window';
 import type { ChangedDoc, ChangeMap, Query, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
@@ -292,7 +294,7 @@ export class Collection<Doc = any> {
     op: Omit<WriteOp, 'collection' | 'tracked' | 'request'>
   ): WriteOp {
     const collection = this.def.name;
-    return { collection, tracked: this.def.hasComputed, request: { collection, ...request } as PendingWrite, ...op };
+    return { collection, tracked: this.def.tracked, request: { collection, ...request } as PendingWrite, ...op };
   }
 
   // ------------------------------------------------------------------ reads
@@ -400,6 +402,24 @@ export class Collection<Doc = any> {
   }
 
   /**
+   * Full-text search over the fields the schema lists under `search`.
+   *
+   *   const hits = await inboxes.search('cuong 0912', { limit: 20 });
+   *   hits[0].fields; // ['name', 'phone']
+   *   snippet(hits[0].doc.name, hits[0].ranges.name);
+   *
+   * Accents and case are ignored on both sides (`đ` is `d`). Each typed word matches the start of
+   * a word, in any order; substring fields also match any run of 3 or more characters. Not live:
+   * search again when the text changes.
+   */
+  async search(text: string, options: SearchOptions<Doc> = {}): Promise<SearchHit<Doc>[]> {
+    const choose = this.host.chooseDriver;
+    const compiled = compileSearch(this.def, text, options, choose ? { chooseDriver: (c) => choose(this.def, c) } : {});
+    if (!compiled) return [];
+    return searchHits<Doc>(this.def, compiled, await this.host.read(compiled.statement));
+  }
+
+  /**
    * A live window over a sorted query, for a virtualised list: it pages by cursor and keeps only
    * the pages on screen live. See `WindowQuery`.
    */
@@ -437,7 +457,7 @@ export class Collection<Doc = any> {
     }
     return this.host.write<number>(
       this.op(ifNewer ? { kind: 'upsert', docs: normalized, ifNewer } : { kind: 'upsert', docs: normalized }, {
-        keys: this.def.hasComputed ? written.map((w) => w.key) : undefined,
+        keys: this.def.tracked ? written.map((w) => w.key) : undefined,
         statements: [{ sql, batchParams }],
         // With a condition, only the rows that came back were written.
         finish: ifNewer
@@ -567,6 +587,7 @@ export class Collection<Doc = any> {
     const sets = [`${this.data} = ${jsonSet}`, ...columnSets];
     return this.host.write<boolean>(
       this.op(request, {
+        keys: [String(keyParam)],
         statements: [
           {
             sql: `UPDATE ${this.table} SET ${sets.join(', ')} WHERE ${this.pk} = ? RETURNING ${this.pk} AS k, ${this.data} AS d`,
@@ -590,10 +611,14 @@ export class Collection<Doc = any> {
       }
     });
     if (!Object.keys(ops).some((op) => Object.keys(ops[op] || {}).length)) return [];
-    if (this.def.hasComputed) {
+    // Search text is normalised in JavaScript, so an update that reaches it cannot be done in SQL.
+    const reachesSearch = Object.keys(ops).some((op) =>
+      Object.keys(ops[op] || {}).some((path) => this.def.columnsOf(path.split('.')[0]).some((column) => column.search))
+    );
+    if (this.def.hasComputed || reachesSearch) {
       let written: { key: string; raw: string }[] = [];
-      return this.host.write<Doc[]>(
-        this.op(
+      return this.host.write<Doc[]>({
+        ...this.op(
           { kind: 'update', query, update: ops },
           {
             prepare: {
@@ -614,8 +639,10 @@ export class Collection<Doc = any> {
               value: written.map((w) => JSON.parse(w.raw)),
             }),
           }
-        )
-      );
+        ),
+        // A read before the write: the database must not group it with a write to the same rows.
+        tracked: true,
+      });
     }
     const data = this.data;
     const setPairs: string[] = [];
@@ -707,7 +734,7 @@ export class Collection<Doc = any> {
       this.op(
         { kind: 'remove', keys },
         {
-          keys: this.def.hasComputed ? params.map(String) : undefined,
+          keys: this.def.tracked ? params.map(String) : undefined,
           statements,
           finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
         }

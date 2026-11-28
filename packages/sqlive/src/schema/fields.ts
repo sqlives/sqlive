@@ -11,6 +11,8 @@
  * is used, not by its type: see {@link TableDef}.
  */
 
+import type { SearchField } from '../search';
+
 export type ScalarKind = 'string' | 'int' | 'float' | 'boolean';
 export type FieldKind = ScalarKind | 'json' | 'array' | 'object';
 
@@ -139,6 +141,8 @@ export type CollectionSchema<Doc = any> = {
   compositeKey?: { fields: string[]; separator: string };
   fields: Record<string, FieldDef>;
   indexes: IndexDef[];
+  /** Fields full-text search looks in, by path. See `Collection.search`. */
+  search?: Record<string, SearchField>;
   /** Type-level only; never set. */
   readonly _doc?: Doc;
 };
@@ -150,11 +154,21 @@ export function defineCollection<F extends Fields>(input: {
   fields: F;
   primaryKey: Exclude<StoredKeys<F>, OptionalKeys<F>> & string;
   indexes?: IndexDef[];
+  /**
+   * Fields full-text search looks in, by path, with their weight or options:
+   *
+   *   search: { name: { weight: 10, match: 'both' }, phone: { digits: true }, 'last_message.text': 1 }
+   *
+   * Each one costs a column of normalised text and its entries in an FTS5 index.
+   */
+  search?: Partial<Record<keyof InferDoc<F> & string, SearchField>> & Record<string, SearchField>;
 }): CollectionSchema<InferDoc<F>> {
-  return {
+  const schema: CollectionSchema<InferDoc<F>> = {
     version: input.version ?? 0,
     primaryKey: input.primaryKey,
     fields: Object.fromEntries(Object.entries(input.fields).map(([key, field]) => [key, field.def])),
     indexes: (input.indexes || []).map((index) => (Array.isArray(index) ? index.slice() : { ...index })),
   };
+  if (input.search) schema.search = { ...input.search };
+  return schema;
 }

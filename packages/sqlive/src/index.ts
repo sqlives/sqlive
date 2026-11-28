@@ -10,5 +10,15 @@ export { TableDef } from './table';
 export { compileQuery, compileSelector, selectStatement } from './query';
 export type { CompiledQuery, DriverCandidate } from './query';
 export type { Explanation } from './explain';
-export type { MultiIndex, StoredLayout } from './table';
+export { fold, highlight, snippet } from './search';
+export type {
+  HighlightOptions,
+  SearchField,
+  SearchFieldOptions,
+  SearchMatch,
+  SnippetOptions,
+  TextRange,
+} from './search';
+export type { SearchHit, SearchOptions } from './searchQuery';
+export type { MultiIndex, SearchDef, SearchFieldDef, StoredLayout } from './table';
 export type { PendingWrite, Plugin, QueryEvent, RemovedCollection, SchemaMismatch } from './plugin';

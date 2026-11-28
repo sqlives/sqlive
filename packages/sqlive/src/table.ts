@@ -1,4 +1,5 @@
 import type { CollectionSchema, FieldDef } from './schema';
+import { substringValue, wordsValue } from './search';
 import { SqliveError, SqliveQueryError } from './types';
 import type { SqlStatement, SqlValue } from './types';
 
@@ -28,6 +29,31 @@ export type ColumnDef = {
   /** JSON path of a derived column, for SQL that has to recompute it. */
   path?: string[];
   multi?: MultiIndex;
+  /** Normalised text for full-text search: JavaScript computes it, so SQL cannot update it. */
+  search?: boolean;
+};
+
+/** A field full-text search looks in. */
+export type SearchFieldDef = {
+  path: string;
+  segments: string[];
+  weight: number;
+  words: boolean;
+  substring: boolean;
+  digits: boolean;
+  /** Column of the word index, when `words`. */
+  wordColumn?: string;
+  /** Column of the substring index, when `substring`. */
+  substringColumn?: string;
+};
+
+/** The FTS5 tables of a collection, each reading its text from columns of the main table. */
+export type SearchDef = {
+  fields: SearchFieldDef[];
+  /** unicode61 table over the word columns, when any field matches by words. */
+  wordTable?: string;
+  /** trigram table over the substring columns, when any field matches by substring. */
+  substringTable?: string;
 };
 
 /**
@@ -59,12 +85,17 @@ export type StoredLayout = {
   columns: { name: string; type: ColumnType }[];
   indexes: string[][];
   multis: { path: string; orderBy: string[] }[];
+  /** Absent on a table without search, so adding search to the library left their signatures alone. */
+  search?: { path: string; words: boolean; substring: boolean; digits: boolean }[];
 };
 
 /** Column names of a side table. Short, and unlikely to be a field name. */
 export const SIDE_VALUE = '_sqv';
 export const SIDE_KEY = '_sqk';
 export const sideOrderColumn = (i: number): string => `_sqo${i}`;
+/** Columns of normalised text. `_sq` names cannot be fields, so these never collide with one. */
+const wordColumnOf = (path: string) => `_sqw.${path}`;
+const substringColumnOf = (path: string) => `_sqt.${path}`;
 
 /**
  * How a dotted field path reaches its value. `column` when the table stores it in a real column;
@@ -155,6 +186,14 @@ export class TableDef {
   readonly multis: MultiIndex[] = [];
   /** Some column is derived by a function, so SQL alone cannot keep it current. */
   readonly hasComputed: boolean;
+  /** Full-text search, when the schema declares any. */
+  readonly search?: SearchDef;
+  /**
+   * Some write of this collection may read the document before writing it (computed fields,
+   * an update of search text), so every write reports the keys it touches: the database keeps
+   * such a read out of a transaction that already wrote those rows.
+   */
+  readonly tracked: boolean;
 
   constructor(
     collection: string,
@@ -282,6 +321,60 @@ export class TableDef {
       }
     });
     this.hasComputed = this.columns.some((column) => column.computed);
+
+    const searchFields = Object.keys(schema.search || {});
+    if (searchFields.length) {
+      const fields = searchFields.map((path): SearchFieldDef => {
+        const given = schema.search![path];
+        const options = typeof given === 'number' ? { weight: given } : given || {};
+        const digits = !!options.digits;
+        const match = options.match || (digits ? 'substring' : 'words');
+        if (match !== 'words' && match !== 'substring' && match !== 'both')
+          fail(`search ${path}: unknown match ${match}`);
+        const weight = options.weight ?? 1;
+        if (!(weight > 0)) fail(`search ${path}: weight must be a positive number`);
+        const { segments, def } = scalarAt(path, 'search field');
+        if (def && def.kind !== 'string' && def.kind !== 'int' && def.kind !== 'float') {
+          fail(`search field ${path} must hold text or a number`);
+        }
+        const field: SearchFieldDef = {
+          path,
+          segments,
+          weight,
+          words: match !== 'substring',
+          substring: match !== 'words',
+          digits,
+        };
+        const read = (doc: any) => getPath(doc, segments);
+        if (field.words) {
+          field.wordColumn = wordColumnOf(path);
+          addColumn({
+            name: field.wordColumn,
+            type: 'TEXT',
+            root: segments[0],
+            search: true,
+            read: (doc) => wordsValue(read(doc), digits),
+          });
+        }
+        if (field.substring) {
+          field.substringColumn = substringColumnOf(path);
+          addColumn({
+            name: field.substringColumn,
+            type: 'TEXT',
+            root: segments[0],
+            search: true,
+            read: (doc) => substringValue(read(doc), digits),
+          });
+        }
+        return field;
+      });
+      this.search = {
+        fields,
+        wordTable: fields.some((f) => f.words) ? `${collection}___sqw` : undefined,
+        substringTable: fields.some((f) => f.substring) ? `${collection}___sqt` : undefined,
+      };
+    }
+    this.tracked = this.hasComputed || !!this.search;
   }
 
   /** Columns whose value is read from this top-level field. */
@@ -311,7 +404,7 @@ export class TableDef {
 
   /** What the table is built from. Stored next to it, so a later open can tell what changed. */
   layout(): StoredLayout {
-    return {
+    const layout: StoredLayout = {
       layout: LAYOUT_VERSION,
       version: this.schema.version,
       pk: this.primaryPath,
@@ -320,6 +413,16 @@ export class TableDef {
       indexes: this.indexes,
       multis: this.multis.map(({ path, orderBy }) => ({ path, orderBy })),
     };
+    // Weights are not stored: they only change how results are ranked.
+    if (this.search) {
+      layout.search = this.search.fields.map(({ path, words, substring, digits }) => ({
+        path,
+        words,
+        substring,
+        digits,
+      }));
+    }
+    return layout;
   }
 
   /** Identity of the layout. A stored table whose signature differs no longer matches the schema. */
@@ -353,6 +456,45 @@ export class TableDef {
       });
     });
     this.multis.forEach((multi) => statements.push(...this.multiStatements(multi)));
+    if (this.search) statements.push(...this.searchStatements(this.search));
+    return statements;
+  }
+
+  /**
+   * The FTS5 tables of full-text search and the triggers that keep them in step. Each is an
+   * external-content table: it indexes the normalised text columns of the main table and stores
+   * no copy of them. Every row gets an entry, even one with no text, as FTS5 expects of a content
+   * table; an update re-indexes a row only when one of its texts changed.
+   */
+  private searchStatements(search: SearchDef): SqlStatement[] {
+    const table = quoteIdent(this.name);
+    const content = `'${this.name.replace(/'/g, "''")}'`;
+    const statements: SqlStatement[] = [];
+    const add = (fts: string, columns: string[], tokenize: string) => {
+      const name = quoteIdent(fts);
+      const cols = columns.map(quoteIdent);
+      const values = (row: 'OLD' | 'NEW') => cols.map((c) => `${row}.${c}`).join(', ');
+      const insert = `INSERT INTO ${name} (rowid, ${cols.join(', ')}) VALUES (NEW.rowid, ${values('NEW')})`;
+      const remove = `INSERT INTO ${name} (${name}, rowid, ${cols.join(', ')}) VALUES ('delete', OLD.rowid, ${values('OLD')})`;
+      const changed = cols.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(' OR ');
+      const trigger = (suffix: string) => quoteIdent(`${fts}_${suffix}`);
+      statements.push(
+        {
+          sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${name} USING fts5(${cols.join(', ')}, content=${content}, tokenize='${tokenize}')`,
+        },
+        { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ai')} AFTER INSERT ON ${table} BEGIN ${insert}; END` },
+        { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ad')} AFTER DELETE ON ${table} BEGIN ${remove}; END` },
+        {
+          sql:
+            `CREATE TRIGGER IF NOT EXISTS ${trigger('au')} AFTER UPDATE OF ${cols.join(', ')} ON ${table} ` +
+            `WHEN ${changed} BEGIN ${remove}; ${insert}; END`,
+        }
+      );
+    };
+    const words = search.fields.flatMap((f) => (f.wordColumn ? [f.wordColumn] : []));
+    const substrings = search.fields.flatMap((f) => (f.substringColumn ? [f.substringColumn] : []));
+    if (search.wordTable) add(search.wordTable, words, 'unicode61 remove_diacritics 2');
+    if (search.substringTable) add(search.substringTable, substrings, 'trigram');
     return statements;
   }
 
@@ -452,7 +594,10 @@ export class TableDef {
 
   /** Names of the tables this collection owns besides its own. */
   sideTables(): string[] {
-    return this.multis.map((multi) => multi.table);
+    const tables = this.multis.map((multi) => multi.table);
+    if (this.search?.wordTable) tables.push(this.search.wordTable);
+    if (this.search?.substringTable) tables.push(this.search.substringTable);
+    return tables;
   }
 
   dropStatements(): SqlStatement[] {

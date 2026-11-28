@@ -38,6 +38,13 @@ export type BatchScope<C extends Record<string, CollectionSchema>> = {
 
 const META_TABLE = quoteIdent('_sqlive_meta');
 
+/**
+ * The tables a collection owns besides its own (`<name>__...`), shortest name first: an FTS5 table
+ * comes before the shadow tables named after it (`<fts>_data`, ...), which dropping it removes.
+ */
+export const ownTables = (tables: string[], collection: string): string[] =>
+  tables.filter((table) => table.startsWith(`${collection}__`)).sort((a, b) => a.length - b.length);
+
 /** A stored signature as a layout. One written by an older release may lack parts; they read as empty. */
 const parseLayout = (signature: string): StoredLayout => {
   let parsed: any = {};
@@ -54,6 +61,7 @@ const parseLayout = (signature: string): StoredLayout => {
     columns: Array.isArray(parsed.columns) ? parsed.columns : [],
     indexes: Array.isArray(parsed.indexes) ? parsed.indexes : [],
     multis: Array.isArray(parsed.multis) ? parsed.multis : [],
+    ...(Array.isArray(parsed.search) ? { search: parsed.search } : {}),
   };
 };
 
@@ -157,10 +165,10 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
           params: [def.name, signature],
         };
         // Its index tables go with it, including those of indexes the schema no longer declares.
-        const drop: SqlStatement[] = existing
-          .map((row) => String(row.name))
-          .filter((name) => name.startsWith(`${def.name}__`))
-          .map((name) => ({ sql: `DROP TABLE IF EXISTS ${quoteIdent(name)}` }));
+        const drop: SqlStatement[] = ownTables(
+          existing.map((row) => String(row.name)),
+          def.name
+        ).map((name) => ({ sql: `DROP TABLE IF EXISTS ${quoteIdent(name)}` }));
         drop.push(...def.dropStatements());
         let kept = false;
         if (previous !== undefined) {
@@ -195,9 +203,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       .map((name) => ({
         name,
         dropStatements: [
-          ...tableNames
-            .filter((table) => table === name || table.startsWith(`${name}__`))
-            .map((table) => ({ sql: `DROP TABLE IF EXISTS ${quoteIdent(table)}` })),
+          ...[...ownTables(tableNames, name), name].map((table) => ({
+            sql: `DROP TABLE IF EXISTS ${quoteIdent(table)}`,
+          })),
           { sql: `DELETE FROM ${META_TABLE} WHERE name = ?`, params: [name] },
         ],
       }));

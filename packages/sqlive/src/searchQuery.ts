@@ -1,0 +1,280 @@
+import { compileQuery } from './query';
+import type { CompileOptions } from './query';
+import { matchRanges, parseQuery, substringQuery, textOf, wordsQuery } from './search';
+import type { ParsedQuery, TextRange } from './search';
+import { DATA_COLUMN, getPath, jsonPathLiteral, quoteIdent } from './table';
+import type { SearchDef, TableDef } from './table';
+import { SqliveQueryError } from './types';
+import type { Query, Selector, SqlRow, SqlStatement, SqlValue } from './types';
+
+export type SearchOptions<Doc = any> = {
+  /** Only documents that also match this selector. */
+  selector?: Selector<Doc>;
+  /** Results to return. Default 50. */
+  limit?: number;
+  /** Results to leave out first, for the next page. */
+  skip?: number;
+  /**
+   * Groups the matches by this field (a path that holds one value) and returns one result per
+   * group: its best match, with `group` and `count`. Matching messages grouped by `inbox_id`, say.
+   * Documents with no value there are left out.
+   */
+  groupBy?: (keyof Doc & string) | (string & {});
+  /**
+   * - `relevance` (the default): best match first. A word match ranks above a substring match;
+   *   among those, bm25 with the fields' weights decides.
+   * - `matches`: with `groupBy`, the groups with the most matches first, then by relevance.
+   * - a sort, as a query takes it (`[{ created_at: 'desc' }]`): in that order. With `groupBy`,
+   *   each group is represented by its first match in that order, and groups follow it too.
+   */
+  order?: 'relevance' | 'matches' | NonNullable<Query<Doc>['sort']>;
+};
+
+export type SearchHit<Doc = any> = {
+  key: string | number;
+  doc: Doc;
+  /**
+   * bm25 relevance: higher is better, comparable between hits of one search with the same `by`.
+   * 0 when `order` is a sort.
+   */
+  score: number;
+  /** Found by a word match, or only by a substring match (which ranks after every word match). */
+  by: 'words' | 'substring';
+  /** The search fields the query was found in, in schema order. */
+  fields: string[];
+  /** Where in each of those fields, as offsets into its text: for `highlight` and `snippet`. */
+  ranges: Record<string, TextRange[]>;
+  /** With `groupBy`: the group's value. */
+  group?: unknown;
+  /** With `groupBy`: how many documents of the group match. */
+  count?: number;
+};
+
+/** Ranks a substring-only match below every word match: bm25 scores are small negative numbers. */
+const SUBSTRING_TIER = 1_000_000;
+
+const MATCHES = '_sqm';
+const BEST = '_sqb';
+const PICKED = '_sqx';
+
+export type CompiledSearch = {
+  statement: SqlStatement;
+  query: ParsedQuery;
+  grouped: boolean;
+  /** Ranked by bm25; otherwise the score column holds the tier alone. */
+  scored: boolean;
+};
+
+/** One FTS5 table's matches: its query, and how a match there scores. */
+type MatchPart = { table: string; match: string; score: string; tier: number };
+
+/** The FTS5 queries a search runs: on the word table, the substring table, or both. */
+const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
+  const parts: MatchPart[] = [];
+  const words = search.fields.filter((f) => f.wordColumn);
+  const match = wordsQuery(
+    words.map((f) => f.wordColumn!),
+    query.words
+  );
+  if (search.wordTable && match) {
+    const fts = quoteIdent(search.wordTable);
+    parts.push({ table: fts, match, score: `bm25(${fts}, ${words.map((f) => f.weight).join(', ')})`, tier: 0 });
+  }
+  const substrings = search.fields.filter((f) => f.substringColumn);
+  const alternatives = [
+    substringQuery(
+      substrings.filter((f) => !f.digits).map((f) => f.substringColumn!),
+      query.substring
+    ),
+    substringQuery(
+      substrings.filter((f) => f.digits).map((f) => f.substringColumn!),
+      query.digits
+    ),
+  ].filter((q): q is string => !!q);
+  if (search.substringTable && alternatives.length) {
+    const fts = quoteIdent(search.substringTable);
+    parts.push({
+      table: fts,
+      match: alternatives.map((q) => `(${q})`).join(' OR '),
+      score: `${SUBSTRING_TIER} + bm25(${fts}, ${substrings.map((f) => f.weight).join(', ')})`,
+      tier: SUBSTRING_TIER,
+    });
+  }
+  return parts;
+};
+
+/**
+ * One statement for a search: the FTS5 matches, joined to the collection's rows, filtered by the
+ * selector, ordered, and grouped when asked. Only rowids and scores travel through the ordering
+ * and the grouping; documents are read for the returned rows alone. `undefined` when the text
+ * holds nothing to search.
+ *
+ * FTS5 refuses `bm25()` inside an aggregate or a window function, so a grouping that ranks by it,
+ * like matches from two tables (which must be merged), first materialises the scores.
+ */
+export const compileSearch = (
+  table: TableDef,
+  text: string,
+  options: SearchOptions,
+  compileOptions: CompileOptions = {}
+): CompiledSearch | undefined => {
+  const search = table.search;
+  if (!search) throw new SqliveQueryError(`collection ${table.name} declares no search fields`);
+  const query = parseQuery(text);
+  const parts = matchParts(search, query);
+  if (!parts.length) return undefined;
+  const order = options.order || 'relevance';
+  const sorted = Array.isArray(order);
+  if (order === 'matches' && !options.groupBy) throw new SqliveQueryError("order 'matches' needs groupBy");
+  if (!sorted && order !== 'relevance' && order !== 'matches') {
+    throw new SqliveQueryError(`unknown search order ${String(order)}`);
+  }
+  const compiled = compileQuery(
+    table,
+    { selector: options.selector, sort: sorted ? order : undefined },
+    compileOptions
+  );
+  const main = quoteIdent(table.name);
+  const rowid = `${main}.rowid`;
+  const limit = options.limit ?? 50;
+  const skip = options.skip || 0;
+  const grouped = !!options.groupBy;
+  // A sorted search never ranks, so it skips bm25 altogether: its score is the tier alone.
+  const scored = !sorted;
+  const filtered = compiled.where !== '1';
+
+  // `source` is a FROM ... WHERE over the matching rows, with `score` (0 when not scored) and
+  // `row`, the main table's rowid; `ctes` what it needs first.
+  let ctes = '';
+  let source: string;
+  let score: string;
+  let row = rowid;
+  const params: SqlValue[] = [];
+  if (parts.length === 1 && !(grouped && scored)) {
+    const [part] = parts;
+    params.push(part.match);
+    score = scored ? part.score : String(part.tier);
+    if (!filtered && !sorted && !grouped) {
+      // Nothing to read from the main table until the page is known.
+      source = `FROM ${part.table} WHERE ${part.table} MATCH ?`;
+      row = `${part.table}.rowid`;
+    } else {
+      source = `FROM ${part.table} CROSS JOIN ${main} ON ${rowid} = ${part.table}.rowid WHERE ${part.table} MATCH ? AND ${compiled.where}`;
+    }
+  } else {
+    parts.forEach((part) => params.push(part.match));
+    const selects = parts.map(
+      (part, i) =>
+        `SELECT rowid${i ? '' : ' AS _sqr'}, ${scored ? part.score : part.tier}${i ? '' : ' AS _sqscore'} FROM ${part.table} WHERE ${part.table} MATCH ?`
+    );
+    ctes =
+      `WITH ${MATCHES} AS MATERIALIZED (${selects.join(' UNION ALL ')}), ` +
+      (parts.length > 1
+        ? `${BEST} AS (SELECT _sqr, MIN(_sqscore) AS _sqscore FROM ${MATCHES} GROUP BY _sqr)`
+        : `${BEST} AS (SELECT _sqr, _sqscore FROM ${MATCHES})`);
+    source = `FROM ${BEST} CROSS JOIN ${main} ON ${rowid} = ${BEST}._sqr WHERE ${compiled.where}`;
+    score = `${BEST}._sqscore`;
+  }
+  params.push(...compiled.params);
+  const head = `SELECT ${main}.${quoteIdent(table.primaryPath)} AS k, ${main}.${quoteIdent(DATA_COLUMN)} AS d`;
+
+  if (!grouped) {
+    const inner = sorted ? compiled.orderBy : '_sqscore, _sqr';
+    const outer = sorted ? compiled.orderBy : `${PICKED}._sqscore, ${PICKED}._sqr`;
+    return {
+      statement: {
+        sql:
+          `${ctes} ${head}, ${PICKED}._sqscore AS s FROM (SELECT ${row} AS _sqr, ${score} AS _sqscore ${source} ` +
+          `ORDER BY ${inner} LIMIT ? OFFSET ?) AS ${PICKED} CROSS JOIN ${main} ON ${rowid} = ${PICKED}._sqr ORDER BY ${outer}`,
+        params: [...params, limit, skip],
+      },
+      query,
+      grouped: false,
+      scored,
+    };
+  }
+
+  const info = table.resolvePath(options.groupBy!);
+  if (info.kind === 'array') throw new SqliveQueryError(`cannot group by a path through an array (${options.groupBy})`);
+  const pathExpr = (path: Exclude<typeof info, { kind: 'array' }>) =>
+    path.kind === 'column'
+      ? `${main}.${quoteIdent(path.field)}`
+      : `json_extract(${main}.${quoteIdent(DATA_COLUMN)}, ${jsonPathLiteral(path.path)})`;
+  const group = pathExpr(info);
+  const terms = sorted ? (order as Record<string, string>[]).flatMap((entry) => Object.entries(entry)) : [];
+  let picked: string;
+  let groupOrder: (at: string) => string;
+  if (!sorted || terms.length === 1) {
+    // One pass of GROUP BY. With exactly one min() or max() in a query, SQLite takes the bare
+    // columns (the rowid here) from the row that holds it: the group's best match, or its first
+    // under a one-field sort.
+    let pick: string;
+    if (sorted) {
+      const [path, direction] = terms[0];
+      const sortInfo = table.resolvePath(path);
+      if (sortInfo.kind === 'array') throw new SqliveQueryError(`cannot sort by a path through an array (${path})`);
+      const desc = String(direction).toLowerCase() === 'desc';
+      pick = `${desc ? 'MAX' : 'MIN'}(${pathExpr(sortInfo)}) AS _sqo, ${score} AS _sqscore`;
+      groupOrder = (at) => `${at}_sqo ${desc ? 'DESC' : 'ASC'}, ${at}_sqg`;
+    } else {
+      pick = `MIN(${score}) AS _sqscore`;
+      groupOrder =
+        order === 'matches' ? (at) => `${at}_sqn DESC, ${at}_sqscore, ${at}_sqg` : (at) => `${at}_sqscore, ${at}_sqg`;
+    }
+    picked =
+      `SELECT ${group} AS _sqg, COUNT(*) AS _sqn, ${pick}, ${rowid} AS _sqr ${source} AND ${group} IS NOT NULL ` +
+      `GROUP BY _sqg ORDER BY ${groupOrder('')} LIMIT ? OFFSET ?`;
+  } else {
+    // A sort on several fields: each group's first row by a window over the matches.
+    groupOrder = (at) => `${at}_sqo`;
+    picked =
+      `SELECT * FROM (SELECT ${rowid} AS _sqr, ${score} AS _sqscore, ${group} AS _sqg, ` +
+      `COUNT(*) OVER (PARTITION BY ${group}) AS _sqn, ` +
+      `ROW_NUMBER() OVER (PARTITION BY ${group} ORDER BY ${compiled.orderBy}) AS _sqi, ` +
+      `ROW_NUMBER() OVER (ORDER BY ${compiled.orderBy}) AS _sqo ` +
+      `${source} AND ${group} IS NOT NULL) WHERE _sqi = 1 ORDER BY _sqo LIMIT ? OFFSET ?`;
+  }
+  return {
+    statement: {
+      sql:
+        `${ctes} ${head}, ${PICKED}._sqscore AS s, ${PICKED}._sqg AS g, ${PICKED}._sqn AS n ` +
+        `FROM (${picked}) AS ${PICKED} CROSS JOIN ${main} ON ${rowid} = ${PICKED}._sqr ORDER BY ${groupOrder(`${PICKED}.`)}`,
+      params: [...params, limit, skip],
+    },
+    query,
+    grouped: true,
+    scored,
+  };
+};
+
+/** Turns the rows of a search into hits, finding where each one matched. */
+export const searchHits = <Doc>(table: TableDef, compiled: CompiledSearch, rows: SqlRow[]): SearchHit<Doc>[] => {
+  const fields = table.search!.fields;
+  return rows.map((row) => {
+    const doc = JSON.parse(row.d);
+    const raw = Number(row.s);
+    const substring = raw >= SUBSTRING_TIER / 2;
+    const score = compiled.scored ? -(raw - (substring ? SUBSTRING_TIER : 0)) || 0 : 0;
+    const hit: SearchHit<Doc> = {
+      key: row.k,
+      doc,
+      score,
+      by: substring ? 'substring' : 'words',
+      fields: [],
+      ranges: {},
+    };
+    for (const field of fields) {
+      const text = textOf(getPath(doc, field.segments));
+      if (text === undefined) continue;
+      const ranges = matchRanges(text, compiled.query, field);
+      if (!ranges.length) continue;
+      hit.fields.push(field.path);
+      hit.ranges[field.path] = ranges;
+    }
+    if (compiled.grouped) {
+      hit.group = row.g;
+      hit.count = Number(row.n);
+    }
+    return hit;
+  });
+};

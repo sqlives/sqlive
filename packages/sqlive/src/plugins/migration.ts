@@ -57,6 +57,8 @@ const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean):
   const next = table.layout();
   if (stored.layout !== next.layout || !sameDocuments) return undefined;
   if (stored.pk !== next.pk || stored.integerKey !== next.integerKey) return undefined;
+  // Search text is normalised in JavaScript: new or changed search fields need the documents.
+  if (!sameJson(stored.search || [], next.search || [])) return undefined;
   const name = quoteIdent(table.name);
   const data = quoteIdent(DATA_COLUMN);
   const before = new Map(stored.columns.map((column) => [column.name, column]));
@@ -146,7 +148,7 @@ export const migration = (options: MigrationOptions = {}): Plugin => {
     const data = quoteIdent(DATA_COLUMN);
     await driver.execute([{ sql: 'BEGIN IMMEDIATE' }]);
     try {
-      const [[count], owned] = await driver.execute([
+      const [[count], found] = await driver.execute([
         { sql: `SELECT COUNT(*) AS c FROM ${name}` },
         {
           // Its indexes and triggers (which keep their names when the table is renamed, and would
@@ -158,6 +160,8 @@ export const migration = (options: MigrationOptions = {}): Plugin => {
         },
       ]);
       const total = Number(count.c);
+      // Shortest name first: a search table before the shadow tables dropping it removes.
+      const owned = found.slice().sort((a, b) => String(a.name).length - String(b.name).length);
       await driver.execute([
         ...owned.map((row) => ({
           sql: `DROP ${String(row.type).toUpperCase()} IF EXISTS ${quoteIdent(String(row.name))}`,
