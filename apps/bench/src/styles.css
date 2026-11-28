@@ -7,6 +7,7 @@
   --accent: #2563eb;
   --accent-soft: #e8efff;
   --flash: #fff1a8;
+  --mark: #ffe27a;
   --warn: #c2410c;
   --bubble-in: #eef1f5;
   --bubble-out: #dbe7ff;
@@ -23,6 +24,7 @@
     --accent: #6d9bff;
     --accent-soft: #1f2a44;
     --flash: #5a4b10;
+    --mark: #7a6418;
     --warn: #fb923c;
     --bubble-in: #232937;
     --bubble-out: #1f3460;
@@ -506,4 +508,97 @@ button.link {
 
 .avatar.status-review {
   background: var(--warn);
+}
+
+.search-bar {
+  display: flex;
+  gap: 4px;
+  padding: 8px 8px 0;
+}
+
+.search-bar input {
+  flex: 1;
+  min-width: 0;
+}
+
+.search-bar select {
+  flex: none;
+  width: auto;
+}
+
+.search-results {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.search-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.search-heading span {
+  margin-left: auto;
+  text-align: right;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.search-results.stale .hit-row {
+  opacity: 0.55;
+}
+
+.hit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.hit-row.selected {
+  background: var(--accent-soft);
+}
+
+.hit-row .preview {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit-top {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.hit-top .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+mark {
+  background: var(--mark);
+  color: inherit;
+  border-radius: 2px;
 }

@@ -19,6 +19,8 @@ import type { OpenedDB } from './db';
 import { FilterPanel } from './FilterPanel';
 import { CommentList, TaskList, uiOptions } from './lists';
 import { MetricsPanel } from './MetricsPanel';
+import { SearchResults } from './SearchPanel';
+import type { SearchOrder } from '@sqlive/bench/react';
 
 const MATCH_COUNT_CAP = 10_000;
 const COMMENT_PAGE = 30;
@@ -39,6 +41,9 @@ export function App({ opened }: { opened: OpenedDB }) {
   const { db, driver } = opened;
   const [selectedId, setSelectedId] = useState<number>();
   const [filters, setFilters] = useState<TaskFilters>({});
+  const [searchText, setSearchText] = useState('');
+  const [searchOrder, setSearchOrder] = useState<SearchOrder>('relevance');
+  const searching = searchText.trim().length > 0;
   const [matchCount, setMatchCount] = useState<{ count: number; capped: boolean }>();
   const [firstResultMs, setFirstResultMs] = useState<number>();
   const [filterChurn, setFilterChurn] = useState(false);
@@ -420,6 +425,18 @@ export function App({ opened }: { opened: OpenedDB }) {
       </aside>
 
       <main className="task-pane">
+        <div className="search-bar">
+          <input
+            type="search"
+            placeholder="Search tasks and comments (cache, websoc, nboard…)"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+          />
+          <select value={searchOrder} onChange={(e) => setSearchOrder(e.target.value as SearchOrder)}>
+            <option value="relevance">best match</option>
+            <option value="newest">newest</option>
+          </select>
+        </div>
         <FilterPanel
           filters={filters}
           onChange={setFilters}
@@ -428,22 +445,36 @@ export function App({ opened }: { opened: OpenedDB }) {
           firstResultMs={firstResultMs}
         />
         {taskError && <div className="error">{taskError}</div>}
-        <div className="window-status" title={JSON.stringify(win.after?.cursor ?? null)}>
-          {windowMode} · pages {win.firstPage}–{win.firstPage + win.pageCount - 1} · limit {taskQuery.limit} ·{' '}
-          {win.after
-            ? `${win.after.inclusive ? 'startAt' : 'startAfter'} ${JSON.stringify(win.after.cursor)}`
-            : 'from the top (live head)'}
-        </div>
-        <TaskList
-          rowCount={taskWindow.rowCount}
-          getTask={taskWindow.getTask}
-          hasMore={taskWindow.hasMore}
-          selectedId={selectedId}
-          onSelect={onSelect}
-          onRangeChange={onTaskRange}
-          resetKey={taskWindow.resetKey}
-          footer={`End · ${taskWindow.rowCount.toLocaleString()} tasks`}
-        />
+        {searching ? (
+          <SearchResults
+            text={searchText}
+            order={searchOrder}
+            tasks={sim.tasks}
+            comments={sim.comments}
+            selector={taskSelector}
+            selectedId={selectedId}
+            onSelect={onSelect}
+          />
+        ) : (
+          <>
+            <div className="window-status" title={JSON.stringify(win.after?.cursor ?? null)}>
+              {windowMode} · pages {win.firstPage}–{win.firstPage + win.pageCount - 1} · limit {taskQuery.limit} ·{' '}
+              {win.after
+                ? `${win.after.inclusive ? 'startAt' : 'startAfter'} ${JSON.stringify(win.after.cursor)}`
+                : 'from the top (live head)'}
+            </div>
+            <TaskList
+              rowCount={taskWindow.rowCount}
+              getTask={taskWindow.getTask}
+              hasMore={taskWindow.hasMore}
+              selectedId={selectedId}
+              onSelect={onSelect}
+              onRangeChange={onTaskRange}
+              resetKey={taskWindow.resetKey}
+              footer={`End · ${taskWindow.rowCount.toLocaleString()} tasks`}
+            />
+          </>
+        )}
       </main>
 
       <section className="chat-pane">

@@ -1,0 +1,128 @@
+import { memo } from 'react';
+import type { Collection, Selector, SearchHit, TextRange } from 'sqlive';
+import { markParts, nameOf, USERS } from '@sqlive/bench';
+import type { Comment, Task } from '@sqlive/bench';
+import { SEARCH_LIMIT, useSearch } from '@sqlive/bench/react';
+import type { SearchOrder } from '@sqlive/bench/react';
+
+/** A field with its matches in `<mark>`; with `length`, a snippet around the first one. */
+const Marked = ({ text, ranges, length }: { text: string; ranges?: TextRange[]; length?: number }) => (
+  <>{markParts(text, ranges, length).map((part, i) => (part.mark ? <mark key={i}>{part.text}</mark> : part.text))}</>
+);
+
+const TaskHitRow = memo(function TaskHitRow({
+  hit,
+  selected,
+  onSelect,
+}: {
+  hit: SearchHit<Task>;
+  selected: boolean;
+  onSelect: (id: number) => void;
+}) {
+  const task = hit.doc;
+  return (
+    <div className={`hit-row${selected ? ' selected' : ''}`} onClick={() => onSelect(task.id)}>
+      <div className="hit-top">
+        <span className="name">
+          <Marked text={task.title} ranges={hit.ranges.title} />
+        </span>
+        <span className="hit-meta">
+          {hit.by} · {hit.fields.join(', ')}
+          {hit.score ? ` · ${hit.score.toFixed(2)}` : ''}
+        </span>
+      </div>
+      <div className="preview">
+        <Marked text={task.last_comment} ranges={hit.ranges.last_comment} length={70} />
+      </div>
+      <div className="hit-meta">
+        #{task.id} · {task.status}
+      </div>
+    </div>
+  );
+});
+
+const GroupRow = memo(function GroupRow({
+  hit,
+  task,
+  selected,
+  onSelect,
+}: {
+  hit: SearchHit<Comment>;
+  task?: Task;
+  selected: boolean;
+  onSelect: (id: number) => void;
+}) {
+  const comment = hit.doc;
+  return (
+    <div className={`hit-row${selected ? ' selected' : ''}`} onClick={() => onSelect(comment.task_id)}>
+      <div className="hit-top">
+        <span className="name">{task ? task.title : `#${comment.task_id}`}</span>
+        <span className="hit-meta">
+          {hit.count} matching comment{hit.count === 1 ? '' : 's'}
+        </span>
+      </div>
+      <div className="preview">
+        <Marked text={comment.body} ranges={hit.ranges.body} length={70} />
+      </div>
+      <div className="hit-meta">
+        #{comment.task_id} · {nameOf(USERS, comment.author_id)} · comment #{comment.id}
+      </div>
+    </div>
+  );
+});
+
+const more = (n: number) => `${n}${n === SEARCH_LIMIT ? '+' : ''}`;
+
+/** Tasks found by title or last comment (within the filters), then tasks found through comments. */
+export function SearchResults({
+  text,
+  order,
+  tasks,
+  comments,
+  selector,
+  selectedId,
+  onSelect,
+}: {
+  text: string;
+  order: SearchOrder;
+  tasks: Collection<Task>;
+  comments: Collection<Comment>;
+  selector: Selector<Task>;
+  selectedId?: number;
+  onSelect: (id: number) => void;
+}) {
+  const { results, error, stale } = useSearch({ text, order, tasks, comments, selector });
+  return (
+    <div className={`search-results${stale ? ' stale' : ''}`}>
+      {error && <div className="error">{error}</div>}
+      {!results ? (
+        <div className="list-footer">Searching…</div>
+      ) : (
+        <>
+          <div className="search-heading">
+            Tasks · {more(results.tasks.length)} · {results.tasksMs.toFixed(1)} ms
+            <span>title (words + substring), last comment · within the filters</span>
+          </div>
+          {results.tasks.map((hit) => (
+            <TaskHitRow key={hit.key} hit={hit} selected={hit.doc.id === selectedId} onSelect={onSelect} />
+          ))}
+          {!results.tasks.length && <div className="list-footer">No task matches</div>}
+          <div className="search-heading">
+            Comments, by task · {more(results.groups.length)} · {results.groupsMs.toFixed(1)} ms
+            <span>{order === 'newest' ? 'newest comment first' : 'most matching comments first'}</span>
+          </div>
+          {results.groups.map((hit) => (
+            <GroupRow
+              key={hit.key}
+              hit={hit}
+              task={results.groupTasks.get(hit.group as number)}
+              selected={hit.group === selectedId}
+              onSelect={onSelect}
+            />
+          ))}
+          {!results.groups.length && <div className="list-footer">No comment matches</div>}
+        </>
+      )}
+    </div>
+  );
+}
