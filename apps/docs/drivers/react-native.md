@@ -89,6 +89,23 @@ raw.executeSync('PRAGMA journal_mode = DELETE');
 new OpSqliteDriver(raw, { wal: false });
 ```
 
+## Full-text search
+
+op-sqlite compiles SQLite without FTS5 unless the app asks for it. [Search fields](../guide/search)
+need it: turn it on in the app's `package.json`, then reinstall the pods and rebuild the native app.
+
+```json
+{
+  "op-sqlite": { "fts5": true }
+}
+```
+
+```bash
+npx pod-install && npx react-native run-ios
+```
+
+Without it, a database whose schema has search fields fails to open with `no such module: fts5`.
+
 ## Checking on a device
 
 The package is checked against sqlive's driver contract in both modes. To run the same checks on a

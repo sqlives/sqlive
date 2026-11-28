@@ -43,6 +43,7 @@ export default defineConfig({
             { text: 'Writes', link: '/guide/writes' },
             { text: 'Live queries', link: '/guide/live-queries' },
             { text: 'Long lists', link: '/guide/windows' },
+            { text: 'Full-text search', link: '/guide/search' },
             { text: 'UI frameworks', link: '/guide/frameworks' },
           ],
         },

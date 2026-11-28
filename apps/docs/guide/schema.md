@@ -41,6 +41,7 @@ The other pages of this guide use this collection.
 | `primaryKey` |         | The field that identifies a document: a required `t.int()` or `t.string()` |
 | `indexes`    | `[]`    | The [indexes](#indexes) to keep                                            |
 | `version`    | `0`     | Bump it when stored data must be rebuilt, see [Versions](#versions)        |
+| `search`     |         | Fields for [full-text search](./search#declaring-fields), with weights     |
 
 Pass the collections to `createDatabase` under the names they are reached by:
 
