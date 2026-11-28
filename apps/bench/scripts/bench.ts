@@ -4,6 +4,7 @@
  *
  *   pnpm bench --tasks 20000 --name baseline-20k
  *   pnpm bench --tasks 1000000 --name baseline-1m --pragma "locking_mode=EXCLUSIVE"
+ *   pnpm bench --no-search --name no-fts      # without the full-text search fields
  *
  * It measures the storage layer only: no worker round trip, no OPFS, no rendering. The browser app
  * covers those.
@@ -46,6 +47,8 @@ const MEMORY = flag('memory');
 const INDEXES = arg('indexes', 'full') as IndexSet;
 /** Let the optimizer plugin pick the driver of each page from statistics. */
 const OPTIMIZER = flag('optimizer');
+/** Leave out the full-text search fields, to see what keeping their indexes costs each write. */
+const SEARCH = !flag('no-search');
 const PAGE = 20;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -79,7 +82,7 @@ const driver = new NodeSqliteDriver({ filename: file });
 const optimizerPlugin = OPTIMIZER ? optimizer() : undefined;
 const db = await createDatabase({
   driver,
-  collections: collectionsWith(INDEXES),
+  collections: collectionsWith(INDEXES, { search: SEARCH }),
   plugins: optimizerPlugin ? [optimizerPlugin] : [],
 });
 for (const pragma of PRAGMAS) await driver.execute([{ sql: `PRAGMA ${pragma}` }]);
@@ -173,6 +176,34 @@ const reads = {
   comments: await time(100, () => sim.comments.find({ selector: { task_id: 1 }, sort: COMMENT_SORT, limit: 30 })),
   countAll: await time(3, () => sim.tasks.count()),
 };
+
+// ---------------------------------------------------------------- search
+let search: Record<string, unknown> | undefined;
+if (SEARCH) {
+  log('search…');
+  const searchCase = async (run: () => Promise<unknown[]>) => {
+    const t = performance.now();
+    const hits = (await run()).length;
+    const times = performance.now() - t > 50 ? 3 : 20;
+    return { hits, ...(await time(times, run)) };
+  };
+  const tasks = (text: string, options?: Parameters<typeof sim.tasks.search>[1]) =>
+    searchCase(() => sim.tasks.search(text, options));
+  const comments = (text: string, options?: Parameters<typeof sim.comments.search>[1]) =>
+    searchCase(() => sim.comments.search(text, options));
+  search = {
+    word: await tasks('cache'),
+    twoWords: await tasks('fix login'),
+    prefix: await tasks('websoc'),
+    substring: await tasks('nboard'),
+    newest: await tasks('cache', { order: TASK_SORT }),
+    filtered: await tasks('cache', { selector: buildTaskSelector({ statuses: ['open', 'review'] }) }),
+    commentsWord: await comments('release'),
+    // One row per task, the tasks with the most matching comments first: every match is counted.
+    commentsByTask: await comments('release', { groupBy: 'task_id', order: 'matches' }),
+    commentsByTaskNewest: await comments('release', { groupBy: 'task_id', order: COMMENT_SORT }),
+  };
+}
 
 // ---------------------------------------------------------------- writes
 log('writes…');
@@ -289,6 +320,7 @@ const result = {
   config: {
     indexes: INDEXES,
     optimizer: OPTIMIZER,
+    search: SEARCH,
     tasks: TASKS,
     withComments: WITH_COMMENTS,
     perTask: PER_TASK,
@@ -299,6 +331,7 @@ const result = {
   storage: storageAfterSeed,
   filters,
   reads,
+  search,
   writes,
   liveQuery,
   removal,

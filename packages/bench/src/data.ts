@@ -1,5 +1,5 @@
 import { defineCollection, t } from 'sqlive';
-import type { DocOf, IndexDef } from 'sqlive';
+import type { DocOf, IndexDef, SearchField } from 'sqlive';
 
 /**
  * The bench dataset: an issue tracker. Tasks are listed by latest activity and filtered every way a
@@ -68,8 +68,17 @@ export const TASK_INDEXES: Record<'list' | 'columns' | 'full', IndexDef[]> = {
 };
 export type IndexSet = keyof typeof TASK_INDEXES;
 
+/**
+ * Full-text search fields. The title is short, so it also gets a substring index (`nboard` finds
+ * "onboarding"); the comment text is matched by words only. Off with `{ search: false }`, to see
+ * what keeping the FTS indexes costs each write.
+ */
+export const TASK_SEARCH: Record<string, SearchField> = { title: { weight: 5, match: 'both' }, last_comment: 1 };
+export const COMMENT_SEARCH: Record<string, SearchField> = { body: 1 };
+export type SchemaOptions = { search?: boolean };
+
 /** Integer keys are the rowid. Fields no index names live in the document alone. */
-export const taskSchemaWith = (indexes: IndexSet) =>
+export const taskSchemaWith = (indexes: IndexSet, { search = true }: SchemaOptions = {}) =>
   defineCollection({
     fields: {
       id: t.int(),
@@ -89,18 +98,25 @@ export const taskSchemaWith = (indexes: IndexSet) =>
     },
     primaryKey: 'id',
     indexes: TASK_INDEXES[indexes],
+    ...(search ? { search: TASK_SEARCH } : {}),
   });
 export const taskSchema = taskSchemaWith('full');
 export type Task = DocOf<typeof taskSchema>;
 
-export const commentSchema = defineCollection({
-  fields: { id: t.int(), task_id: t.int(), created_at: t.int(), author_id: t.int(), body: t.string() },
-  primaryKey: 'id',
-  indexes: [['task_id', 'created_at']],
-});
+export const commentSchemaWith = ({ search = true }: SchemaOptions = {}) =>
+  defineCollection({
+    fields: { id: t.int(), task_id: t.int(), created_at: t.int(), author_id: t.int(), body: t.string() },
+    primaryKey: 'id',
+    indexes: [['task_id', 'created_at']],
+    ...(search ? { search: COMMENT_SEARCH } : {}),
+  });
+export const commentSchema = commentSchemaWith();
 export type Comment = DocOf<typeof commentSchema>;
 
-export const collectionsWith = (indexes: IndexSet) => ({ tasks: taskSchemaWith(indexes), comments: commentSchema });
+export const collectionsWith = (indexes: IndexSet, options: SchemaOptions = {}) => ({
+  tasks: taskSchemaWith(indexes, options),
+  comments: commentSchemaWith(options),
+});
 export const collections = collectionsWith('full');
 export type Collections = typeof collections;
 

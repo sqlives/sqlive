@@ -106,6 +106,19 @@ export async function runDriverBench(
       )
     );
 
+    log(`${label}: search`);
+    // `cache` is in the title of one task in twelve; `websoc` is a half-typed word, `nboard` a
+    // piece of one (the title's trigram index). Grouping reads every match to count it.
+    const search = async (text: string, options?: Parameters<typeof tasks.search>[1]) =>
+      median(await timeEach(10, () => tasks.search(text, options)));
+    r.searchWordMs = await search('cache');
+    r.searchTwoWordsMs = await search('fix login');
+    r.searchPrefixMs = await search('websoc');
+    r.searchSubstringMs = await search('nboard');
+    r.searchNewestMs = await search('cache', { order: TASK_SORT });
+    r.searchFilteredMs = await search('cache', { selector: FILTERED.selector });
+    r.searchGroupedMs = await search('cache', { groupBy: 'status', order: 'matches' });
+
     log(`${label}: single writes`);
     const writes = await timeEach(200, (i) => tasks.patch(1 + ((i * 7919) % rows), { priority: i % 4 }));
     r.patchMedianMs = median(writes);
