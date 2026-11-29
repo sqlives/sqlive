@@ -107,14 +107,18 @@ export async function runDriverBench(
     );
 
     log(`${label}: search`);
-    // `cache` is in the title of one task in twelve; `websoc` is a half-typed word, `nboard` a
-    // piece of one (the title's trigram index). Grouping reads every match to count it.
+    // Half the tasks are in English, and `cache` is in the title of one in twelve of those;
+    // `websoc` is a half-typed word, `nboard` a piece of one (the title's trigram index). `dang
+    // nhap` and `figuracion` are accented text typed without accents, as words and as a piece.
+    // Grouping reads every match to count it.
     const search = async (text: string, options?: Parameters<typeof tasks.search>[1]) =>
       median(await timeEach(10, () => tasks.search(text, options)));
     r.searchWordMs = await search('cache');
     r.searchTwoWordsMs = await search('fix login');
     r.searchPrefixMs = await search('websoc');
     r.searchSubstringMs = await search('nboard');
+    r.searchFoldedMs = await search('dang nhap');
+    r.searchFoldedSubstringMs = await search('figuracion');
     r.searchNewestMs = await search('cache', { order: TASK_SORT });
     r.searchFilteredMs = await search('cache', { selector: FILTERED.selector });
     r.searchGroupedMs = await search('cache', { groupBy: 'status', order: 'matches' });

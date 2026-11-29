@@ -124,44 +124,148 @@ export type Collections = typeof collections;
 export const TASK_SORT = [{ updated_at: 'desc' as const }];
 export const COMMENT_SORT = [{ created_at: 'desc' as const }];
 
-const VERBS = [
-  'Fix',
-  'Add',
-  'Remove',
-  'Refactor',
-  'Speed up',
-  'Document',
-  'Test',
-  'Redesign',
-  'Investigate',
-  'Migrate',
+/**
+ * The words a task is written in. Half the tasks are in English; the rest in languages whose
+ * accents search has to fold away (`echeance` finds "échéance", `dang nhap` "đăng nhập"). The
+ * German set also holds `ß` ("Bildgröße"), which search keeps as it is.
+ */
+type Locale = {
+  code: string;
+  verbs: string[];
+  nouns: string[];
+  title: (verb: string, noun: string) => string;
+  remarks: string[];
+};
+const before = (verb: string, noun: string) => `${verb} ${noun}`;
+
+const ENGLISH: Locale = {
+  code: 'en',
+  verbs: ['Fix', 'Add', 'Remove', 'Refactor', 'Speed up', 'Document', 'Test', 'Redesign', 'Investigate', 'Migrate'],
+  nouns: [
+    'login flow',
+    'search index',
+    'export to CSV',
+    'dark mode',
+    'websocket reconnect',
+    'image upload',
+    'billing page',
+    'rate limiter',
+    'onboarding',
+    'cache invalidation',
+    'date picker',
+    'audit log',
+  ],
+  title: before,
+  remarks: [
+    'Can reproduce on main.',
+    'Looks good to me.',
+    'This regressed in the last release.',
+    'Needs a test before we merge.',
+    'I will pick this up tomorrow.',
+    'Blocked on the API change.',
+    'Is this still relevant?',
+    'Pushed a fix, please take another look.',
+    'Customers keep asking about this one.',
+    'Moving to the next milestone.',
+  ],
+};
+
+const OTHERS: Locale[] = [
+  {
+    code: 'fr',
+    verbs: ['Corriger', 'Ajouter', 'Supprimer', 'Accélérer', 'Documenter', 'Tester'],
+    nouns: [
+      'l’échéance du rapport',
+      'la page de facturation',
+      'l’export en CSV',
+      'le mode sombre',
+      'la reconnexion WebSocket',
+      'le sélecteur de date',
+    ],
+    title: before,
+    remarks: [
+      'Je peux reproduire sur main.',
+      'Ça me paraît bien.',
+      'Régression depuis la dernière version.',
+      'Il faut un test avant de fusionner.',
+      'Le déploiement de la nouvelle version est bloqué.',
+      'Les clients en parlent souvent.',
+    ],
+  },
+  {
+    code: 'de',
+    verbs: ['prüfen', 'korrigieren', 'beschleunigen', 'entfernen', 'überarbeiten', 'hinzufügen'],
+    nouns: ['Anmeldung', 'Übersetzung im Menü', 'Suchindex', 'Rechnungsseite', 'Bildgröße', 'Datumsauswahl'],
+    title: (verb, noun) => `${noun} ${verb}`,
+    remarks: [
+      'Kann ich auf main reproduzieren.',
+      'Sieht gut aus, danke.',
+      'Seit dem letzten Release kaputt.',
+      'Braucht noch einen Test, bevor wir mergen.',
+      'Wartet auf die Änderung der API.',
+      'Bitte noch einmal prüfen.',
+    ],
+  },
+  {
+    code: 'vi',
+    verbs: ['Sửa lỗi', 'Thêm', 'Xoá', 'Tăng tốc', 'Viết tài liệu cho', 'Kiểm thử'],
+    nouns: ['đăng nhập', 'trang thanh toán', 'xuất file CSV', 'chế độ tối', 'tải ảnh lên', 'bộ chọn ngày'],
+    title: before,
+    remarks: [
+      'Mình tái hiện được trên main.',
+      'Ổn rồi, cảm ơn nhé.',
+      'Lỗi này có từ bản phát hành trước.',
+      'Cần thêm test trước khi merge.',
+      'Đã sửa xong, nhờ kiểm tra lại.',
+      'Khách hàng hỏi về lỗi này suốt.',
+    ],
+  },
+  {
+    code: 'es',
+    verbs: ['Corregir', 'Añadir', 'Eliminar', 'Revisar', 'Acelerar', 'Documentar'],
+    nouns: [
+      'la configuración del año',
+      'el menú de búsqueda',
+      'la página de facturación',
+      'la exportación a CSV',
+      'el inicio de sesión',
+      'el selector de fecha',
+    ],
+    title: before,
+    remarks: [
+      'Se puede reproducir en main.',
+      'Me parece bien.',
+      'Esto falla desde la última versión.',
+      'Falta una prueba antes de fusionar.',
+      'Bloqueado por el cambio de la API.',
+      'La señal del menú falla.',
+    ],
+  },
+  {
+    code: 'pt',
+    verbs: ['Corrigir', 'Adicionar', 'Remover', 'Atualizar', 'Acelerar', 'Revisar'],
+    nouns: [
+      'a página de opções',
+      'a exportação para CSV',
+      'o início de sessão',
+      'a configuração de preços',
+      'o envio de imagens',
+      'a seleção de data',
+    ],
+    title: before,
+    remarks: [
+      'Consigo reproduzir na main.',
+      'Parece bom para mim.',
+      'Isto regrediu na última versão.',
+      'Precisa de um teste antes do merge.',
+      'Revisão feita, podem olhar de novo.',
+      'Os clientes perguntam muito sobre isto.',
+    ],
+  },
 ];
-const NOUNS = [
-  'login flow',
-  'search index',
-  'export to CSV',
-  'dark mode',
-  'websocket reconnect',
-  'image upload',
-  'billing page',
-  'rate limiter',
-  'onboarding',
-  'cache invalidation',
-  'date picker',
-  'audit log',
-];
-const REMARKS = [
-  'Can reproduce on main.',
-  'Looks good to me.',
-  'This regressed in the last release.',
-  'Needs a test before we merge.',
-  'I will pick this up tomorrow.',
-  'Blocked on the API change.',
-  'Is this still relevant?',
-  'Pushed a fix, please take another look.',
-  'Customers keep asking about this one.',
-  'Moving to the next milestone.',
-];
+
+/** A task's language, from its id alone, so its comments are written in it too. */
+const localeOf = (taskId: number): Locale => (taskId % 2 ? ENGLISH : OTHERS[(taskId >> 1) % OTHERS.length]);
 
 /** Seedable, so the node benchmark measures the same rows on every run. */
 export type Random = () => number;
@@ -197,8 +301,14 @@ export class Generator {
     return this.lastTs;
   }
 
-  remark() {
-    return this.pick(REMARKS);
+  /** A comment on `taskId`, in the task's language. */
+  remark(taskId: number) {
+    return this.pick(localeOf(taskId).remarks);
+  }
+
+  title(id: number) {
+    const locale = localeOf(id);
+    return locale.title(this.pick(locale.verbs), this.pick(locale.nouns));
   }
 
   task(id: number, updatedAt: number): Task {
@@ -207,7 +317,7 @@ export class Generator {
       project_id: PROJECT_ID,
       archived: false,
       updated_at: updatedAt,
-      title: `${this.pick(VERBS)} ${this.pick(NOUNS)}`,
+      title: this.title(id),
       // Skewed like a real tracker: most tasks are open or done, few in review.
       status: this.pick([
         'open',
@@ -228,11 +338,11 @@ export class Generator {
       label_ids: LABELS.filter(() => this.chance(0.15)).map((label) => label.id),
       watcher_ids: USERS.filter(() => this.chance(0.1)).map((user) => user.id),
       comment_count: 0,
-      last_comment: this.remark(),
+      last_comment: this.remark(id),
     };
   }
 
-  comment(taskId: number, createdAt: number, body = this.remark()): Comment {
+  comment(taskId: number, createdAt: number, body = this.remark(taskId)): Comment {
     const id = this.commentSeq++;
     return {
       id,

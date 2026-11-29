@@ -428,7 +428,7 @@ export function App({ opened }: { opened: OpenedDB }) {
         <div className="search-bar">
           <input
             type="search"
-            placeholder="Search tasks and comments (cache, websoc, nboard…)"
+            placeholder="Search tasks and comments (cache, nboard, echeance, dang nhap…)"
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
           />

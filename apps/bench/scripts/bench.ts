@@ -196,6 +196,10 @@ if (SEARCH) {
     twoWords: await tasks('fix login'),
     prefix: await tasks('websoc'),
     substring: await tasks('nboard'),
+    // Accented titles typed without accents: French, Vietnamese words in a row, a piece of Spanish.
+    folded: await tasks('echeance'),
+    foldedPhrase: await tasks('dang nhap'),
+    foldedSubstring: await tasks('figuracion'),
     newest: await tasks('cache', { order: TASK_SORT }),
     filtered: await tasks('cache', { selector: buildTaskSelector({ statuses: ['open', 'review'] }) }),
     commentsWord: await comments('release'),
@@ -203,6 +207,8 @@ if (SEARCH) {
     commentsByTask: await comments('release', { groupBy: 'task_id' }),
     // Two words: the phrase and the words anywhere are two FTS5 queries, merged before grouping.
     commentsTwoWordsByTask: await comments('last release', { groupBy: 'task_id' }),
+    commentsFolded: await comments('kiem tra lai'),
+    commentsFoldedByTask: await comments('nouvelle version', { groupBy: 'task_id' }),
     commentsByTaskNewest: await comments('release', { groupBy: 'task_id', order: COMMENT_SORT }),
   };
 }

@@ -125,7 +125,7 @@ export class Simulator {
   commentEvent(taskId: number) {
     const t = this.begin();
     const ts = this.gen.nextTimestamp();
-    const body = this.gen.remark();
+    const body = this.gen.remark(taskId);
     return this.track(
       Promise.all([
         this.comments.upsert(this.gen.comment(taskId, ts, body)),
