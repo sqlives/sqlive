@@ -109,7 +109,7 @@ export function SearchResults({
           {!results.tasks.length && <div className="list-footer">No task matches</div>}
           <div className="search-heading">
             Comments, by task · {more(results.groups.length)} · {results.groupsMs.toFixed(1)} ms
-            <span>{order === 'newest' ? 'newest comment first' : 'most matching comments first'}</span>
+            <span>{order === 'newest' ? 'newest comment first' : 'best match first, then most matching comments'}</span>
           </div>
           {results.groups.map((hit) => (
             <GroupRow

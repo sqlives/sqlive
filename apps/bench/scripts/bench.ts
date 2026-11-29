@@ -199,8 +199,10 @@ if (SEARCH) {
     newest: await tasks('cache', { order: TASK_SORT }),
     filtered: await tasks('cache', { selector: buildTaskSelector({ statuses: ['open', 'review'] }) }),
     commentsWord: await comments('release'),
-    // One row per task, the tasks with the most matching comments first: every match is counted.
-    commentsByTask: await comments('release', { groupBy: 'task_id', order: 'matches' }),
+    // One row per task, by best match, then by how many match: every match is counted.
+    commentsByTask: await comments('release', { groupBy: 'task_id' }),
+    // Two words: the phrase and the words anywhere are two FTS5 queries, merged before grouping.
+    commentsTwoWordsByTask: await comments('last release', { groupBy: 'task_id' }),
     commentsByTaskNewest: await comments('release', { groupBy: 'task_id', order: COMMENT_SORT }),
   };
 }

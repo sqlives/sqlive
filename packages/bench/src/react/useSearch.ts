@@ -13,7 +13,10 @@ export type SearchResults = {
   order: SearchOrder;
   tasks: SearchHit<Task>[];
   tasksMs: number;
-  /** One hit per task, from the comments: its best (or newest) matching comment and their count. */
+  /**
+   * One hit per task, from the comments: its best (or newest) matching comment and their count.
+   * By relevance, tasks rank by their best comment's kind of match, then by how many match.
+   */
   groups: SearchHit<Comment>[];
   /** The tasks of `groups`, by id: one findByIds after the grouped search. */
   groupTasks: Map<number, Task>;
@@ -60,7 +63,7 @@ export function useSearch({
         at = performance.now();
         const groups = await comments.search(text, {
           groupBy: 'task_id',
-          order: newest ? COMMENT_SORT : 'matches',
+          order: newest ? COMMENT_SORT : 'relevance',
           limit: SEARCH_LIMIT,
         });
         const found = await tasks.findByIds(groups.map((hit) => hit.group as number));
