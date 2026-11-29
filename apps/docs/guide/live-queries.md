@@ -102,7 +102,7 @@ tasks.live(query, { throttleMs: 100 }); // a list that need not move more than 1
 
 How many rows past `limit` the live query keeps, unseen, to refill the page without a query (see
 [the fast path](#the-fast-path)). The default is a quarter of the limit, at least 8. Raise it for a
-list whose rows leave often, such as an inbox where reading a task removes it from the unread list.
+list whose rows leave often, such as unread tasks, where opening a task removes it from the list.
 
 ```ts
 tasks.live({ selector: { unread: true }, sort: [{ updated_at: 'desc' }], limit: 50 }, { buffer: 50 });
