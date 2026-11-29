@@ -15,7 +15,7 @@ export type SearchFieldOptions = {
   weight?: number;
   /**
    * - `words` (the default): whole words, each typed word matching the start of one, in any order.
-   *   `cuo van` finds "Nguyễn Văn Cường".
+   *   `muller zoe` finds "Zoë Müller", `dang nhap` finds "đăng nhập".
    * - `substring`: any run of 3 or more characters, separators ignored. `guyen`, `myname448`.
    * - `both`: either. Ranked as a word match when it is one.
    *
@@ -147,6 +147,15 @@ export const parseQuery = (text: string): ParsedQuery => {
 export const wordsQuery = (columns: string[], words: string[]): string | undefined => {
   if (!columns.length || !words.length) return undefined;
   return `{${columns.map(ftsColumn).join(' ')}} : (${words.map((w) => `"${w}"*`).join(' AND ')})`;
+};
+
+/**
+ * An FTS5 query for the words in a row, in order, inside one column, the last one half typed. Only
+ * for two words or more: for one, it is the words query.
+ */
+export const phraseQuery = (columns: string[], words: string[]): string | undefined => {
+  if (!columns.length || words.length < 2) return undefined;
+  return `{${columns.map(ftsColumn).join(' ')}} : "${words.join(' ')}" *`;
 };
 
 /** An FTS5 query on a trigram table: the text appears in one of the columns. */

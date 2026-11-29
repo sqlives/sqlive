@@ -19,6 +19,6 @@ export type {
   SnippetOptions,
   TextRange,
 } from './search';
-export type { SearchHit, SearchOptions } from './searchQuery';
+export type { SearchBy, SearchHit, SearchOptions } from './searchQuery';
 export type { MultiIndex, SearchDef, SearchFieldDef, StoredLayout } from './table';
 export type { PendingWrite, Plugin, QueryEvent, RemovedCollection, SchemaMismatch } from './plugin';

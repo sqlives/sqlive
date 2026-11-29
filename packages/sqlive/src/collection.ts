@@ -404,9 +404,9 @@ export class Collection<Doc = any> {
   /**
    * Full-text search over the fields the schema lists under `search`.
    *
-   *   const hits = await inboxes.search('cuong 0912', { limit: 20 });
-   *   hits[0].fields; // ['name', 'phone']
-   *   snippet(hits[0].doc.name, hits[0].ranges.name);
+   *   const hits = await tasks.search('echeance', { limit: 20 });
+   *   hits[0].fields; // ['title']
+   *   highlight(hits[0].doc.title, hits[0].ranges.title); // 'Corriger l’<mark>échéance</mark> du rapport'
    *
    * Accents and case are ignored on both sides (`đ` is `d`). Each typed word matches the start of
    * a word, in any order; substring fields also match any run of 3 or more characters. Not live:

@@ -1,6 +1,6 @@
 import { compileQuery } from './query';
 import type { CompileOptions } from './query';
-import { matchRanges, parseQuery, substringQuery, textOf, wordsQuery } from './search';
+import { matchRanges, parseQuery, phraseQuery, substringQuery, textOf, wordsQuery } from './search';
 import type { ParsedQuery, TextRange } from './search';
 import { DATA_COLUMN, getPath, jsonPathLiteral, quoteIdent } from './table';
 import type { SearchDef, TableDef } from './table';
@@ -16,13 +16,16 @@ export type SearchOptions<Doc = any> = {
   skip?: number;
   /**
    * Groups the matches by this field (a path that holds one value) and returns one result per
-   * group: its best match, with `group` and `count`. Matching messages grouped by `inbox_id`, say.
+   * group: its best match, with `group` and `count`. Matching comments grouped by `task_id`, say.
    * Documents with no value there are left out.
    */
   groupBy?: (keyof Doc & string) | (string & {});
   /**
-   * - `relevance` (the default): best match first. A word match ranks above a substring match;
-   *   among those, bm25 with the fields' weights decides.
+   * - `relevance` (the default): best match first. The query's words in a row in one field rank
+   *   first, then all its words anywhere, then a substring match; within each, bm25 with the
+   *   fields' weights decides. With `groupBy`, groups follow their best match the same way, but
+   *   between groups whose best matches are alike (both words in a row, say) the one with more
+   *   matches comes first, and only then bm25.
    * - `matches`: with `groupBy`, the groups with the most matches first, then by relevance.
    * - a sort, as a query takes it (`[{ created_at: 'desc' }]`): in that order. With `groupBy`,
    *   each group is represented by its first match in that order, and groups follow it too.
@@ -38,8 +41,11 @@ export type SearchHit<Doc = any> = {
    * 0 when `order` is a sort.
    */
   score: number;
-  /** Found by a word match, or only by a substring match (which ranks after every word match). */
-  by: 'words' | 'substring';
+  /**
+   * How the best match was found: `phrase`, the query's words in a row in one field; `words`, all
+   * of them, anywhere; `substring`, only a substring. Each ranks above the next.
+   */
+  by: SearchBy;
   /** The search fields the query was found in, in schema order. */
   fields: string[];
   /** Where in each of those fields, as offsets into its text: for `highlight` and `snippet`. */
@@ -50,8 +56,15 @@ export type SearchHit<Doc = any> = {
   count?: number;
 };
 
-/** Ranks a substring-only match below every word match: bm25 scores are small negative numbers. */
-const SUBSTRING_TIER = 1_000_000;
+export type SearchBy = 'phrase' | 'words' | 'substring';
+
+/**
+ * The gap between kinds of match: a phrase match scores `-TIER + bm25`, a word match `bm25`, a
+ * substring match `TIER + bm25`. bm25 scores are small negative numbers, so the kind decides first,
+ * and `ROUND(score / TIER)` gives it back: -1, 0 or 1.
+ */
+const TIER = 1_000_000;
+const tierOf = (score: string) => `ROUND(${score} / ${TIER})`;
 
 const MATCHES = '_sqm';
 const BEST = '_sqb';
@@ -72,13 +85,14 @@ type MatchPart = { table: string; match: string; score: string; tier: number };
 const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
   const parts: MatchPart[] = [];
   const words = search.fields.filter((f) => f.wordColumn);
-  const match = wordsQuery(
-    words.map((f) => f.wordColumn!),
-    query.words
-  );
+  const columns = words.map((f) => f.wordColumn!);
+  const match = wordsQuery(columns, query.words);
   if (search.wordTable && match) {
     const fts = quoteIdent(search.wordTable);
-    parts.push({ table: fts, match, score: `bm25(${fts}, ${words.map((f) => f.weight).join(', ')})`, tier: 0 });
+    const bm25 = `bm25(${fts}, ${words.map((f) => f.weight).join(', ')})`;
+    const phrase = phraseQuery(columns, query.words);
+    if (phrase) parts.push({ table: fts, match: phrase, score: `${-TIER} + ${bm25}`, tier: -TIER });
+    parts.push({ table: fts, match, score: bm25, tier: 0 });
   }
   const substrings = search.fields.filter((f) => f.substringColumn);
   const alternatives = [
@@ -96,8 +110,8 @@ const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
     parts.push({
       table: fts,
       match: alternatives.map((q) => `(${q})`).join(' OR '),
-      score: `${SUBSTRING_TIER} + bm25(${fts}, ${substrings.map((f) => f.weight).join(', ')})`,
-      tier: SUBSTRING_TIER,
+      score: `${TIER} + bm25(${fts}, ${substrings.map((f) => f.weight).join(', ')})`,
+      tier: TIER,
     });
   }
   return parts;
@@ -172,7 +186,12 @@ export const compileSearch = (
       (parts.length > 1
         ? `${BEST} AS (SELECT _sqr, MIN(_sqscore) AS _sqscore FROM ${MATCHES} GROUP BY _sqr)`
         : `${BEST} AS (SELECT _sqr, _sqscore FROM ${MATCHES})`);
-    source = `FROM ${BEST} CROSS JOIN ${main} ON ${rowid} = ${BEST}._sqr WHERE ${compiled.where}`;
+    if (!filtered && !sorted && !grouped) {
+      source = `FROM ${BEST}`;
+      row = `${BEST}._sqr`;
+    } else {
+      source = `FROM ${BEST} CROSS JOIN ${main} ON ${rowid} = ${BEST}._sqr WHERE ${compiled.where}`;
+    }
     score = `${BEST}._sqscore`;
   }
   params.push(...compiled.params);
@@ -218,8 +237,11 @@ export const compileSearch = (
       groupOrder = (at) => `${at}_sqo ${desc ? 'DESC' : 'ASC'}, ${at}_sqg`;
     } else {
       pick = `MIN(${score}) AS _sqscore`;
+      // `relevance`: the kind of the best match, then how many match, then bm25.
       groupOrder =
-        order === 'matches' ? (at) => `${at}_sqn DESC, ${at}_sqscore, ${at}_sqg` : (at) => `${at}_sqscore, ${at}_sqg`;
+        order === 'matches'
+          ? (at) => `${at}_sqn DESC, ${at}_sqscore, ${at}_sqg`
+          : (at) => `${tierOf(`${at}_sqscore`)}, ${at}_sqn DESC, ${at}_sqscore, ${at}_sqg`;
     }
     picked =
       `SELECT ${group} AS _sqg, COUNT(*) AS _sqn, ${pick}, ${rowid} AS _sqr ${source} AND ${group} IS NOT NULL ` +
@@ -253,13 +275,13 @@ export const searchHits = <Doc>(table: TableDef, compiled: CompiledSearch, rows:
   return rows.map((row) => {
     const doc = JSON.parse(row.d);
     const raw = Number(row.s);
-    const substring = raw >= SUBSTRING_TIER / 2;
-    const score = compiled.scored ? -(raw - (substring ? SUBSTRING_TIER : 0)) || 0 : 0;
+    const tier = Math.round(raw / TIER);
+    const score = compiled.scored ? -(raw - tier * TIER) || 0 : 0;
     const hit: SearchHit<Doc> = {
       key: row.k,
       doc,
       score,
-      by: substring ? 'substring' : 'words',
+      by: tier < 0 ? 'phrase' : tier > 0 ? 'substring' : 'words',
       fields: [],
       ranges: {},
     };

@@ -215,6 +215,45 @@ describe.each(drivers)('search on %s', (_, makeDriver) => {
     expect(relevance.map((hit) => hit.group).sort()).toEqual([2, 3]);
   });
 
+  it('ranks words in a row above words anywhere, and groups by their best match, then count', async () => {
+    const { messages: col } = await open();
+    const docs = [
+      // inbox 1: one message with the words in a row; inbox 2: three with them apart; inbox 3: two
+      // in a row; inbox 4: not every word, so no match.
+      [1, 1, 10, 'toi la nguyen van an'],
+      [2, 2, 11, 'van anh nguyen'],
+      [3, 2, 12, 'nguyen thi van anh'],
+      [4, 2, 13, 'anh van nguyen oi'],
+      [5, 3, 14, 'nguyen van anh day'],
+      [6, 3, 15, 'gap Nguyễn Văn An'],
+      [7, 4, 16, 'nguyen a'],
+    ].map(([id, inbox_id, created_at, text]) => ({ id, inbox_id, created_at, text }) as any);
+    await col.bulkUpsert(docs);
+
+    const hits = await col.search('nguyen van a');
+    expect(hits.map((hit) => hit.by)).toEqual(['phrase', 'phrase', 'phrase', 'words', 'words', 'words']);
+    expect(keys(hits.slice(3)).sort()).toEqual([2, 3, 4]);
+
+    const grouped = await col.search('nguyen van a', { groupBy: 'inbox_id' });
+    expect(grouped.map((hit) => [hit.group, hit.by, hit.count])).toEqual([
+      [3, 'phrase', 2],
+      [1, 'phrase', 1],
+      [2, 'words', 3],
+    ]);
+    const byCount = await col.search('nguyen van a', { groupBy: 'inbox_id', order: 'matches' });
+    expect(byCount.map((hit) => hit.group)).toEqual([2, 3, 1]);
+    // Filtered, and paged, the same order.
+    const page = await col.search('nguyen van a', {
+      groupBy: 'inbox_id',
+      selector: { inbox_id: { $gt: 0 } },
+      limit: 1,
+      skip: 1,
+    });
+    expect(page.map((hit) => hit.group)).toEqual([1]);
+    // One word: no phrase to find.
+    expect((await col.search('nguyen')).every((hit) => hit.by === 'words')).toBe(true);
+  });
+
   it('keeps the index current through every kind of write', async () => {
     const { driver, inboxes: col } = await open();
     await col.bulkUpsert([inbox(1, 'Lan'), inbox(2, 'Hoa'), inbox(3, 'Mai')]);
