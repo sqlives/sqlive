@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   buildTaskSelector,
   createMetricsSampler,
@@ -13,12 +13,14 @@ import {
 } from '@sqlive/bench';
 import type { LoadConfig, MetricGroup, Task, TaskFilters } from '@sqlive/bench';
 import { RANGE_DEBOUNCE_MS, useTaskWindow } from '@sqlive/bench/react';
+import type { SearchOrder } from '@sqlive/bench/react';
 import type { Mode, PlaygroundDB } from '../device';
 import { colors, mono } from '../ui';
 import { CommentSheet } from './CommentSheet';
 import { ControlSheet } from './ControlSheet';
 import type { SeedConfig, ViewOptions } from './ControlSheet';
 import { FilterBar } from './FilterBar';
+import { SearchResults } from './SearchResults';
 import { TaskList, uiOptions } from './TaskList';
 
 const MATCH_COUNT_CAP = 10_000;
@@ -49,6 +51,9 @@ export function Playground({
 }) {
   const [selectedId, setSelectedId] = useState<number>();
   const [filters, setFilters] = useState<TaskFilters>({});
+  const [searchText, setSearchText] = useState('');
+  const [searchOrder, setSearchOrder] = useState<SearchOrder>('relevance');
+  const searching = searchText.trim().length > 0;
   const [matchCount, setMatchCount] = useState<{ count: number; capped: boolean }>();
   const [firstResultMs, setFirstResultMs] = useState<number>();
   const [view, setView] = useState<ViewOptions>({
@@ -250,6 +255,21 @@ export function Playground({
 
   return (
     <View style={s.screen}>
+      <View style={s.searchBar}>
+        <TextInput
+          style={s.searchInput}
+          placeholder="Search tasks and comments"
+          placeholderTextColor={colors.muted}
+          value={searchText}
+          onChangeText={setSearchText}
+          autoCapitalize="none"
+          autoCorrect={false}
+          clearButtonMode="while-editing"
+        />
+        <Pressable onPress={() => setSearchOrder((o) => (o === 'relevance' ? 'newest' : 'relevance'))}>
+          <Text style={s.searchOrder}>{searchOrder === 'relevance' ? 'best match' : 'newest'}</Text>
+        </Pressable>
+      </View>
       <FilterBar
         filters={filters}
         onChange={setFilters}
@@ -258,28 +278,44 @@ export function Playground({
         firstResultMs={firstResultMs}
       />
       {taskError && <Text style={s.error}>{taskError}</Text>}
-      <Text style={s.status} numberOfLines={1}>
-        {view.windowMode} · pages {win.firstPage}–{win.firstPage + win.pageCount - 1} · limit {taskQuery.limit} ·{' '}
-        {win.after
-          ? `${win.after.inclusive ? 'startAt' : 'startAfter'} ${JSON.stringify(win.after.cursor)}`
-          : 'live head'}
-      </Text>
-      <View style={s.list}>
-        {taskWindow.rowCount === 0 && !taskWindow.loading ? (
-          <Text style={s.empty}>No tasks. Open Controls and seed the database.</Text>
-        ) : (
-          <TaskList
-            rowCount={taskWindow.rowCount}
-            getTask={taskWindow.getTask}
-            hasMore={taskWindow.hasMore}
+      {searching ? (
+        <View style={s.list}>
+          <SearchResults
+            text={searchText}
+            order={searchOrder}
+            tasks={sim.tasks}
+            comments={sim.comments}
+            selector={taskSelector}
             selectedId={selectedId}
             onSelect={onSelect}
-            onRangeChange={onTaskRange}
-            resetKey={taskWindow.resetKey}
-            footer={`End · ${taskWindow.rowCount.toLocaleString()} tasks`}
           />
-        )}
-      </View>
+        </View>
+      ) : (
+        <>
+          <Text style={s.status} numberOfLines={1}>
+            {view.windowMode} · pages {win.firstPage}–{win.firstPage + win.pageCount - 1} · limit {taskQuery.limit} ·{' '}
+            {win.after
+              ? `${win.after.inclusive ? 'startAt' : 'startAfter'} ${JSON.stringify(win.after.cursor)}`
+              : 'live head'}
+          </Text>
+          <View style={s.list}>
+            {taskWindow.rowCount === 0 && !taskWindow.loading ? (
+              <Text style={s.empty}>No tasks. Open Controls and seed the database.</Text>
+            ) : (
+              <TaskList
+                rowCount={taskWindow.rowCount}
+                getTask={taskWindow.getTask}
+                hasMore={taskWindow.hasMore}
+                selectedId={selectedId}
+                onSelect={onSelect}
+                onRangeChange={onTaskRange}
+                resetKey={taskWindow.resetKey}
+                footer={`End · ${taskWindow.rowCount.toLocaleString()} tasks`}
+              />
+            )}
+          </View>
+        </>
+      )}
 
       <Pressable style={s.dock} onPress={() => setControls(true)}>
         <View style={s.stripRow}>
@@ -336,6 +372,19 @@ export function Playground({
 
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
+  searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8 },
+  searchInput: {
+    flex: 1,
+    fontSize: 15,
+    color: colors.text,
+    backgroundColor: colors.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  searchOrder: { fontSize: 13, color: colors.accent },
   error: { color: colors.danger, padding: 8, fontSize: 12 },
   status: { fontSize: 11, color: colors.muted, fontFamily: mono, paddingHorizontal: 12, paddingVertical: 4 },
   list: { flex: 1 },
