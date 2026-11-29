@@ -6,4 +6,4 @@ coverage
 *.log
 .env*
 .bench_results/
-.vitepress/cache
+**/.vitepress/cache
