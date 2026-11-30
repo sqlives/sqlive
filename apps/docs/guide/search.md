@@ -67,13 +67,18 @@ search: {
 
 Changing a weight takes effect at once. Adding a field, removing one, or changing its `match` or
 `digits` changes how the collection is stored: with the [`migration` plugin](./plugins#migration)
-the collection is rewritten and its documents indexed; without it, it starts empty.
+the collection is rewritten and its documents indexed; without it, it starts empty. The same
+happens once when a version of sqlive changes how search text is normalised.
 
 ## How a query matches
 
-The query and the stored text go through the same normalising: lowercase, and the marks of
-accented letters removed (`é`, `ü`, `ñ`, `ç`, `ã`, `ư`…), with `đ` as `d`. Then each field matches
-the way it was declared.
+The query and the stored text go through the same normalising: lowercase, and the accents of
+Latin, Greek and Cyrillic letters removed (`é`, `ü`, `ñ`, `ç`, `ã`, `ư`…), with `đ` as `d`. Then
+each field matches the way it was declared.
+
+The marks of other scripts are kept, because there they make a different word: Thai, Lao and
+Khmer write vowels and tones as marks (`ไก่` is not `ไข่`), and Japanese turns `か` into `が` with
+one.
 
 Letters that are letters of their own, not a letter with a mark, stay as they are: `ø`, `ł`, `ß`,
 `æ`. `søren` finds "Søren" but `soren` does not, and `strasse` does not find "Straße".
@@ -98,6 +103,24 @@ A word in the middle of another (`figuracion`) does not match as a word.
 When the words also come in a row, in the query's order and inside one field, the hit is a
 `phrase` match, and ranks above those that only hold the words somewhere: `dang nhap` finds task 3
 as a `phrase`, while `pagina opcoes` finds task 5 by `words`, since "de" sits between them.
+
+### Scripts without spaces
+
+Chinese, Japanese, Thai, Lao, Khmer and Myanmar are written without spaces between words, so a
+sentence would be one long word, found only by its start. Their text is also indexed as overlapping
+pairs of characters: `修复登录错误` as `修复 复登 登录 录错 错误`. A query is split the same way, so:
+
+```ts
+// title: '修复登录错误'
+await tasks.search('登录'); // found: a two-character word inside the sentence
+await tasks.search('登录错误'); // found, as a phrase: its pairs are in a row
+await tasks.search('错误登录'); // nothing: the same characters, not in that order
+await tasks.search('误'); // found: one character matches anywhere
+```
+
+This applies only to the characters of those scripts. Latin text is stored exactly as before, and
+an app with no such text pays nothing for it. Korean puts spaces between words, so it is matched
+like Latin text: `서울` finds "서울에서".
 
 ### substring
 
