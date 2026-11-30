@@ -6,3 +6,4 @@ export * from './panel';
 export * from './driverBench';
 export * from './marks';
 export * from './searchExamples';
+export * from './size';

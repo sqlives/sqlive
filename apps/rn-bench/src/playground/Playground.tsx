@@ -9,9 +9,11 @@ import {
   randomFilters,
   Simulator,
   simHooks,
+  sizeDetail,
+  sizeSummary,
   startFrameMonitor,
 } from '@sqlive/bench';
-import type { LoadConfig, MetricGroup, Task, TaskFilters } from '@sqlive/bench';
+import type { LoadConfig, MetricGroup, SizeDetail, Task, TaskFilters } from '@sqlive/bench';
 import { RANGE_DEBOUNCE_MS, useTaskWindow } from '@sqlive/bench/react';
 import type { SearchOrder } from '@sqlive/bench/react';
 import type { Mode, PlaygroundDB } from '../device';
@@ -71,6 +73,7 @@ export function Playground({
   const [log, setLog] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [counts, setCounts] = useState('…');
+  const [size, setSize] = useState<SizeDetail>();
   const [groups, setGroups] = useState<MetricGroup[]>([]);
   // Bumped when the data is replaced, so the match count is taken again.
   const [dataVersion, setDataVersion] = useState(0);
@@ -130,8 +133,32 @@ export function Playground({
   // The panel's numbers, once a second. The sampler drains what the hot paths collected.
   const countsRef = useRef(counts);
   countsRef.current = counts;
+  // Two numbers from the file header: cheap enough to read every time the panel refreshes.
+  const sizeRef = useRef('…');
   useEffect(() => {
-    const sample = createMetricsSampler(db, { db: () => [['rows', countsRef.current]] });
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        sizeRef.current = sizeSummary(await db.size());
+      } catch {
+        // Closed while reading.
+      }
+      if (!stopped) timer = setTimeout(read, 1000);
+    };
+    void read();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [db]);
+  useEffect(() => {
+    const sample = createMetricsSampler(db, {
+      db: () => [
+        ['rows', countsRef.current],
+        ['size', sizeRef.current],
+      ],
+    });
     const timer = setInterval(() => setGroups(sample()), 1000);
     return () => clearInterval(timer);
   }, [db]);
@@ -240,6 +267,14 @@ export function Playground({
       }),
     },
     { label: 'Count rows', run: () => void refreshCounts() },
+    {
+      label: 'Size detail',
+      run: run('Size detail', async () => {
+        const detail = await sizeDetail(sim.db);
+        setSize(detail);
+        return `${detail.ms.toFixed(0)} ms${detail.note ? ` · ${detail.note}` : ''}`;
+      }),
+    },
     {
       label: 'find x100',
       run: run('Query x100', async () => {
@@ -356,6 +391,7 @@ export function Playground({
         view={view}
         onView={setView}
         groups={groups}
+        size={size}
         log={log}
       />
       <CommentSheet

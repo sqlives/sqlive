@@ -679,3 +679,35 @@ mark {
   color: inherit;
   border-radius: 2px;
 }
+
+.size-table {
+  display: block;
+  overflow-y: auto;
+  padding: 0 12px 12px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.size-table td {
+  padding: 3px 8px 3px 0;
+}
+
+.size-table td:nth-child(n + 2) {
+  text-align: right;
+  font-family: var(--mono, ui-monospace, monospace);
+  white-space: nowrap;
+}
+
+.size-table td:first-child {
+  width: 100%;
+}
+
+.size-head td {
+  padding-top: 8px;
+  font-weight: 600;
+}
+
+.size-part td:first-child {
+  padding-left: 16px;
+  color: var(--muted);
+}

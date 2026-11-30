@@ -1,7 +1,7 @@
 import React from 'react';
 import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { LOADS } from '@sqlive/bench';
-import type { LoadConfig, LoadState, MetricGroup } from '@sqlive/bench';
+import { formatBytes, LOADS } from '@sqlive/bench';
+import type { LoadConfig, LoadState, MetricGroup, SizeDetail } from '@sqlive/bench';
 import type { WindowMode } from '@sqlive/bench/react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { Mode } from '../device';
@@ -37,6 +37,7 @@ export function ControlSheet({
   view,
   onView,
   groups,
+  size,
   log,
 }: {
   visible: boolean;
@@ -55,6 +56,7 @@ export function ControlSheet({
   view: ViewOptions;
   onView: (view: ViewOptions) => void;
   groups: MetricGroup[];
+  size?: SizeDetail;
   log: string[];
 }) {
   const setView = (patch: Partial<ViewOptions>) => onView({ ...view, ...patch });
@@ -177,6 +179,20 @@ export function ControlSheet({
             </Section>
           ))}
 
+          {size && (
+            <Section title="Size detail">
+              {size.lines.map((line, i) => (
+                <View key={i} style={s.metric}>
+                  <Text style={line.depth ? [s.metricLabel, s.sizePart] : s.sizeHead}>{line.label}</Text>
+                  <Text style={s.metricValue}>
+                    {formatBytes(line.bytes)} · {line.share}
+                  </Text>
+                </View>
+              ))}
+              {size.note && <Text style={s.hint}>{size.note}</Text>}
+            </Section>
+          )}
+
           <Section title="Log">
             {log.map((line, i) => (
               <Text key={i} style={s.log}>
@@ -213,4 +229,6 @@ const s = StyleSheet.create({
   metricValue: { fontSize: 13, color: colors.text, fontFamily: mono },
   warn: { color: colors.warn, fontWeight: '700' },
   log: { fontSize: 11, fontFamily: mono, color: colors.text },
+  sizeHead: { fontSize: 13, fontWeight: '600', color: colors.text, flexShrink: 1 },
+  sizePart: { paddingLeft: 12 },
 });

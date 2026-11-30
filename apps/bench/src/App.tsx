@@ -20,6 +20,7 @@ import { FilterPanel } from './FilterPanel';
 import { CommentList, TaskList, uiOptions } from './lists';
 import { MetricsPanel } from './MetricsPanel';
 import { SearchExamples } from './SearchExamples';
+import { SizeDetailButton } from './SizeDetail';
 import { SearchResults } from './SearchPanel';
 import type { SearchOrder } from '@sqlive/bench/react';
 
@@ -303,6 +304,7 @@ export function App({ opened }: { opened: OpenedDB }) {
               Mark all read (update)
             </button>
             <button onClick={() => void refreshCounts()}>Count rows (COUNT over both tables)</button>
+            <SizeDetailButton db={sim.db} />
             <button
               disabled={busy}
               onClick={() =>

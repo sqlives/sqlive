@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { createMetricsSampler, fmt } from '@sqlive/bench';
+import { useEffect, useRef, useState } from 'react';
+import { createMetricsSampler, fmt, sizeSummary } from '@sqlive/bench';
 import type { MetricGroup } from '@sqlive/bench';
 import { TabsSqlDriver } from 'sqlive/web';
 import type { BenchDB, BenchDriver } from './db';
@@ -8,6 +8,25 @@ const INTERVAL = 1000;
 
 export function MetricsPanel({ db, driver, counts }: { db: BenchDB; driver: BenchDriver; counts: string }) {
   const [groups, setGroups] = useState<MetricGroup[]>([]);
+  // Two numbers from the file header: cheap enough to read every time the panel refreshes.
+  const sizeRef = useRef('…');
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        sizeRef.current = sizeSummary(await db.size());
+      } catch {
+        // Closed while reading.
+      }
+      if (!stopped) timer = setTimeout(read, INTERVAL);
+    };
+    void read();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [db]);
 
   useEffect(() => {
     const sample = createMetricsSampler(db, {
@@ -24,6 +43,7 @@ export function MetricsPanel({ db, driver, counts }: { db: BenchDB; driver: Benc
         ['sqlite', driver.info?.sqliteVersion || '?'],
         ['fallback', driver.info?.fallbackReason || '–', !!driver.info?.fallbackReason],
         ['rows', counts],
+        ['size', sizeRef.current],
       ],
     });
     const timer = setInterval(() => setGroups(sample()), INTERVAL);

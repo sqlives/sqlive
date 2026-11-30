@@ -91,8 +91,7 @@ export async function runDriverBench(
     r.seedRowsPerS = Math.round(rows / (seedMs / 1000));
     r.seedStallMs = seed.stallMs;
 
-    const [[pages], [pageSize]] = await Promise.all([db.sql`PRAGMA page_count`, db.sql`PRAGMA page_size`]);
-    const bytes = pages.page_count * pageSize.page_size;
+    const { bytes } = await db.size();
     r.fileMB = round(bytes / 1024 / 1024);
     r.bytesPerRow = Math.round(bytes / rows);
 
