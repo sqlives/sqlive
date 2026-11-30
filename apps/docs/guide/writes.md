@@ -251,7 +251,20 @@ const { bytes, freeBytes } = await db.size();
 // { bytes: 20_074_496, freeBytes: 4_096 }
 
 const { collections } = await db.size({ collections: true });
-// { tasks: 16_416_768, comments: 3_600_384 }
+// {
+//   tasks: {
+//     bytes: 16_416_768,
+//     documents: 9_400_320,
+//     indexes: {
+//       idx_tasks_project_id_archived_updated_at_id: 761_856,
+//       idx_tasks_project_id_archived_status_updated_at_id: 991_232,
+//       tasks__label_ids: 729_088,
+//       ...
+//     },
+//     search: { words: 1_363_968, substring: 1_273_856 },
+//   },
+//   comments: { bytes: 3_600_384, documents: 2_748_416, indexes: { ... }, search: { words: 516_096 } },
+// }
 ```
 
 - `bytes` counts every page of the database, free ones included. In WAL mode, the WAL file on disk
@@ -259,9 +272,15 @@ const { collections } = await db.size({ collections: true });
 - `freeBytes` is the space that deletes left behind. `db.compact()` gives it back, and `bytes` drops
   by that much.
 - The total reads two numbers from the file header, so it is free to call often.
-- `{ collections: true }` adds bytes per collection: its table, its indexes, its index tables and
-  its search tables. It reads every page of the file, so on a large database it takes as long as a
-  full scan. It needs SQLite's `dbstat` table: `node:sqlite` and sqlite-wasm have it. On a build
-  without it, `collections` is left out.
+- `{ collections: true }` splits each collection into its parts, which add up to its `bytes`:
+  - `documents`: the table that holds the documents.
+  - `indexes`: each index by its SQLite name. `idx_<collection>_<fields>` is an index on columns
+    (it ends with the primary key), `<collection>__<path>` is the table of an array index, and
+    `primary key` is the index of a string primary key.
+  - `search`: `words` and `substring`, the two kinds of search table.
+- That split reads every page of the file, so on a large database it takes as long as a full scan.
+  It needs SQLite's `dbstat` table. `node:sqlite` and sqlite-wasm have it; op-sqlite has it once
+  the app adds `"sqliteFlags": "-DSQLITE_ENABLE_DBSTAT_VTAB=1"` to the `op-sqlite` section of its
+  `package.json`. Without it, `collections` is left out.
 - `db.close()` waits for queued writes, then closes the driver.
 - `db.destroy()` closes the database and deletes its file.

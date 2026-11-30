@@ -49,11 +49,25 @@ export type DatabaseSize = {
   /** Free pages that deletes left behind. `compact()` gives them back to the file system. */
   freeBytes: number;
   /**
-   * Bytes per collection, counting its table, its indexes, its index tables and its search
-   * tables. Present only when asked for (`{ collections: true }`) and when SQLite was built with
-   * the `dbstat` table.
+   * Bytes per collection, split into its parts. Present only when asked for
+   * (`{ collections: true }`) and when SQLite was built with the `dbstat` table.
    */
-  collections?: Record<string, number>;
+  collections?: Record<string, CollectionSize>;
+};
+
+/** One collection in `db.size({ collections: true })`. All sizes are in bytes. */
+export type CollectionSize = {
+  /** All of the parts below. */
+  bytes: number;
+  /** The table that holds the documents. */
+  documents: number;
+  /**
+   * Each index, by its SQLite name: indexes on columns (`idx_<collection>_<fields>`), the primary
+   * key when it is a string (`primary key`), and the tables of array indexes (`<collection>__<path>`).
+   */
+  indexes: Record<string, number>;
+  /** The search tables: `words` for whole words, `substring` for pieces of words. */
+  search: { words?: number; substring?: number };
 };
 
 export const ownTables = (tables: string[], collection: string): string[] =>
@@ -342,8 +356,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
 
   /**
    * The size of the database, after the writes queued so far. The total reads two numbers from
-   * the file header, so it costs nothing. `{ collections: true }` adds bytes per collection; that
-   * reads every page of the file, so it takes time on a large database.
+   * the file header, so it costs nothing. `{ collections: true }` adds each collection split into
+   * documents, indexes and search tables; that reads every page of the file, so it takes time on a
+   * large database.
    */
   async size(options: { collections?: boolean } = {}): Promise<DatabaseSize> {
     await this.drain();
@@ -358,13 +373,12 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     if (!options.collections) return size;
     let rows: SqlRow[];
     try {
-      // One row per table or index; indexes are counted under the table they belong to.
+      // One row per table or index, with the table an index belongs to.
       [rows] = await this.driver.execute([
         {
           sql:
-            'SELECT COALESCE(m.tbl_name, s.name) AS name, SUM(s.pgsize) AS bytes ' +
-            'FROM dbstat AS s LEFT JOIN sqlite_master AS m ON m.name = s.name ' +
-            'WHERE s.aggregate = 1 GROUP BY 1',
+            'SELECT s.name AS name, COALESCE(m.tbl_name, s.name) AS tbl, s.pgsize AS bytes ' +
+            'FROM dbstat AS s LEFT JOIN sqlite_master AS m ON m.name = s.name WHERE s.aggregate = 1',
         },
       ]);
     } catch {
@@ -373,11 +387,26 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     }
     // Longest name first, so a table goes to the collection it is named after.
     const names = Object.keys(this.options.collections).sort((a, b) => b.length - a.length);
-    const collections: Record<string, number> = Object.fromEntries(names.map((name) => [name, 0]));
+    const collections: Record<string, CollectionSize> = {};
+    for (const name of Object.keys(this.options.collections)) {
+      collections[name] = { bytes: 0, documents: 0, indexes: {}, search: {} };
+    }
     for (const row of rows) {
-      const table = String(row.name);
+      const object = String(row.name);
+      const table = String(row.tbl);
+      const bytes = Number(row.bytes) || 0;
       const owner = names.find((name) => table === name || table.startsWith(`${name}__`));
-      if (owner) collections[owner] += Number(row.bytes);
+      if (!owner) continue;
+      const part = collections[owner];
+      part.bytes += bytes;
+      const add = (into: Record<string, number | undefined>, key: string) => (into[key] = (into[key] || 0) + bytes);
+      if (table === owner) {
+        if (object === owner) part.documents += bytes;
+        else add(part.indexes, object.startsWith('sqlite_autoindex_') ? 'primary key' : object);
+      } else if (table.startsWith(`${owner}___sqw`)) add(part.search, 'words');
+      else if (table.startsWith(`${owner}___sqt`)) add(part.search, 'substring');
+      // An array index's table, with whatever indexes SQLite keeps on it.
+      else add(part.indexes, table);
     }
     size.collections = collections;
     return size;

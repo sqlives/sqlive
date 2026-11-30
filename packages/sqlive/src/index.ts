@@ -1,7 +1,7 @@
 export * from './types';
 export * from './schema';
 export { createDatabase, Database } from './database';
-export type { BatchCollection, BatchScope, DatabaseOptions, DatabaseSize } from './database';
+export type { BatchCollection, BatchScope, CollectionSize, DatabaseOptions, DatabaseSize } from './database';
 export { Collection } from './collection';
 export type { Key, Live, LiveOptions, LiveState, UpsertOptions } from './collection';
 export { WindowQuery } from './window';

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDatabase, defineCollection, t } from '../src';
-import type { SqlDriver } from '../src';
+import type { CollectionSize, SqlDriver } from '../src';
 import { NodeSqliteDriver } from '../src/node';
 import { WasmMemoryDriver } from './wasmDriver';
 
@@ -67,8 +67,25 @@ describe.each(drivers)('db.size() on %s', (_, makeDriver) => {
     const { collections } = size;
     expect(collections).toBeDefined();
     expect(Object.keys(collections!).sort()).toEqual(['notes', 'tasks']);
-    expect(collections!.notes).toBeGreaterThan(0);
-    expect(collections!.tasks).toBeGreaterThan(collections!.notes * 20);
+    const { tasks: taskSize, notes: noteSize } = collections!;
+    expect(noteSize.documents).toBeGreaterThan(0);
+    expect(noteSize.indexes).toEqual({});
+    expect(noteSize.search).toEqual({});
+    expect(taskSize.bytes).toBeGreaterThan(noteSize.bytes * 20);
+
+    // Each part on its own: the column index, the label index table, both search tables.
+    expect(Object.keys(taskSize.indexes).sort()).toEqual(['idx_tasks_project_id_updated_at_id', 'tasks__label_ids']);
+    expect(taskSize.documents).toBeGreaterThan(0);
+    for (const bytes of Object.values(taskSize.indexes)) expect(bytes).toBeGreaterThan(0);
+    expect(taskSize.search.words).toBeGreaterThan(0);
+    expect(taskSize.search.substring).toBeGreaterThan(taskSize.search.words!);
+    const parts = (c: CollectionSize) =>
+      c.documents +
+      Object.values(c.indexes).reduce((a, b) => a + b, 0) +
+      (c.search.words || 0) +
+      (c.search.substring || 0);
+    expect(parts(taskSize)).toBe(taskSize.bytes);
+    expect(parts(noteSize)).toBe(noteSize.bytes);
 
     // Every table and index the tasks collection owns is counted under it.
     const [owned] = await db.driver.execute([
@@ -76,16 +93,23 @@ describe.each(drivers)('db.size() on %s', (_, makeDriver) => {
         sql: "SELECT SUM(s.pgsize) AS bytes FROM dbstat AS s JOIN sqlite_master AS m ON m.name = s.name WHERE s.aggregate = 1 AND (m.tbl_name = 'tasks' OR m.tbl_name LIKE 'tasks\\_\\_%' ESCAPE '\\')",
       },
     ]);
-    expect(collections!.tasks).toBe(Number(owned[0].bytes));
-    const [[names]] = await db.driver.execute([
-      { sql: "SELECT COUNT(*) AS n FROM sqlite_master WHERE tbl_name LIKE 'tasks\\_\\_%' ESCAPE '\\'" },
-    ]);
-    // The label index table and the two search tables with their shadow tables.
-    expect(Number(names.n)).toBeGreaterThan(5);
+    expect(taskSize.bytes).toBe(Number(owned[0].bytes));
 
     // What is left over is SQLite's own: the schema, sqlive's meta table, pointer-map pages.
-    const counted = collections!.tasks + collections!.notes;
+    const counted = taskSize.bytes + noteSize.bytes;
     expect(counted).toBeLessThanOrEqual(size.bytes - size.freeBytes);
     expect(counted).toBeGreaterThan((size.bytes - size.freeBytes) * 0.8);
+  });
+
+  it('counts a string primary key as an index', async () => {
+    const db = await createDatabase({
+      driver: await makeDriver(),
+      collections: { tags: defineCollection({ fields: { id: t.string(), name: t.string() }, primaryKey: 'id' }) },
+    });
+    await db
+      .collection('tags')
+      .bulkUpsert(Array.from({ length: 500 }, (_, i) => ({ id: `tag-${i}`, name: `Tag ${i}` })));
+    const { collections } = await db.size({ collections: true });
+    expect(Object.keys(collections!.tags.indexes)).toEqual(['primary key']);
   });
 });
