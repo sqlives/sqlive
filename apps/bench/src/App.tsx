@@ -19,6 +19,7 @@ import type { OpenedDB } from './db';
 import { FilterPanel } from './FilterPanel';
 import { CommentList, TaskList, uiOptions } from './lists';
 import { MetricsPanel } from './MetricsPanel';
+import { SearchExamples } from './SearchExamples';
 import { SearchResults } from './SearchPanel';
 import type { SearchOrder } from '@sqlive/bench/react';
 
@@ -428,7 +429,7 @@ export function App({ opened }: { opened: OpenedDB }) {
         <div className="search-bar">
           <input
             type="search"
-            placeholder="Search tasks and comments (cache, nboard, echeance, dang nhap…)"
+            placeholder="Search tasks and comments (cache, echeance, dang nhap, 登录…)"
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
           />
@@ -436,6 +437,7 @@ export function App({ opened }: { opened: OpenedDB }) {
             <option value="relevance">best match</option>
             <option value="newest">newest</option>
           </select>
+          <SearchExamples onPick={setSearchText} />
         </div>
         <FilterPanel
           filters={filters}
