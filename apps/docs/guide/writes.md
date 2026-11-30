@@ -243,6 +243,25 @@ the batch's own promise settles for all of them. Every write method but `modify`
 
 ## Storage housekeeping
 
+- `db.size()` gives the size of the database in bytes, after the writes queued so far.
 - `db.compact()` gives the space of deleted rows back to the file system.
+
+```ts
+const { bytes, freeBytes } = await db.size();
+// { bytes: 20_074_496, freeBytes: 4_096 }
+
+const { collections } = await db.size({ collections: true });
+// { tasks: 16_416_768, comments: 3_600_384 }
+```
+
+- `bytes` counts every page of the database, free ones included. In WAL mode, the WAL file on disk
+  comes on top until the next checkpoint.
+- `freeBytes` is the space that deletes left behind. `db.compact()` gives it back, and `bytes` drops
+  by that much.
+- The total reads two numbers from the file header, so it is free to call often.
+- `{ collections: true }` adds bytes per collection: its table, its indexes, its index tables and
+  its search tables. It reads every page of the file, so on a large database it takes as long as a
+  full scan. It needs SQLite's `dbstat` table: `node:sqlite` and sqlite-wasm have it. On a build
+  without it, `collections` is left out.
 - `db.close()` waits for queued writes, then closes the driver.
 - `db.destroy()` closes the database and deletes its file.

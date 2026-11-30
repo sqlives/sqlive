@@ -42,6 +42,20 @@ const META_TABLE = quoteIdent('_sqlive_meta');
  * The tables a collection owns besides its own (`<name>__...`), shortest name first: an FTS5 table
  * comes before the shadow tables named after it (`<fts>_data`, ...), which dropping it removes.
  */
+/** What `db.size()` returns. All sizes are in bytes. */
+export type DatabaseSize = {
+  /** The database: pages in use plus free pages. A WAL file on disk comes on top until the next checkpoint. */
+  bytes: number;
+  /** Free pages that deletes left behind. `compact()` gives them back to the file system. */
+  freeBytes: number;
+  /**
+   * Bytes per collection, counting its table, its indexes, its index tables and its search
+   * tables. Present only when asked for (`{ collections: true }`) and when SQLite was built with
+   * the `dbstat` table.
+   */
+  collections?: Record<string, number>;
+};
+
 export const ownTables = (tables: string[], collection: string): string[] =>
   tables.filter((table) => table.startsWith(`${collection}__`)).sort((a, b) => a.length - b.length);
 
@@ -324,6 +338,49 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     await this.driver.execute([{ sql: 'PRAGMA incremental_vacuum' }]);
     // Only meaningful in WAL mode; other journal modes answer without doing anything.
     await this.driver.execute([{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
+  }
+
+  /**
+   * The size of the database, after the writes queued so far. The total reads two numbers from
+   * the file header, so it costs nothing. `{ collections: true }` adds bytes per collection; that
+   * reads every page of the file, so it takes time on a large database.
+   */
+  async size(options: { collections?: boolean } = {}): Promise<DatabaseSize> {
+    await this.drain();
+    const [[pages], [pageSize], [free]] = await this.driver.execute([
+      { sql: 'PRAGMA page_count' },
+      { sql: 'PRAGMA page_size' },
+      { sql: 'PRAGMA freelist_count' },
+    ]);
+    const bytesOf = (row: SqlRow | undefined) => Number(Object.values(row || {})[0]) || 0;
+    const page = bytesOf(pageSize);
+    const size: DatabaseSize = { bytes: bytesOf(pages) * page, freeBytes: bytesOf(free) * page };
+    if (!options.collections) return size;
+    let rows: SqlRow[];
+    try {
+      // One row per table or index; indexes are counted under the table they belong to.
+      [rows] = await this.driver.execute([
+        {
+          sql:
+            'SELECT COALESCE(m.tbl_name, s.name) AS name, SUM(s.pgsize) AS bytes ' +
+            'FROM dbstat AS s LEFT JOIN sqlite_master AS m ON m.name = s.name ' +
+            'WHERE s.aggregate = 1 GROUP BY 1',
+        },
+      ]);
+    } catch {
+      // dbstat is a compile-time option of SQLite.
+      return size;
+    }
+    // Longest name first, so a table goes to the collection it is named after.
+    const names = Object.keys(this.options.collections).sort((a, b) => b.length - a.length);
+    const collections: Record<string, number> = Object.fromEntries(names.map((name) => [name, 0]));
+    for (const row of rows) {
+      const table = String(row.name);
+      const owner = names.find((name) => table === name || table.startsWith(`${name}__`));
+      if (owner) collections[owner] += Number(row.bytes);
+    }
+    size.collections = collections;
+    return size;
   }
 
   /** Waits for queued writes, then closes the driver. */
