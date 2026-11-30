@@ -200,6 +200,9 @@ if (SEARCH) {
     folded: await tasks('echeance'),
     foldedPhrase: await tasks('dang nhap'),
     foldedSubstring: await tasks('figuracion'),
+    // Text without spaces, indexed as pairs: a Chinese word inside a title, Thai with its marks.
+    spaceless: await tasks('登录'),
+    spacelessThai: await tasks('เข้าสู่ระบบ'),
     newest: await tasks('cache', { order: TASK_SORT }),
     filtered: await tasks('cache', { selector: buildTaskSelector({ statuses: ['open', 'review'] }) }),
     commentsWord: await comments('release'),

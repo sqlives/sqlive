@@ -119,6 +119,8 @@ export async function runDriverBench(
     r.searchSubstringMs = await search('nboard');
     r.searchFoldedMs = await search('dang nhap');
     r.searchFoldedSubstringMs = await search('figuracion');
+    // Chinese has no spaces: a two-character word inside a title, found through the pairs index.
+    r.searchSpacelessMs = await search('登录');
     r.searchNewestMs = await search('cache', { order: TASK_SORT });
     r.searchFilteredMs = await search('cache', { selector: FILTERED.selector });
     r.searchGroupedMs = await search('cache', { groupBy: 'status', order: 'matches' });

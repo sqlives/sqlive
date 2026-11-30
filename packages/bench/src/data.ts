@@ -126,8 +126,10 @@ export const COMMENT_SORT = [{ created_at: 'desc' as const }];
 
 /**
  * The words a task is written in. Half the tasks are in English; the rest in languages whose
- * accents search has to fold away (`echeance` finds "échéance", `dang nhap` "đăng nhập"). The
- * German set also holds `ß` ("Bildgröße"), which search keeps as it is.
+ * accents search has to fold away (`echeance` finds "échéance", `dang nhap` "đăng nhập"), or
+ * written without spaces between words (Chinese, Japanese, Thai, Lao, Khmer), or Korean. The
+ * German set also holds `ß` ("Bildgröße"), which search keeps as it is. Each language has a word
+ * in both its titles and its comments (`sua`, `修复`…), for searches that find a task both ways.
  */
 type Locale = {
   code: string;
@@ -137,6 +139,7 @@ type Locale = {
   remarks: string[];
 };
 const before = (verb: string, noun: string) => `${verb} ${noun}`;
+const joined = (verb: string, noun: string) => `${verb}${noun}`;
 
 const ENGLISH: Locale = {
   code: 'en',
@@ -189,7 +192,7 @@ const OTHERS: Locale[] = [
       'Régression depuis la dernière version.',
       'Il faut un test avant de fusionner.',
       'Le déploiement de la nouvelle version est bloqué.',
-      'Les clients en parlent souvent.',
+      'Il reste à corriger le message d’erreur.',
     ],
   },
   {
@@ -234,7 +237,7 @@ const OTHERS: Locale[] = [
     title: before,
     remarks: [
       'Se puede reproducir en main.',
-      'Me parece bien.',
+      'Revisado, me parece bien.',
       'Esto falla desde la última versión.',
       'Falta una prueba antes de fusionar.',
       'Bloqueado por el cambio de la API.',
@@ -260,6 +263,90 @@ const OTHERS: Locale[] = [
       'Precisa de um teste antes do merge.',
       'Revisão feita, podem olhar de novo.',
       'Os clientes perguntam muito sobre isto.',
+    ],
+  },
+  {
+    code: 'zh',
+    verbs: ['修复', '添加', '删除', '优化', '测试', '重构'],
+    nouns: ['登录流程', '搜索索引', '导出功能', '深色模式', '图片上传', '账单页面'],
+    title: joined,
+    remarks: [
+      '在主分支上可以复现。',
+      '看起来没问题。',
+      '上个版本开始出现这个问题。',
+      '合并前需要补充测试。',
+      '已经修复，请再看一下。',
+      '客户一直在问这个问题。',
+    ],
+  },
+  {
+    code: 'ja',
+    verbs: ['修正', '追加', '削除', '高速化', '確認', '改善'],
+    nouns: ['ログイン画面', '検索インデックス', 'CSVエクスポート', 'ダークモード', '画像アップロード', '請求ページ'],
+    title: (verb, noun) => `${noun}を${verb}`,
+    remarks: [
+      'mainで再現できます。',
+      '問題なさそうです。',
+      '前回のリリースから壊れています。',
+      'マージ前にテストが必要です。',
+      '修正しました、もう一度確認してください。',
+      'お客様からよく聞かれます。',
+    ],
+  },
+  {
+    code: 'ko',
+    verbs: ['수정', '추가', '삭제', '개선', '테스트', '검토'],
+    nouns: ['로그인 화면', '검색 색인', 'CSV 내보내기', '다크 모드', '이미지 업로드', '결제 페이지'],
+    title: (verb, noun) => `${noun} ${verb}`,
+    remarks: [
+      'main에서 재현됩니다.',
+      '좋아 보여요.',
+      '지난 릴리스부터 고장났어요.',
+      '머지 전에 테스트가 필요해요.',
+      '수정했습니다, 다시 확인 부탁드려요.',
+      '고객들이 계속 문의합니다.',
+    ],
+  },
+  {
+    code: 'th',
+    verbs: ['แก้ไข', 'เพิ่ม', 'ลบ', 'ปรับปรุง', 'ทดสอบ', 'ตรวจสอบ'],
+    nouns: ['ระบบเข้าสู่ระบบ', 'หน้าชำระเงิน', 'การส่งออกไฟล์', 'โหมดมืด', 'การอัปโหลดรูปภาพ', 'ตัวเลือกวันที่'],
+    title: joined,
+    remarks: [
+      'ทำซ้ำได้บน main',
+      'ดูดีแล้วครับ',
+      'เสียตั้งแต่รุ่นก่อน',
+      'ต้องมีการทดสอบก่อนรวมโค้ด',
+      'แก้ไขแล้ว ช่วยตรวจสอบอีกครั้ง',
+      'ลูกค้าถามเรื่องนี้บ่อยมาก',
+    ],
+  },
+  {
+    code: 'lo',
+    verbs: ['ແກ້ໄຂ', 'ເພີ່ມ', 'ລຶບ', 'ປັບປຸງ', 'ທົດສອບ', 'ກວດສອບ'],
+    nouns: ['ການເຂົ້າສູ່ລະບົບ', 'ໜ້າຊຳລະເງິນ', 'ການສົ່ງອອກໄຟລ໌', 'ໂໝດມືດ', 'ການອັບໂຫລດຮູບ', 'ຕົວເລືອກວັນທີ'],
+    title: joined,
+    remarks: [
+      'ເຮັດຊ້ຳໄດ້ໃນ main',
+      'ເບິ່ງແລ້ວດີ',
+      'ເສຍຕັ້ງແຕ່ລຸ້ນກ່ອນ',
+      'ຕ້ອງມີການທົດສອບກ່ອນ',
+      'ແກ້ໄຂແລ້ວ ກະລຸນາກວດອີກຄັ້ງ',
+      'ລູກຄ້າຖາມເລື່ອງນີ້ເລື້ອຍໆ',
+    ],
+  },
+  {
+    code: 'km',
+    verbs: ['កែ', 'បន្ថែម', 'លុប', 'កែលម្អ', 'សាកល្បង', 'ពិនិត្យ'],
+    nouns: ['ការចូលប្រព័ន្ធ', 'ទំព័របង់ប្រាក់', 'ការនាំចេញ CSV', 'របៀបងងឹត', 'ការផ្ទុករូបភាព', 'ការជ្រើសរើសកាលបរិច្ឆេទ'],
+    title: joined,
+    remarks: [
+      'អាចបង្កើតឡើងវិញនៅលើ main',
+      'មើលទៅល្អ',
+      'ខូចតាំងពីកំណែមុន',
+      'ត្រូវការតេស្តមុនបញ្ចូល',
+      'បានកែរួចហើយ សូមពិនិត្យម្តងទៀត',
+      'អតិថិជនសួររឿងនេះជាញឹកញាប់',
     ],
   },
 ];
