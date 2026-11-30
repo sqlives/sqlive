@@ -4,6 +4,7 @@ import type { DocOf, SqlDriver } from '../src';
 import { migration } from '../src/plugins';
 import { NodeSqliteDriver } from '../src/node';
 import { WasmMemoryDriver } from './wasmDriver';
+import { wordsValue } from '../src/search';
 
 const inboxFields = {
   id: t.int(),
@@ -252,6 +253,68 @@ describe.each(drivers)('search on %s', (_, makeDriver) => {
     expect(page.map((hit) => hit.group)).toEqual([1]);
     // One word: no phrase to find.
     expect((await col.search('nguyen')).every((hit) => hit.by === 'words')).toBe(true);
+  });
+
+  it('searches scripts written without spaces, and keeps the marks that make their letters', async () => {
+    const { db } = await open();
+    const notes = db.collection('messages');
+    const rows = [
+      [1, '修复登录错误'],
+      [2, '北京 上海 东京'],
+      [3, 'ログインのエラーを修正'],
+      [4, 'が 東京都'],
+      [5, 'แก้ไขระบบเข้าสู่ระบบล้มเหลว'],
+      [6, 'ไก่ทอด'],
+      [7, 'ແກ້ໄຂການເຂົ້າສູ່ລະບົບ'],
+      [8, 'កែប្រែការចូលប្រព័ន្ធ'],
+      [9, '로그인 오류 수정, 서울에서 만나요'],
+    ].map(([id, text]) => ({ id, inbox_id: 1, created_at: id, text }) as any);
+    await notes.bulkUpsert(rows);
+    const found = async (q: string) => keys(await notes.search(q));
+    const marked = async (q: string) => {
+      const [hit] = await notes.search(q);
+      return hit && highlight(hit.doc.text, hit.ranges.text);
+    };
+    // A word of two characters inside a sentence, one character, the end of a run.
+    expect(await found('登录')).toEqual([1]);
+    expect(await found('京')).toEqual([2, 4]);
+    expect(await found('错误')).toEqual([1]);
+    expect(await marked('登录错误')).toBe('修复<mark>登录错误</mark>');
+    expect((await notes.search('登录错误'))[0].by).toBe('phrase');
+    // The characters must be in a row: these pairs are all there, but not together.
+    expect(await found('错误登录')).toEqual([]);
+    expect(await found('エラ')).toEqual([3]);
+    // Marks that change the letter are kept: が is not か.
+    expect(await found('か')).toEqual([]);
+    expect(await found('が')).toEqual([4]);
+    // Thai, Lao, Khmer: vowels and tones are marks, kept, and a highlight holds them.
+    expect(await found('เข้าสู่ระบบ')).toEqual([5]);
+    expect(await found('ไก่')).toEqual([6]);
+    expect(await found('ไก')).toEqual([6]);
+    expect(await found('ไข่')).toEqual([]);
+    expect(await marked('ไก่')).toBe('<mark>ไก่</mark>ทอด');
+    expect(await found('ເຂົ້າສູ່')).toEqual([7]);
+    expect(await marked('ເຂົ້າສູ່')).toBe('ແກ້ໄຂການ<mark>ເຂົ້າສູ່</mark>ລະບົບ');
+    expect(await found('ចូល')).toEqual([8]);
+    // Korean has spaces: a word is found by its start, as in Latin text.
+    expect(await found('서울')).toEqual([9]);
+    expect(await marked('서울')).toBe('로그인 오류 수정, <mark>서울</mark>에서 만나요');
+  });
+
+  it('stores Latin text as before: only spaceless scripts are indexed as pairs', () => {
+    const before = (text: string) => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
+    for (const text of [
+      'Nguyễn Văn Cường',
+      'Đơn hàng',
+      'Zoë Müller',
+      'José Ñúñez',
+      'Ελληνικά άέή',
+      'Ёлка й',
+      'fix_448',
+    ]) {
+      expect(wordsValue(text, false)).toBe(before(text));
+    }
+    expect(wordsValue('Fix 登录错误 now', false)).toBe('fix  登录 录错 错误  now 误');
   });
 
   it('keeps the index current through every kind of write', async () => {

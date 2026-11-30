@@ -1,5 +1,5 @@
 import type { CollectionSchema, FieldDef } from './schema';
-import { substringValue, wordsValue } from './search';
+import { SEARCH_TEXT_VERSION, substringValue, wordsValue } from './search';
 import { SqliveError, SqliveQueryError } from './types';
 import type { SqlStatement, SqlValue } from './types';
 
@@ -86,7 +86,7 @@ export type StoredLayout = {
   indexes: string[][];
   multis: { path: string; orderBy: string[] }[];
   /** Absent on a table without search, so adding search to the library left their signatures alone. */
-  search?: { path: string; words: boolean; substring: boolean; digits: boolean }[];
+  search?: { path: string; words: boolean; substring: boolean; digits: boolean; text?: number }[];
 };
 
 /** Column names of a side table. Short, and unlikely to be a field name. */
@@ -420,6 +420,7 @@ export class TableDef {
         words,
         substring,
         digits,
+        text: SEARCH_TEXT_VERSION,
       }));
     }
     return layout;
@@ -480,7 +481,7 @@ export class TableDef {
       const trigger = (suffix: string) => quoteIdent(`${fts}_${suffix}`);
       statements.push(
         {
-          sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${name} USING fts5(${cols.join(', ')}, content=${content}, tokenize='${tokenize}')`,
+          sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${name} USING fts5(${cols.join(', ')}, content=${content}, tokenize="${tokenize}")`,
         },
         { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ai')} AFTER INSERT ON ${table} BEGIN ${insert}; END` },
         { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ad')} AFTER DELETE ON ${table} BEGIN ${remove}; END` },
@@ -493,7 +494,9 @@ export class TableDef {
     };
     const words = search.fields.flatMap((f) => (f.wordColumn ? [f.wordColumn] : []));
     const substrings = search.fields.flatMap((f) => (f.substringColumn ? [f.substringColumn] : []));
-    if (search.wordTable) add(search.wordTable, words, 'unicode61 remove_diacritics 2');
+    // Marks are part of a word (by default unicode61 splits words at them): the vowels and tones
+    // of Thai, Lao and Khmer, which normalising keeps.
+    if (search.wordTable) add(search.wordTable, words, "unicode61 remove_diacritics 2 categories 'L* N* Co M*'");
     if (search.substringTable) add(search.substringTable, substrings, 'trigram');
     return statements;
   }

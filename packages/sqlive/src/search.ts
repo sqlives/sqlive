@@ -32,16 +32,105 @@ export type SearchField = number | SearchFieldOptions;
 /** `[start, end)` offsets into a field's original text. */
 export type TextRange = [number, number];
 
-const MARKS = /\p{M}/gu;
-const WORD = /[\p{L}\p{N}]+/gu;
-const NOT_ALNUM = /[^\p{L}\p{N}]/u;
-const ASCII = /^[\x00-\x7f]*$/;
+/**
+ * How stored search text is made. Part of a search field's layout: when it changes, the text
+ * stored by an older version no longer matches what a query looks for, and the collection is
+ * rewritten (or rebuilt).
+ */
+export const SEARCH_TEXT_VERSION = 2;
 
-/** Lowercase, without accents, `đ` as `d`. Length can change: use {@link foldMapped} for offsets. */
+/**
+ * The combining accents of Latin, Greek and Cyrillic, which folding removes. The marks of other
+ * scripts are kept: in Thai, Lao or Khmer they are vowels and tones, and in Japanese they turn
+ * `か` into `が`; removing them would make different words the same.
+ */
+const ACCENTS = /[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]/gu;
+/** A word: letters, digits, and the marks that belong to them. */
+const WORD = /[\p{L}\p{N}\p{M}]+/gu;
+const NOT_WORD = /[^\p{L}\p{N}\p{M}]/u;
+const NOT_WORD_ALL = /[^\p{L}\p{N}\p{M}]/gu;
+const ASCII = /^[\x00-\x7f]*$/;
+const RECOMPOSE = /[\p{M}\u1100-\u11ff]/u;
+
+/**
+ * Scripts written without spaces between words: Chinese, Japanese kana, Thai, Lao, Khmer, Myanmar.
+ * A word tokenizer sees a whole sentence of them as one word, so their text is also indexed as
+ * pairs of characters (see {@link spacedOut}). Korean puts spaces between words and is not here.
+ *
+ * As code point ranges, not `\p{Script=…}`: Hermes, React Native's engine, rejects script
+ * properties in a regular expression. Only the letters and marks of these ranges count.
+ */
+const SPACELESS_RANGES =
+  '\\u0e00-\\u0eff' + // Thai, Lao
+  '\\u1000-\\u109f\\ua9e0-\\ua9ff\\uaa60-\\uaa7f' + // Myanmar
+  '\\u1780-\\u17ff\\u19e0-\\u19ff' + // Khmer
+  '\\u3005-\\u3007\\u3040-\\u30ff\\u31f0-\\u31ff\\uff66-\\uff9f' + // 々〆〇, kana
+  '\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\u{20000}-\\u{3134f}'; // ideographs
+const SPACELESS_ONE = `(?=[\\p{L}\\p{M}])[${SPACELESS_RANGES}]`;
+const SPACELESS_CHAR = new RegExp(SPACELESS_ONE, 'u');
+const SPACELESS_RUN = new RegExp(`(?:${SPACELESS_ONE})+`, 'gu');
+/** A cheap first look, on UTF-16 code units: Latin, Greek and Cyrillic text never gets past it. */
+const MAYBE_SPACELESS =
+  /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u19e0-\u19ff\u3005-\u9fff\ua9e0-\uaa7f\uf900-\ufaff\uff66-\uff9f\ud840-\ud88f]/;
+const hasSpaceless = (text: string) => MAYBE_SPACELESS.test(text) && SPACELESS_CHAR.test(text);
+/** A letter and the marks after it: one character as a reader counts them. */
+const CLUSTER = /\P{M}\p{M}*|\p{M}+/gu;
+
+/**
+ * Lowercase, without Latin, Greek or Cyrillic accents, `đ` as `d`. Length can change: use
+ * {@link foldMapped} for offsets.
+ */
 export const fold = (text: string): string => {
   const lower = text.toLowerCase();
   if (ASCII.test(lower)) return lower;
-  return lower.normalize('NFD').replace(MARKS, '').replace(/đ/g, 'd');
+  const bare = lower.normalize('NFD').replace(ACCENTS, '');
+  // Composed again only when something is left to compose: the marks of other scripts, or the
+  // jamo NFD splits a Korean syllable into. Latin text never needs it.
+  return (RECOMPOSE.test(bare) ? bare.normalize('NFC') : bare).replace(/đ/g, 'd');
+};
+
+const clustersOf = (run: string): string[] => run.match(CLUSTER) || [];
+
+/** The pairs of characters a run of spaceless text is indexed and searched by. */
+const pairsOf = (clusters: string[]): string[] => {
+  const pairs: string[] = [];
+  for (let i = 0; i + 1 < clusters.length; i++) pairs.push(clusters[i] + clusters[i + 1]);
+  return pairs;
+};
+
+/**
+ * Folded text as a word column stores it. Each run of spaceless text of two characters or more is
+ * replaced by its overlapping pairs (`登录错误` → `登录 录错 错误`), so a word inside a sentence is
+ * found like a word between spaces, and the pairs of a query in a row make a phrase. The last
+ * character of each run goes at the end, so that a single typed character is the start of some
+ * word. Text without such runs is returned as it is.
+ */
+export const spacedOut = (folded: string): string => {
+  if (!hasSpaceless(folded)) return folded;
+  const lasts: string[] = [];
+  const out = folded.replace(SPACELESS_RUN, (run) => {
+    const clusters = clustersOf(run);
+    if (clusters.length < 2) return ` ${run} `;
+    lasts.push(clusters[clusters.length - 1]);
+    return ` ${pairsOf(clusters).join(' ')} `;
+  });
+  return lasts.length ? `${out} ${lasts.join(' ')}` : out;
+};
+
+/** A typed word as the words a word column is searched by: spaceless runs become their pairs. */
+const queryWords = (word: string): string[] => {
+  if (!hasSpaceless(word)) return [word];
+  const words: string[] = [];
+  let at = 0;
+  for (const found of word.matchAll(SPACELESS_RUN)) {
+    const index = found.index as number;
+    if (index > at) words.push(word.slice(at, index));
+    const clusters = clustersOf(found[0]);
+    words.push(...(clusters.length < 2 ? clusters : pairsOf(clusters)));
+    at = index + found[0].length;
+  }
+  if (at < word.length) words.push(word.slice(at));
+  return words;
 };
 
 const foldCache = new Map<string, string>();
@@ -83,12 +172,12 @@ export const foldMapped = (text: string): Mapped => mapped(text, foldChar);
 const compactMapped = (text: string): Mapped =>
   mapped(text, (ch) => {
     const folded = foldChar(ch);
-    return NOT_ALNUM.test(folded) ? folded.replace(/[^\p{L}\p{N}]/gu, '') : folded;
+    return NOT_WORD.test(folded) ? folded.replace(NOT_WORD_ALL, '') : folded;
   });
 
 const digitsMapped = (text: string): Mapped => mapped(text, (ch) => (ch >= '0' && ch <= '9' ? ch : ''));
 
-const compact = (text: string): string => fold(text).replace(/[^\p{L}\p{N}]/gu, '');
+const compact = (text: string): string => fold(text).replace(NOT_WORD_ALL, '');
 const digitsOf = (text: string): string => text.replace(/[^0-9]/g, '');
 
 /** A field's value as text, or undefined when it holds none. */
@@ -102,7 +191,7 @@ export const textOf = (value: unknown): string | undefined => {
 export const wordsValue = (value: unknown, digits: boolean): string | null => {
   const text = textOf(value);
   if (text === undefined) return null;
-  const stored = digits ? digitsOf(text) : fold(text);
+  const stored = digits ? digitsOf(text) : spacedOut(fold(text));
   return stored || null;
 };
 
@@ -119,7 +208,7 @@ export const MIN_SUBSTRING = 3;
 
 /** A typed query, split the ways the two kinds of field compare it. */
 export type ParsedQuery = {
-  /** Folded words, each matched as the start of a word. */
+  /** Folded words, each matched as the start of a word; spaceless text as its pairs. */
   words: string[];
   /** The words made of digits only: the ones a `digits` field can match. */
   digitWords: string[];
@@ -131,18 +220,18 @@ export type ParsedQuery = {
 
 export const parseQuery = (text: string): ParsedQuery => {
   const folded = fold(text);
-  const words = folded.match(WORD) || [];
+  const typed = folded.match(WORD) || [];
   return {
-    words,
-    digitWords: words.filter((word) => /^[0-9]+$/.test(word)),
-    substring: folded.replace(/[^\p{L}\p{N}]/gu, ''),
+    words: typed.flatMap(queryWords),
+    digitWords: typed.filter((word) => /^[0-9]+$/.test(word)),
+    substring: folded.replace(NOT_WORD_ALL, ''),
     digits: digitsOf(text),
   };
 };
 
 /**
- * An FTS5 query: every word must start a word of some column. Words hold only letters and digits,
- * so quoting them is all the escaping FTS5 syntax needs.
+ * An FTS5 query: every word must start a word of some column. Words hold only letters, digits and
+ * marks, so quoting them is all the escaping FTS5 syntax needs.
  */
 export const wordsQuery = (columns: string[], words: string[]): string | undefined => {
   if (!columns.length || !words.length) return undefined;
@@ -194,11 +283,20 @@ const wordRanges = (text: string, words: string[], digits: boolean): TextRange[]
     }
     return ranges;
   }
+  // A pair or a character of spaceless text is found anywhere in it: the column holds every pair.
+  const spaceless = words.filter(hasSpaceless);
+  const others = spaceless.length ? words.filter((word) => !hasSpaceless(word)) : words;
+  for (const word of spaceless) {
+    for (let at = map.text.indexOf(word); at !== -1; at = map.text.indexOf(word, at + 1)) {
+      ranges.push(toOriginal(map, at, at + word.length));
+    }
+  }
+  if (!others.length) return ranges;
   for (const found of map.text.matchAll(WORD)) {
     const token = found[0];
     const at = found.index as number;
     let longest = 0;
-    for (const word of words) if (word.length > longest && token.startsWith(word)) longest = word.length;
+    for (const word of others) if (word.length > longest && token.startsWith(word)) longest = word.length;
     if (longest) ranges.push(toOriginal(map, at, at + longest));
   }
   return ranges;
