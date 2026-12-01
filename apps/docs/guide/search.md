@@ -335,6 +335,28 @@ slow case: wait for two or three characters before searching, as a search box us
 Each search field adds a column of normalised text to the table, and an FTS5 index over it; the
 index reads its text from that column instead of keeping its own copy.
 
+## Size
+
+`db.size({ collections: true })` gives the size of each search index of a collection (see
+[Storage housekeeping](./writes#storage-housekeeping)):
+
+```ts
+const { collections } = await db.size({ collections: true });
+collections.comments.search; // { words: 516_096 }
+collections.tasks.search; // { words: 1_363_968, substring: 1_273_856 }
+```
+
+- `words` is the index of fields with `match: 'words'`, `substring` that of `match: 'substring'`;
+  a field with `match: 'both'` counts in both.
+- Removing a document removes its words from the index in the same transaction: search stops
+  finding it at once, whichever write removed it (`remove`, `removeByIds`, `removeWhere`, or an
+  update that changes the text).
+- The space comes back later. FTS5 records a removal as a marker and drops the old entries when it
+  merges its segments, which it does little by little as more is written. A word leaves the index
+  once no document has it and every segment that held it has been merged.
+- Right after a large removal, `search` in `db.size()` may therefore barely move. Once the segments
+  are merged, their pages turn into free pages, and `db.compact()` gives those back.
+
 ## Platforms
 
 FTS5 and its trigram tokenizer are compiled into `node:sqlite` and the sqlite-wasm build the

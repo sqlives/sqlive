@@ -137,3 +137,5 @@ limited lists, and don't index a field no list filters or sorts on.
 - An integer primary key is the rowid: no separate primary key index.
 - Fields only displayed live in the JSON alone.
 - Deleted rows leave free pages behind; `db.compact()` gives them back to the file system.
+- `db.size({ collections: true })` gives the size of each index, so the cost of one can be
+  measured; see [Storage housekeeping](./writes#storage-housekeeping).
