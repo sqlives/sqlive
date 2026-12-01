@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { formatBytes, sizeDetail } from '@sqlive/bench';
+import { compactWithReport, formatBytes, freeBytesOf, sizeDetail } from '@sqlive/bench';
 import type { SizeDetail } from '@sqlive/bench';
 import type { BenchDB } from './db';
 
@@ -37,22 +37,14 @@ export function SizeDetailLink({ db }: { db: BenchDB }) {
     setBusy('compacting');
     setError(undefined);
     try {
-      const before = await db.size();
-      const start = performance.now();
-      await db.compact();
-      const ms = performance.now() - start;
-      const after = await db.size();
-      setCompacted(
-        `Compacted in ${ms.toFixed(0)} ms: ${formatBytes(before.bytes)} → ${formatBytes(after.bytes)}, ` +
-          `${formatBytes(Math.max(0, before.bytes - after.bytes))} given back.`
-      );
+      setCompacted(await compactWithReport(db));
     } catch (err: any) {
       setError(String(err?.message || err));
     }
     await read();
   };
 
-  const free = detail?.lines.find((line) => line.label === 'free pages')?.bytes || 0;
+  const free = freeBytesOf(detail);
 
   return (
     <>

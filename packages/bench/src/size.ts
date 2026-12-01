@@ -7,6 +7,23 @@ export const formatBytes = (bytes: number): string =>
 export const sizeSummary = (size: DatabaseSize): string =>
   size.freeBytes ? `${formatBytes(size.bytes)} · ${formatBytes(size.freeBytes)} free` : formatBytes(size.bytes);
 
+/** Runs `db.compact()` and says what it gave back. */
+export async function compactWithReport(db: Database<any>): Promise<string> {
+  const before = await db.size();
+  const start = performance.now();
+  await db.compact();
+  const ms = performance.now() - start;
+  const after = await db.size();
+  return (
+    `Compacted in ${ms.toFixed(0)} ms: ${formatBytes(before.bytes)} → ${formatBytes(after.bytes)}, ` +
+    `${formatBytes(Math.max(0, before.bytes - after.bytes))} given back.`
+  );
+}
+
+/** Free pages in a size detail, 0 when there are none. */
+export const freeBytesOf = (detail: SizeDetail | undefined): number =>
+  detail?.lines.find((line) => line.label === 'free pages')?.bytes || 0;
+
 /** One line of the size detail. `depth` 1 is a part of the collection above it. */
 export type SizeLine = { label: string; bytes: number; depth: 0 | 1; share: string };
 

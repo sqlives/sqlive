@@ -1,6 +1,6 @@
 import React from 'react';
 import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { formatBytes, LOADS } from '@sqlive/bench';
+import { formatBytes, freeBytesOf, LOADS } from '@sqlive/bench';
 import type { LoadConfig, LoadState, MetricGroup, SizeDetail } from '@sqlive/bench';
 import type { WindowMode } from '@sqlive/bench/react';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -38,6 +38,7 @@ export function ControlSheet({
   onView,
   groups,
   size,
+  onCompact,
   log,
 }: {
   visible: boolean;
@@ -57,6 +58,7 @@ export function ControlSheet({
   onView: (view: ViewOptions) => void;
   groups: MetricGroup[];
   size?: SizeDetail;
+  onCompact: () => void;
   log: string[];
 }) {
   const setView = (patch: Partial<ViewOptions>) => onView({ ...view, ...patch });
@@ -190,6 +192,12 @@ export function ControlSheet({
                 </View>
               ))}
               {size.note && <Text style={s.hint}>{size.note}</Text>}
+              <Button
+                label={busy ? 'Working…' : `Compact (${formatBytes(freeBytesOf(size))} free)`}
+                kind="plain"
+                disabled={busy || !freeBytesOf(size)}
+                onPress={onCompact}
+              />
             </Section>
           )}
 

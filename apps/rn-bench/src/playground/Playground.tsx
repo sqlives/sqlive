@@ -9,6 +9,7 @@ import {
   randomFilters,
   Simulator,
   simHooks,
+  compactWithReport,
   sizeDetail,
   sizeSummary,
   startFrameMonitor,
@@ -242,6 +243,13 @@ export function Playground({
     }
   };
 
+  // The size section's button: gives the free pages back, then reads the detail again.
+  const compact = run('Compact', async () => {
+    const report = await compactWithReport(sim.db);
+    setSize(await sizeDetail(sim.db));
+    return report;
+  });
+
   const actions = [
     {
       label: 'Clear & seed',
@@ -392,6 +400,7 @@ export function Playground({
         onView={setView}
         groups={groups}
         size={size}
+        onCompact={compact}
         log={log}
       />
       <CommentSheet
