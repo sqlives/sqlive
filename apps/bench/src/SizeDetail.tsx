@@ -4,29 +4,68 @@ import type { SizeDetail } from '@sqlive/bench';
 import type { BenchDB } from './db';
 
 /**
- * A button that reads `db.size({ collections: true })` and shows it in a dialog: each collection
- * with its documents, indexes and search tables. It reads every page, so it runs on a press only.
+ * A `Detail` link for the size row, and the dialog it opens: `db.size({ collections: true })` as
+ * each collection with its documents, indexes and search tables, plus a button that compacts the
+ * file. Reading the detail reads every page, so it runs when the dialog opens only.
  */
-export function SizeDetailButton({ db }: { db: BenchDB }) {
+export function SizeDetailLink({ db }: { db: BenchDB }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [detail, setDetail] = useState<SizeDetail | { error: string }>();
-  const [reading, setReading] = useState(false);
-  const open = async () => {
-    setReading(true);
+  const [detail, setDetail] = useState<SizeDetail>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState<'reading' | 'compacting'>();
+  const [compacted, setCompacted] = useState<string>();
+
+  const read = async () => {
+    setBusy('reading');
+    setError(undefined);
     try {
       setDetail(await sizeDetail(db));
     } catch (err: any) {
-      setDetail({ error: String(err?.message || err) });
+      setError(String(err?.message || err));
     } finally {
-      setReading(false);
+      setBusy(undefined);
     }
-    dialog.current?.showModal();
   };
+
+  const open = () => {
+    setCompacted(undefined);
+    dialog.current?.showModal();
+    void read();
+  };
+
+  const compact = async () => {
+    setBusy('compacting');
+    setError(undefined);
+    try {
+      const before = await db.size();
+      const start = performance.now();
+      await db.compact();
+      const ms = performance.now() - start;
+      const after = await db.size();
+      setCompacted(
+        `Compacted in ${ms.toFixed(0)} ms: ${formatBytes(before.bytes)} → ${formatBytes(after.bytes)}, ` +
+          `${formatBytes(Math.max(0, before.bytes - after.bytes))} given back.`
+      );
+    } catch (err: any) {
+      setError(String(err?.message || err));
+    }
+    await read();
+  };
+
+  const free = detail?.lines.find((line) => line.label === 'free pages')?.bytes || 0;
+
   return (
     <>
-      <button type="button" disabled={reading} onClick={() => void open()}>
-        {reading ? 'Reading size…' : 'Size detail (per collection and index)'}
-      </button>
+      <a
+        href="#size"
+        className="metric-link"
+        onClick={(e) => {
+          e.preventDefault();
+          open();
+        }}
+      >
+        Detail
+      </a>
       <dialog
         ref={dialog}
         className="examples size-detail"
@@ -36,12 +75,24 @@ export function SizeDetailButton({ db }: { db: BenchDB }) {
       >
         <div className="examples-head">
           <strong>Database size</strong>
-          <button type="button" onClick={() => dialog.current?.close()}>
-            Close
-          </button>
+          <span className="size-actions">
+            <button
+              type="button"
+              disabled={!!busy || !free}
+              title="db.compact(): gives the free pages back to the file system"
+              onClick={() => void compact()}
+            >
+              {busy === 'compacting' ? 'Compacting…' : `Compact${free ? ` (${formatBytes(free)} free)` : ''}`}
+            </button>
+            <button type="button" onClick={() => dialog.current?.close()}>
+              Close
+            </button>
+          </span>
         </div>
-        {detail && 'error' in detail && <p className="examples-intro">{detail.error}</p>}
-        {detail && 'lines' in detail && (
+        {error && <p className="examples-intro size-error">{error}</p>}
+        {compacted && <p className="examples-intro size-compacted">{compacted}</p>}
+        {busy === 'reading' && !detail && <p className="examples-intro">Reading every page…</p>}
+        {detail && (
           <>
             <p className="examples-intro">
               db.size({'{ collections: true }'}) read every page in {detail.ms.toFixed(0)} ms.

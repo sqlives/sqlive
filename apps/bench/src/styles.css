@@ -711,3 +711,34 @@ mark {
   padding-left: 16px;
   color: var(--muted);
 }
+
+.metric-link {
+  margin-left: 6px;
+  color: var(--accent, #2563eb);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.metric-link:hover {
+  text-decoration: underline;
+}
+
+/* The dialog sits inside the metric's <b>: back to plain text. */
+dialog.size-detail {
+  font-weight: 400;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.size-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.size-compacted {
+  color: var(--text);
+}
+
+.size-error {
+  color: var(--warn);
+}

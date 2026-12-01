@@ -3,6 +3,7 @@ import { createMetricsSampler, fmt, sizeSummary } from '@sqlive/bench';
 import type { MetricGroup } from '@sqlive/bench';
 import { TabsSqlDriver } from 'sqlive/web';
 import type { BenchDB, BenchDriver } from './db';
+import { SizeDetailLink } from './SizeDetail';
 
 const INTERVAL = 1000;
 
@@ -58,7 +59,15 @@ export function MetricsPanel({ db, driver, counts }: { db: BenchDB; driver: Benc
           {group.rows.map(([label, value, warn]) => (
             <div key={label} className={`metric${warn ? ' warn' : ''}`}>
               <span>{label}</span>
-              <b>{value}</b>
+              <b>
+                {value}
+                {group.title === 'DB' && label === 'size' && (
+                  <>
+                    {' '}
+                    <SizeDetailLink db={db} />
+                  </>
+                )}
+              </b>
             </div>
           ))}
         </div>
