@@ -126,7 +126,8 @@ like Latin text: `서울` finds "서울에서".
 
 Any run of 3 characters or more, with spaces and punctuation ignored on both sides. For short
 fields where users type part of a word: names, titles, codes. It is stored in a trigram index,
-which is several times the size of the text, so leave it off long text such as comment bodies.
+which is about three times the size of the text, so leave it off long text such as comment bodies
+(see [Cost](#cost)).
 
 ```ts
 // title: { match: 'both' }
@@ -316,24 +317,87 @@ snippet(hit.doc.body, hit.ranges.body, { length: 60 });
 
 Takes the options of `highlight`, plus `length` (default 60) and `ellipsis` (default `…`).
 
+## What search stores
+
+Declaring search fields adds two kinds of things to the collection's table. Neither is part of the
+documents.
+
+| What                                    | Name                                        | Holds                                           |
+| --------------------------------------- | ------------------------------------------- | ----------------------------------------------- |
+| A column per field, for `words`         | `_sqw.<field>`, such as `_sqw.title`        | The text normalised: lowercase, accents removed |
+| A column per field, for `substring`     | `_sqt.<field>`, such as `_sqt.title`        | The same, with spaces and punctuation removed   |
+| An FTS5 table per collection, for words | `<collection>___sqw`, such as `tasks___sqw` | The word index of every `_sqw` column           |
+| An FTS5 table, for substrings           | `<collection>___sqt`                        | The trigram index of every `_sqt` column        |
+
+A field with `match: 'both'` has both columns, and `digits` keeps only digits in its column. For a
+task titled "Remove login flow":
+
+| Column       | Value               |
+| ------------ | ------------------- |
+| `_sqw.title` | `remove login flow` |
+| `_sqt.title` | `removeloginflow`   |
+
+When each is made:
+
+- **The columns and tables** are created when the database opens with a schema that declares the
+  field (`createDatabase`), together with triggers that keep each FTS5 table in step with its
+  columns. A field added to a collection that already has documents changes how it is stored: the
+  [`migration` plugin](./plugins#migration) rewrites the collection and fills the columns from
+  each document; without it, the collection starts empty. Removing a field drops its column, and
+  the FTS5 table when no field needs it any more.
+- **The values** are written with the document, in the same statement: `upsert`, `patch` and
+  `update` read the field from the document, normalise it in JavaScript (SQL cannot remove
+  accents), and store it in the column. The trigger then indexes the new text in the same
+  transaction. A write that leaves the text as it was does not touch the index.
+
+The columns are not in `_data`, and documents returned by `find`, `live` or `search` do not have
+them. They show only to plain SQL, such as `SELECT *` in the [DevTools](./devtools) Query tab. The
+FTS5 tables index the columns' text without keeping a copy of it (external content), so the text
+is stored once in the column and once more as the original inside `_data`. Names starting with
+`_sq` are reserved, so they never clash with a field.
+
 ## Cost
 
-Measured with `node:sqlite` on 300,000 comments of about 600 bytes:
+Each search field costs on every write and in the file. The table below is measured with
+`node:sqlite` on 100,000 documents of about 700 bytes of JSON (a 45-character title, a
+600-character body and a phone number), written in batches of 2,000, against the same documents
+without search:
 
-| What                                              | Time            |
-| ------------------------------------------------- | --------------- |
-| Writing, with search on the comment body          | about 2× slower |
-| File size                                         | +16%            |
-| A word in 180,000 comments: best 50, or newest 50 | 80–100 ms       |
-| The same, grouped by task                         | 210 ms          |
-| Three words together (19 tasks)                   | 40 ms           |
-| 20,000 tasks by reporter name or by phone         | 1–4 ms          |
+| Search field                   | Column, per document | Index, per document | File  | Writes |
+| ------------------------------ | -------------------- | ------------------- | ----- | ------ |
+| None                           |                      |                     | 82 MB | 10 µs  |
+| `title` (45 characters), words | 47 B                 | 44 B                | +30%  | 25 µs  |
+| `title`, substring             | 38 B                 | 123 B               | +37%  | 36 µs  |
+| `title`, both                  | 85 B                 | 167 B               | +45%  | 53 µs  |
+| `phone` (10 digits), `digits`  | 10 B                 | 38 B                | +5%   | 24 µs  |
+| `body` (600 characters), words | 602 B                | 333 B               | +191% | 88 µs  |
+| `body`, substring              | 475 B                | 1,511 B             | +252% | 252 µs |
+| `body`, both                   | 1,078 B              | 1,844 B             | +376% | 334 µs |
+
+"Writes" is the time per document in a batch; a single `upsert` adds its own round trip on top.
+As a rule of thumb:
+
+- **The column** is about the length of the text: `words` keeps its spaces, `substring` drops them.
+- **A word index** is about half to one times the text: one entry per distinct word of a document.
+- **A substring index** is about three times the text: one entry per run of 3 characters. On a
+  long field it is the largest part of the file and the slowest part of a write, which is why
+  `substring` and `both` are for short fields (names, titles, codes) and `words` for long text.
+- **The file can grow more than the column and index add up to.** SQLite stores rows in pages of
+  4 KB; a wider row fits fewer rows on a page and leaves more of each page empty. With the body
+  column, the documents table went from 821 to 2,053 bytes per document. A document whose text is
+  long enough to overflow a page pays this the most.
+
+Reads, measured with `node:sqlite` on 300,000 comments:
+
+| Search                                            | Time      |
+| ------------------------------------------------- | --------- |
+| A word in 180,000 comments: best 50, or newest 50 | 80–100 ms |
+| The same, grouped by task                         | 210 ms    |
+| Three words together (19 tasks)                   | 40 ms     |
+| 20,000 tasks by reporter name or by phone         | 1–4 ms    |
 
 The work follows the number of matching documents. A word found in most of the collection is the
 slow case: wait for two or three characters before searching, as a search box usually does.
-
-Each search field adds a column of normalised text to the table, and an FTS5 index over it; the
-index reads its text from that column instead of keeping its own copy.
 
 ## Size
 
