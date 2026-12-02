@@ -171,7 +171,7 @@ describe('query semantics', () => {
 
 describe('schema', () => {
   const columnsOf = async (driver: NodeSqliteDriver, table: string) => {
-    const [rows] = await driver.execute([{ sql: `PRAGMA table_info("${table}")` }]);
+    const [rows] = await driver.execute([{ sql: `PRAGMA table_xinfo("${table}")` }]);
     return rows.map((r) => r.name);
   };
 

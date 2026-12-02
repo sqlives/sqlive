@@ -28,6 +28,12 @@ export type ColumnDef = {
   computed?: boolean;
   /** JSON path of a derived column, for SQL that has to recompute it. */
   path?: string[];
+  /**
+   * A generated column (`VIRTUAL`): SQLite reads it from `_data` with `json_extract` when it needs
+   * it, so it takes no room in the row and no write sets it. Only its indexes store the value, and
+   * every read outside them parses `_data`. When to pick which: see `IndexDef`.
+   */
+  virtual?: boolean;
   multi?: MultiIndex;
   /** Normalised text for full-text search: JavaScript computes it, so SQL cannot update it. */
   search?: boolean;
@@ -82,7 +88,7 @@ export type StoredLayout = {
   version: number;
   pk: string;
   integerKey: boolean;
-  columns: { name: string; type: ColumnType }[];
+  columns: { name: string; type: ColumnType; virtual?: true }[];
   indexes: string[][];
   multis: { path: string; orderBy: string[] }[];
   /** Absent on a table without search, so adding search to the library left their signatures alone. */
@@ -247,17 +253,26 @@ export class TableDef {
     // every match into a temp b-tree and sorts, so a LIMIT 100 page costs a full scan.
     this.indexes = [];
     const multiDefs: { path: string; orderBy: string[] }[] = [];
+    // Fields an index wants in a stored column, and fields only `virtual` indexes use.
+    const stored = new Set<string>();
+    const virtual = new Set<string>();
+    const want = (fields: string[], asVirtual: boolean | undefined) =>
+      fields.forEach((field) => (asVirtual ? virtual : stored).add(field));
     (schema.indexes || []).forEach((index) => {
-      if (!Array.isArray(index) && index.multi) {
-        multiDefs.push({ path: index.path.replace(/\[\]/g, ''), orderBy: (index.orderBy || []).slice() });
+      if (!Array.isArray(index) && 'path' in index && index.multi) {
+        const orderBy = (index.orderBy || []).slice();
+        multiDefs.push({ path: index.path.replace(/\[\]/g, ''), orderBy });
+        want(orderBy, index.virtual);
         return;
       }
-      const fields = Array.isArray(index) ? index.slice() : [index.path];
+      const fields = Array.isArray(index) ? index.slice() : 'fields' in index ? index.fields.slice() : [index.path];
       if (!fields.length) fail('an index needs at least one field');
+      want(fields, !Array.isArray(index) && index.virtual);
       if (fields[fields.length - 1] !== this.primaryPath) fields.push(this.primaryPath);
       this.indexes.push(fields);
     });
-    const needed = new Set([...this.indexes.flat(), ...multiDefs.flatMap((multi) => multi.orderBy)]);
+    const needed = new Set([...stored, ...virtual]);
+    const isVirtual = (field: string) => virtual.has(field) && !stored.has(field);
     Object.keys(schema.fields).forEach((field) => {
       const def = schema.fields[field];
       if (def.kind === 'array' && def.compute) return;
@@ -265,12 +280,22 @@ export class TableDef {
       const { type } = scalarAt(field, 'field');
       const compute = def.compute;
       if (compute) addColumn({ name: field, type, read: compute, computed: true });
-      else addColumn({ name: field, type, root: field, read: (doc) => doc[field] });
+      else {
+        const asVirtual = isVirtual(field) && !def.column;
+        addColumn({ name: field, type, root: field, path: [field], virtual: asVirtual, read: (doc) => doc[field] });
+      }
     });
     needed.forEach((path) => {
       if (path === this.primaryPath || this.columnByName.has(path)) return;
       const { segments, type } = scalarAt(path, 'index field');
-      addColumn({ name: path, type, root: segments[0], path: segments, read: (doc) => getPath(doc, segments) });
+      addColumn({
+        name: path,
+        type,
+        root: segments[0],
+        path: segments,
+        virtual: isVirtual(path),
+        read: (doc) => getPath(doc, segments),
+      });
     });
     multiDefs.forEach(({ path, orderBy }) => {
       const info = this.resolvePath(path);
@@ -409,7 +434,7 @@ export class TableDef {
       version: this.schema.version,
       pk: this.primaryPath,
       integerKey: this.integerKey,
-      columns: this.columns.map(({ name, type }) => ({ name, type })),
+      columns: this.columns.map(({ name, type, virtual }) => (virtual ? { name, type, virtual } : { name, type })),
       indexes: this.indexes,
       multis: this.multis.map(({ path, orderBy }) => ({ path, orderBy })),
     };
@@ -440,11 +465,32 @@ export class TableDef {
     return this.columnByName.get(field)?.type || '';
   }
 
+  /** A column as `CREATE TABLE` or `ALTER TABLE ADD COLUMN` declares it. */
+  columnDefinition(column: ColumnDef): string {
+    const declared = `${quoteIdent(column.name)} ${column.type}`.trim();
+    if (!column.virtual) return declared;
+    const value = `json_extract(${quoteIdent(DATA_COLUMN)}, ${jsonPathLiteral(column.path!)})`;
+    return `${declared} GENERATED ALWAYS AS (${value}) VIRTUAL`;
+  }
+
+  /** Columns a write sets: every column but the generated ones. */
+  writtenColumns(): ColumnDef[] {
+    return this.columns.filter((column) => !column.virtual);
+  }
+
+  /**
+   * The column whose update a trigger listens for to see a field change. `UPDATE OF` sees only the
+   * columns a statement sets, and a generated column is never set: it changes with `_data`.
+   */
+  private changeColumn(field: string): string {
+    return this.columnByName.get(field)?.virtual ? DATA_COLUMN : field;
+  }
+
   createStatements(): SqlStatement[] {
     const table = quoteIdent(this.name);
     const columns = [
       `${quoteIdent(this.primaryPath)} ${this.integerKey ? 'INTEGER PRIMARY KEY' : 'TEXT NOT NULL UNIQUE'}`,
-      ...this.columns.map((c) => `${quoteIdent(c.name)} ${c.type}`.trim()),
+      ...this.columns.map((c) => this.columnDefinition(c)),
       `${quoteIdent(DATA_COLUMN)} TEXT NOT NULL`,
     ];
     // A rowid table rather than WITHOUT ROWID: documents are large, and SQLite's own guidance is
@@ -566,16 +612,20 @@ export class TableDef {
     const order = multi.orderBy.map(quoteIdent);
     const noNulls = order.map((f) => `OLD.${f} IS NOT NULL AND NEW.${f} IS NOT NULL`).join(' AND ');
     const moved = `NOT (${arrayChanged}) AND (${differs(multi.orderBy)}) AND ${noNulls}`;
+    const listened = [...new Set([...multi.orderBy.map((f) => this.changeColumn(f))])].map(quoteIdent);
+    const listenedWithSource = [...new Set([multi.column, ...multi.orderBy.map((f) => this.changeColumn(f))])].map(
+      quoteIdent
+    );
     const move = `UPDATE ${side} SET ${order.map((f, i) => `${sideOrderColumn(i)} = NEW.${f}`).join(', ')} WHERE ${entries}`;
     statements.push(
       {
         sql:
-          `CREATE TRIGGER IF NOT EXISTS ${trigger('am')} AFTER UPDATE OF ${order.join(', ')} ON ${table} ` +
+          `CREATE TRIGGER IF NOT EXISTS ${trigger('am')} AFTER UPDATE OF ${listened.join(', ')} ON ${table} ` +
           `WHEN NEW.${source} IS NOT NULL AND ${moved} BEGIN ${move}; END`,
       },
       {
         sql:
-          `CREATE TRIGGER IF NOT EXISTS ${trigger('au')} AFTER UPDATE OF ${[source, ...order].join(', ')} ON ${table} ` +
+          `CREATE TRIGGER IF NOT EXISTS ${trigger('au')} AFTER UPDATE OF ${listenedWithSource.join(', ')} ON ${table} ` +
           `WHEN (OLD.${source} IS NOT NULL OR NEW.${source} IS NOT NULL) AND (${arrayChanged} OR ${differs(multi.orderBy)}) AND NOT (${moved}) BEGIN ${remove}; ${insert}; END`,
       }
     );
@@ -631,7 +681,7 @@ export class TableDef {
    * which ones the condition skipped.
    */
   upsertSql(options: { onlyIf?: string; returning?: boolean } = {}): string {
-    const fields = [this.primaryPath, ...this.columns.map((c) => c.name), DATA_COLUMN];
+    const fields = [this.primaryPath, ...this.writtenColumns().map((c) => c.name), DATA_COLUMN];
     const updates = fields
       .filter((f) => f !== this.primaryPath)
       .map((f) => `${quoteIdent(f)} = excluded.${quoteIdent(f)}`);
@@ -669,7 +719,7 @@ export class TableDef {
 
   upsertParams(doc: any, raw: string): SqlValue[] {
     const params: SqlValue[] = [this.keyParam(doc[this.primaryPath])];
-    for (const column of this.columns) params.push(toSqlValue(column.read(doc)));
+    for (const column of this.writtenColumns()) params.push(toSqlValue(column.read(doc)));
     params.push(raw);
     return params;
   }

@@ -132,10 +132,38 @@ with `orderBy` rewrites one entry per element whenever an `orderBy` field change
 `updated_at` of a task that gets a comment. Keep `orderBy` for arrays that are shown as sorted,
 limited lists, and don't index a field no list filters or sorts on.
 
+## Stored or virtual columns
+
+A field an index uses is stored twice by default: in the document JSON and in a column of its
+own. [`virtual: true`](./schema#stored-or-virtual-columns) on the index makes it a generated column
+that SQLite reads from the JSON instead, so the row stays as small as the document. Measured with
+`node:sqlite`:
+
+| Case                                                               | Stored  | Virtual       |
+| ------------------------------------------------------------------ | ------- | ------------- |
+| 200,000 documents of about 500 bytes, 3 indexed fields: file       | 122 MB  | 116 MB (−5%)  |
+| Same: a write, a query on the index                                | Same    | Same          |
+| The bench, 100,000 tasks, every index virtual: file                | 88.0 MB | 86.1 MB (−2%) |
+| Same: a `patch` (with array indexes sorted by `updated_at`)        | 127 ms  | 494 ms (×3.9) |
+| Same: first page of `project + status + labels + assignee`         | 0.53 ms | 1.09 ms (×2)  |
+| Same: first page of a filter whose conditions rarely meet together | 11.3 ms | 19.8 ms       |
+| 50,000 documents of about 6 KB: updating the sort field            | 37 µs   | 50 µs (+35%)  |
+
+The saving is the size of the indexed values, a few bytes a field, so it is small next to the
+document. The cost lands where SQLite reads the field outside the index: a condition the index does
+not cover, checked row by row, parses the whole document for every row it checks, and so do the
+triggers of an array index whose `orderBy` uses the field. It grows with the size of the document.
+
+Keep the default for lists that filter on several fields at once and for collections that change
+often. `virtual` suits an index a query answers on its own, on a collection that is written rarely
+and where file size matters, such as a large archive or cache.
+
 ## File size
 
 - An integer primary key is the rowid: no separate primary key index.
 - Fields only displayed live in the JSON alone.
+- The fields of an index are stored a second time in their columns, unless the index is
+  [`virtual`](#stored-or-virtual-columns).
 - Deleted rows leave free pages behind; `db.compact()` gives them back to the file system.
 - `db.size({ collections: true })` gives the size of each index, so the cost of one can be
   measured; see [Storage housekeeping](./writes#storage-housekeeping).

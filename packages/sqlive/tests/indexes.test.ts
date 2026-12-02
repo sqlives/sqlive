@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { migration } from '../src/plugins';
 import { compileQuery, createDatabase, defineCollection, selectStatement, t, TableDef } from '../src';
 import type { DocOf, Query } from '../src';
 import { NodeSqliteDriver } from '../src/node';
@@ -235,6 +236,57 @@ describe('indexes on paths and arrays', () => {
     const second = await createDatabase({ driver, collections: { issues: slim } });
     const tables = await second.sql`SELECT name FROM sqlite_master WHERE name LIKE 'issues%' ORDER BY name`;
     expect(tables).toEqual([{ name: 'issues' }]);
+  });
+
+  it('reads the fields of a virtual index from the document, with the same answers', async () => {
+    // The same indexes, generated from `_data`, except `status`, which a stored index also uses.
+    const virtualIssues = {
+      ...issues,
+      indexes: [
+        { fields: ['project_id', 'archived', 'updated_at'], virtual: true },
+        { fields: ['project_id', 'archived', 'status', 'updated_at'], virtual: true },
+        ['status'],
+        { fields: ['project_id', 'archived', 'assignee.id', 'updated_at'], virtual: true },
+        { path: 'meta.source.id', virtual: true },
+        { path: 'labels.id', multi: true, orderBy: ['project_id', 'archived', 'updated_at'], virtual: true },
+        { path: 'watcher_ids', multi: true },
+      ],
+    };
+    const generated = new TableDef('issues', virtualIssues).columns.filter((c) => c.virtual).map((c) => c.name);
+    expect(generated.sort()).toEqual(['archived', 'assignee.id', 'meta.source.id', 'project_id', 'updated_at']);
+
+    const plain = await open();
+    const driver = new NodeSqliteDriver();
+    const db = await createDatabase({ driver, collections: { issues: virtualIssues }, plugins: [migration()] });
+    const hidden = await db.sql`SELECT name FROM pragma_table_xinfo('issues') WHERE hidden = 2`;
+    expect(hidden.map((row) => row.name).sort()).toEqual(generated);
+
+    const both = [plain.issues, db.collection('issues')];
+    const random = rng(5);
+    const docs = Array.from({ length: 200 }, (_, i) => makeIssue(i + 1, random));
+    const replaced = Array.from({ length: 40 }, (_, i) => makeIssue(i * 3 + 1, random));
+    for (const c of both) {
+      await c.bulkUpsert(docs);
+      await c.bulkUpsert(replaced);
+      await c.patch(3, { updated_at: 5, archived: true });
+      await c.patch(4, { assignee: { id: 77, name: 'y' }, meta: { source: { id: 9 } } });
+      await c.update({ selector: { project_id: 2 } }, { $inc: { updated_at: 10 }, $unset: { 'meta.source': 1 } });
+      await c.update({ selector: { project_id: 1 } }, { $set: { 'assignee.id': 5, labels: [{ id: 3 }] } });
+    }
+    const side = (d: { sql: typeof db.sql }) => d.sql`SELECT * FROM issues__labels_id ORDER BY _sqv, _sqk`;
+    expect(await side(db)).toEqual(await side(plain.db));
+    for (const selector of selectors) {
+      for (const query of [{ selector, sort: byActivity, limit: 20 }, { selector }] as Query<Issue>[]) {
+        expect(ids(await both[1].find(query))).toEqual(ids(await both[0].find(query)));
+      }
+    }
+
+    // Stored and virtual are two layouts: the migration rewrites the collection and keeps it.
+    const stored = await createDatabase({ driver, collections, plugins: [migration()] });
+    expect(await stored.sql`SELECT name FROM pragma_table_xinfo('issues') WHERE hidden = 2`).toEqual([]);
+    expect(ids(await stored.collection('issues').find({ selector: selectors[0], sort: byActivity }))).toEqual(
+      ids(await plain.issues.find({ selector: selectors[0], sort: byActivity }))
+    );
   });
 
   it('rejects indexes it cannot build', () => {

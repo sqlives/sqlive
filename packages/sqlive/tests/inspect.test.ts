@@ -151,8 +151,8 @@ describe.each(drivers)('inspect() on %s', (_, makeDriver) => {
 
     const refused = [
       'DELETE FROM tasks',
-      "UPDATE tasks SET status = 'x'",
-      "INSERT INTO comments (id, task_id, created_at, _data) VALUES ('1', 1, 1, '{}')",
+      'UPDATE tasks SET _data = _data',
+      "INSERT INTO comments (id, _data) VALUES ('1', '{}')",
       'WITH doomed AS (SELECT id FROM tasks) DELETE FROM tasks WHERE id IN doomed',
       'DROP TABLE comments',
       'CREATE TABLE extra (x)',

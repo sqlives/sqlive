@@ -66,7 +66,7 @@ const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean):
   // A column whose type changed, or whose value a function computes, needs its documents.
   for (const column of table.columns) {
     const old = before.get(column.name);
-    if (old ? old.type !== column.type : column.computed) return undefined;
+    if (old ? old.type !== column.type || !!old.virtual !== !!column.virtual : column.computed) return undefined;
   }
   const statements: SqlStatement[] = [];
   // Out first: every index and trigger that may name a column about to go.
@@ -87,7 +87,9 @@ const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean):
   table.columns.forEach((column) => {
     if (before.has(column.name)) return;
     const quoted = quoteIdent(column.name);
-    statements.push({ sql: `ALTER TABLE ${name} ADD COLUMN ${quoted} ${column.type}`.trim() });
+    statements.push({ sql: `ALTER TABLE ${name} ADD COLUMN ${table.columnDefinition(column)}` });
+    // A generated column reads `_data` by itself: no row is written.
+    if (column.virtual) return;
     const multi = column.multi;
     if (multi) {
       const element = multi.elementPath.length ? `json_extract(value, ${jsonPathLiteral(multi.elementPath)})` : 'value';

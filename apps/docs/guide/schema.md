@@ -158,14 +158,15 @@ priority: t.int().column(),
 A document is always stored whole, as JSON, and reading it is one column and one `JSON.parse`. A
 field also gets a column of its own only when SQL needs one:
 
-| Field                                         | Stored                                       |
-| --------------------------------------------- | -------------------------------------------- |
-| Every field                                   | In the document JSON                         |
-| The primary key, and scalars used by an index | Also a real column                           |
-| A scalar marked `.column()`                   | Also a real column                           |
-| A path into an object used by an index        | A derived column, kept current on each write |
-| An array with a `multi` index                 | A side table, one row per element            |
-| Anything else                                 | The JSON only; still queryable, by a scan    |
+| Field                                           | Stored                                             |
+| ----------------------------------------------- | -------------------------------------------------- |
+| Every field                                     | In the document JSON                               |
+| The primary key, and scalars used by an index   | Also a real column                                 |
+| A scalar marked `.column()`                     | Also a real column                                 |
+| A path into an object used by an index          | A derived column, kept current on each write       |
+| A scalar or path used only by `virtual` indexes | A generated column: read from the JSON, not stored |
+| An array with a `multi` index                   | A side table, one row per element                  |
+| Anything else                                   | The JSON only; still queryable, by a scan          |
 
 So a field that is only displayed costs nothing beyond its bytes in the document.
 
@@ -193,7 +194,39 @@ indexes: [['project_id', 'assignee.id', 'updated_at']];
 // serves: { project_id: 1, 'assignee.id': 7 }, sorted by updated_at
 ```
 
-`{ path: 'assignee.id' }` is the same as `['assignee.id']`.
+`{ path: 'assignee.id' }` is the same as `['assignee.id']`, and
+`{ fields: ['project_id', 'updated_at'] }` the same as `['project_id', 'updated_at']`.
+
+### Stored or virtual columns
+
+By default the fields of an index are copied into columns of their own: each write stores the value
+twice, once in the document JSON and once in the column. With `virtual: true`, they are generated
+columns instead, which SQLite reads from the JSON (`json_extract`) when it needs them:
+
+```ts
+indexes: [
+  ['project_id', 'archived', 'updated_at'], // stored (the default)
+  { fields: ['project_id', 'status', 'updated_at'], virtual: true },
+  { path: 'meta.source.id', virtual: true },
+  { path: 'labels.id', multi: true, orderBy: ['project_id', 'updated_at'], virtual: true }, // for orderBy
+];
+```
+
+The index itself is the same either way: it holds the value and serves the same queries just as
+fast. What changes is the row:
+
+|                                                   | Stored (default)            | `virtual: true`                              |
+| ------------------------------------------------- | --------------------------- | -------------------------------------------- |
+| Bytes in the row                                  | The value, next to the JSON | None                                         |
+| A query the index answers on its own              | Same                        | Same                                         |
+| A condition checked row by row (not in the index) | Reads the column            | Parses the document, for every row           |
+| An update of the document                         | Sets the changed columns    | Every virtual index recomputes from the JSON |
+| Adding the index to a collection with data        | Writes every row            | Writes only the index                        |
+
+A field takes no virtual column as soon as one index uses it without `virtual`, or it is marked
+`.column()`: some query wanted it fast. Switching an index between stored and virtual changes the
+table, so with the [`migration` plugin](./plugins#migration) the collection is rewritten. What it
+costs, measured, is on [Indexes and storage](./indexes#stored-or-virtual-columns).
 
 ### Array indexes
 

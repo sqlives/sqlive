@@ -129,8 +129,38 @@ export const t = {
  *   50 index entries however common the label is. That costs one index entry per element, rewritten
  *   whenever an `orderBy` field of the document changes; leave it out for arrays that are filtered
  *   on without a sorted, limited list. `orderBy` fields must always hold a value.
+ * - `{ fields: ['project_id', 'updated_at'], virtual: true }`: the same as the array form, with
+ *   `virtual` (also allowed on the `path` forms, where it applies to `orderBy`).
+ *
+ * Each field of an index gets a column next to `_data`, stored (the default) or virtual. The
+ * index is the same B-tree either way: same size, and as fast for a query it answers on its own.
+ * Only the row differs.
+ *
+ * Stored column (default): writes copy the value out of the document into the column.
+ * - Good: SQLite reads the value straight from the row. A condition the index does not cover,
+ *   checked row by row, costs nothing extra; a patch sets only the columns it changes; the
+ *   triggers of an array index's `orderBy` compare two plain values. Speed does not depend on how
+ *   large the document is.
+ * - Bad: the value is stored twice, in `_data` and in the column (a few bytes per field: about 2%
+ *   of the file on the bench, 5% on 500-byte documents). Adding the index to a collection with
+ *   data writes every row once to fill the column.
+ *
+ * Virtual column (`virtual: true`): a generated column, `json_extract(_data, path)`.
+ * - Good: nothing in the row and nothing to write, so the file is that much smaller. Adding the
+ *   index writes only the index, not the rows.
+ * - Bad: every read of the value outside the index parses the whole document. A condition the
+ *   index does not cover parses each row it checks (about 2× slower filters on the bench); every
+ *   update recomputes every virtual index and the `orderBy` triggers from the JSON (`patch` 3.9×
+ *   slower on the bench, +35% on 6 KB documents). The bigger the document, the worse.
+ *
+ * So virtual suits an index a query answers on its own, on a collection that is written rarely and
+ * where size matters (an archive, a cache). A field gets a stored column as soon as one index uses
+ * it without `virtual`, or it is marked `.column()`: some query wanted it fast.
  */
-export type IndexDef = string[] | { path: string; multi?: boolean; orderBy?: string[] };
+export type IndexDef =
+  | string[]
+  | { fields: string[]; virtual?: boolean }
+  | { path: string; multi?: boolean; orderBy?: string[]; virtual?: boolean };
 
 /** A collection schema in its plain form. `Doc` is carried in the type only. */
 export type CollectionSchema<Doc = any> = {
@@ -167,7 +197,13 @@ export function defineCollection<F extends Fields>(input: {
     version: input.version ?? 0,
     primaryKey: input.primaryKey,
     fields: Object.fromEntries(Object.entries(input.fields).map(([key, field]) => [key, field.def])),
-    indexes: (input.indexes || []).map((index) => (Array.isArray(index) ? index.slice() : { ...index })),
+    indexes: (input.indexes || []).map((index) =>
+      Array.isArray(index)
+        ? index.slice()
+        : 'fields' in index
+          ? { ...index, fields: index.fields.slice() }
+          : { ...index }
+    ),
   };
   if (input.search) schema.search = { ...input.search };
   return schema;

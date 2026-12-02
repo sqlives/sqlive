@@ -90,7 +90,7 @@ describe('migration plugin', () => {
     expect(await back.collection('tasks').count()).toBe(50);
     const left = await back.sql`SELECT name FROM sqlite_master WHERE name LIKE 'tasks\\_\\_%' ESCAPE '\\'`;
     expect(left).toEqual([]);
-    const columns = await back.sql`SELECT name FROM pragma_table_info('tasks')`;
+    const columns = await back.sql`SELECT name FROM pragma_table_xinfo('tasks')`;
     expect(columns.map((row) => row.name)).toEqual(['id', 'project_id', 'updated_at', '_data']);
     expect(ids(await back.collection('tasks').find({ selector: { label_ids: 9 } }))).toEqual([1]);
   });

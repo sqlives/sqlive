@@ -579,6 +579,7 @@ export class Collection<Doc = any> {
       // A patch replaces the whole field, so every column read from it follows from the new value.
       const part = { [field]: value };
       this.def.columnsOf(field).forEach((column) => {
+        if (column.virtual) return;
         columnSets.push(`${quoteIdent(column.name)} = ?`);
         columnParams.push(toSqlValue(column.read(part)));
       });
@@ -658,6 +659,7 @@ export class Collection<Doc = any> {
         const path = jsonPathLiteral(field.split('.'));
         let direct = false;
         this.def.columnsOf(field.split('.')[0]).forEach((column) => {
+          if (column.virtual) return;
           if (column.name === field && !column.path && !column.multi) direct = true;
           else recompute.add(column);
         });

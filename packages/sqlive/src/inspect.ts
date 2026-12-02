@@ -65,9 +65,13 @@ export const schemaFromLayout = (layout: StoredLayout): CollectionSchema => {
     const match = field.words && field.substring ? 'both' : field.words ? 'words' : 'substring';
     search[field.path] = { match, digits: field.digits };
   }
+  // An index was declared `virtual` exactly when one of its fields has a generated column: a field
+  // any other index stores is stored, so its column says nothing about this index.
+  const generated = new Set(layout.columns.filter((column) => column.virtual).map((column) => column.name));
+  const virtual = (fields: string[]) => (fields.some((field) => generated.has(field)) ? { virtual: true } : {});
   const indexes: IndexDef[] = [
-    ...layout.indexes.map((index) => index.slice()),
-    ...layout.multis.map(({ path, orderBy }) => ({ path, multi: true, orderBy: orderBy.slice() })),
+    ...layout.indexes.map((index) => ({ fields: index.slice(), ...virtual(index) })),
+    ...layout.multis.map(({ path, orderBy }) => ({ path, multi: true, orderBy: orderBy.slice(), ...virtual(orderBy) })),
   ];
   return {
     version: layout.version,
