@@ -369,9 +369,14 @@ export const snippet = (text: string, ranges: TextRange[], options: SnippetOptio
   const first = mergeRanges(ranges)[0] || [0, 0];
   let from = Math.max(0, Math.min(first[0] - Math.floor(length / 3), text.length - length));
   let to = Math.min(text.length, from + length);
-  // Move each cut to the nearest space within a few characters, so words stay whole.
+  // Move each cut to the nearest space within a few characters, so words stay whole. Reaching the
+  // start or the end of the text first means there is nothing to cut on that side.
   const space = (index: number, step: number) => {
-    for (let i = index, n = 0; n < 12 && i > 0 && i < text.length; i += step, n++) if (text[i] === ' ') return i;
+    for (let i = index, n = 0; n < 12; i += step, n++) {
+      if (i <= 0) return -1;
+      if (i >= text.length) return text.length;
+      if (text[i] === ' ') return i;
+    }
     return index;
   };
   if (from > 0) from = Math.min(space(from, -1) + 1, first[0]);

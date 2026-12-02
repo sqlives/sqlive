@@ -278,15 +278,21 @@ const rest = byComment.filter((hit) => !seen.has(hit.group as number));
 
 ## highlight
 
-Wraps each range of a field's text in marks. `escape` applies to the text and not to the marks:
-pass an HTML escaper when the result goes into `innerHTML`.
+Wraps each range of a field's text in marks.
+
+| Option   | Default   | What it does                                                                   |
+| -------- | --------- | ------------------------------------------------------------------------------ |
+| `open`   | `<mark>`  | Put before each match: any string, `<em>`, `<b class="hit">`, `**`             |
+| `close`  | `</mark>` | Put after each match                                                           |
+| `escape` | none      | Applied to the text and not to the marks: pass an HTML escaper for `innerHTML` |
 
 ```ts
 import { highlight } from 'sqlive';
 
 const [hit] = await tasks.search('muller');
 highlight(hit.doc.reporter.name, hit.ranges['reporter.name']); // 'Zoë <mark>Müller</mark>'
-highlight(text, ranges, { open: '**', close: '**' });
+highlight(text, ranges, { open: '<em>', close: '</em>' }); // 'Zoë <em>Müller</em>'
+highlight(text, ranges, { open: '**', close: '**' }); // Markdown
 highlight(text, ranges, { escape: escapeHtml });
 ```
 
@@ -310,9 +316,13 @@ was left out. For a long field such as a comment.
 ```ts
 import { snippet } from 'sqlive';
 
-const [hit] = await comments.search('ban dich');
+// body: 'Yesterday I sent the new translation for the French version of the guide, but the old
+//        one is still online, so readers keep finding it first.'
+const [hit] = await comments.search('french version');
 snippet(hit.doc.body, hit.ranges.body, { length: 60 });
-// 'Hôm qua em đã gửi <mark>bản</mark> <mark>dịch</mark> mới cho phiên <mark>bản</mark> tiếng Pháp, nhưng…'
+// '…translation for the <mark>French</mark> <mark>version</mark> of the guide, but the old…'
+snippet(hit.doc.body, hit.ranges.body, { open: '<em>', close: '</em>' });
+// '…translation for the <em>French</em> <em>version</em> of the guide, but the old…'
 ```
 
 Takes the options of `highlight`, plus `length` (default 60) and `ellipsis` (default `…`).

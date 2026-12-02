@@ -482,4 +482,13 @@ describe('highlight and snippet', () => {
     expect(out.replace(/<\/?mark>|…/g, '').length).toBeLessThanOrEqual(64);
     expect(snippet('ngắn', [[0, 4]])).toBe('<mark>ngắn</mark>');
   });
+
+  it('keeps the start of the text whole when the match is near it', () => {
+    const text =
+      'Yesterday I sent the new translation for the French version of the guide, but the old one is still online.';
+    const at = text.indexOf('new');
+    expect(snippet(text, [[at, at + 3]], { length: 60, open: '<em>', close: '</em>' })).toBe(
+      'Yesterday I sent the <em>new</em> translation for the French version of…'
+    );
+  });
 });
