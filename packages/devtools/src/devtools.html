@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sqlive devtools</title>
+  </head>
+  <body>
+    <!--
+      Serve this page from the app's own origin (copy it next to standalone.js into the app's
+      static files), and set the two values the app passes to webDriver.
+    -->
+    <script type="module">
+      import { mount } from './standalone.js';
+
+      mount(document.body, {
+        fileName: 'app.sqlite3',
+        worker: () => new Worker('/db.worker.js', { type: 'module' }),
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    // Straight to the sources of sqlive: no build step before checking or testing this package.
+    "paths": {
+      "sqlive": ["../sqlive/src/index.ts"],
+      "sqlive/*": ["../sqlive/src/*/index.ts"]
+    }
+  },
+  "include": ["src", "tests", "tsup.config.ts", "vitest.config.ts"]
+}
