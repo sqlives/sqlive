@@ -15,6 +15,7 @@ export default defineConfig({
       { find: /^sqlive\/web\/(worker|runtime)$/, replacement: `${packages}/sqlive/src/web/$1.ts` },
       { find: /^sqlive\/(\w+)$/, replacement: `${packages}/sqlive/src/$1/index.ts` },
       { find: /^sqlive$/, replacement: `${packages}/sqlive/src/index.ts` },
+      { find: /^@sqlive\/devtools$/, replacement: `${packages}/devtools/src/index.tsx` },
     ],
     // @sqlive/bench imports React without installing it: this app's copy is the one.
     dedupe: ['react'],
@@ -22,6 +23,8 @@ export default defineConfig({
   // sqlite-wasm loads its .wasm relative to its own module URL, which pre-bundling would break.
   optimizeDeps: { exclude: ['@sqlite.org/sqlite-wasm'] },
   worker: { format: 'es' },
+  // The bench, and the devtools page that opens its database from another tab.
+  build: { rollupOptions: { input: { main: here('index.html'), devtools: here('devtools.html') } } },
   server: {
     port: 5199,
     fs: { allow: [here('../..')] },

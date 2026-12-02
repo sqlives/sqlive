@@ -240,7 +240,12 @@ export function App({ opened }: { opened: OpenedDB }) {
   return (
     <div className="app">
       <aside className="sidebar">
-        <h1>sqlive bench</h1>
+        <h1>
+          sqlive bench{' '}
+          <a className="devtools-link" href="devtools.html" target="sqlive-devtools" title="Open the devtools page">
+            DevTools ↗
+          </a>
+        </h1>
         <section>
           <div className="section-title">Data</div>
           <div className="grid3">

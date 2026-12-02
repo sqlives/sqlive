@@ -4,11 +4,15 @@ import { TabsSqlDriver, WorkerSqlDriver } from 'sqlive/web';
 import { collections } from '@sqlive/bench';
 import type { Collections } from '@sqlive/bench';
 
+/** The OPFS file of the bench, also opened by the devtools page. */
+export const FILE_NAME = 'bench.sqlite3';
+
 export type BenchDB = Database<Collections>;
 export type BenchDriver = WorkerSqlDriver | TabsSqlDriver;
 export type OpenedDB = { db: BenchDB; driver: BenchDriver; openMs: number };
 
-const startWorker = () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' });
+/** The app's worker; the devtools page (devtools.html) starts the same one. */
+export const startWorker = () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' });
 
 /**
  * Several tabs share the database unless `?tabs=0`: one holds it, the others go through its worker.
@@ -18,13 +22,13 @@ export const openDatabase = async (persistent: boolean, multiTab: boolean): Prom
   const started = performance.now();
   let driver: BenchDriver;
   if (multiTab && TabsSqlDriver.supported()) {
-    driver = await TabsSqlDriver.open({ fileName: 'bench.sqlite3', persistent, createWorker: startWorker });
+    driver = await TabsSqlDriver.open({ fileName: FILE_NAME, persistent, createWorker: startWorker });
   } else {
     const worker = startWorker();
     // Releases the OPFS access handles as the page goes away, so the next page load (a reload) does
     // not have to wait for this worker to die on its own before it can open the database.
     addEventListener('pagehide', () => worker.terminate());
-    driver = await WorkerSqlDriver.open(worker, { fileName: 'bench.sqlite3', persistent });
+    driver = await WorkerSqlDriver.open(worker, { fileName: FILE_NAME, persistent });
   }
   const db = await createDatabase({ driver, collections });
   return { db, driver, openMs: performance.now() - started };

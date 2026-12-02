@@ -742,3 +742,9 @@ dialog.size-detail {
 .size-error {
   color: var(--warn);
 }
+
+.devtools-link {
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 6px;
+}

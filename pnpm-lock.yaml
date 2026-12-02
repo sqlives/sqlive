@@ -196,6 +196,9 @@ importers:
       '@sqlive/bench':
         specifier: workspace:*
         version: link:../../packages/bench
+      '@sqlive/devtools':
+        specifier: workspace:*
+        version: link:../../packages/devtools
       '@tanstack/react-virtual':
         specifier: 3.14.25
         version: 3.14.25(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
