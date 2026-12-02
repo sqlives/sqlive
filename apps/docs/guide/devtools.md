@@ -1,0 +1,141 @@
+# DevTools
+
+`@sqlive/devtools` is a page that looks into the app's database while it runs: the collections,
+their documents, queries with their plans, full-text search, read-only SQL, structure and sizes.
+It is a page of its own, opened next to the app, not a browser extension: nothing to install in
+the browser, and it works in any browser the app runs in.
+
+| Tab       | Shows                                                                                |
+| --------- | ------------------------------------------------------------------------------------ |
+| Data      | Documents of a collection by selector, sort and page; search; one document as JSON   |
+| Explain   | (on Data) the SQL a query compiles to, SQLite's plan, and warnings for full scans    |
+| Query     | One SQL statement that reads, with its rows                                          |
+| Structure | Columns, indexes, array indexes and search fields, and the SQL SQLite keeps for them |
+| Size      | `db.size({ collections: true })`: each collection, its indexes and its search tables |
+
+What it shows follows the app: a write in any tab refreshes the counts and the page of documents
+on screen, at most twice a second.
+
+## In a web app
+
+The page joins the app's tabs on the same database, the way a second tab of the app would: it
+reads through the tab that holds the database, or holds it itself while the app is closed. So it
+needs what a second tab needs:
+
+- **The app's origin.** OPFS and BroadcastChannel do not cross origins: the page is served by the
+  app, at a path such as `/devtools.html`.
+- **The same file and worker.** The page passes the app's `fileName` and starts the app's worker.
+- **The multi-tab driver.** The app opens with `webDriver({ worker: () => new Worker(...) })`, a
+  function that starts the worker (the default way). A started `Worker` keeps the file to one tab.
+
+### With a bundler
+
+```bash
+pnpm add -D @sqlive/devtools
+```
+
+Add a second page next to the app's `index.html`:
+
+```html
+<!-- devtools.html -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>sqlive devtools</title>
+  </head>
+  <body>
+    <script type="module" src="/src/devtools.ts"></script>
+  </body>
+</html>
+```
+
+```ts
+// src/devtools.ts
+import { mount } from '@sqlive/devtools';
+
+mount(document.body, {
+  fileName: 'app.sqlite3', // as passed to webDriver
+  worker: () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
+});
+```
+
+With Vite, list the page so the build keeps it, or leave it out of the build to keep it to
+development:
+
+```ts
+// vite.config.ts
+export default defineConfig({
+  build: { rollupOptions: { input: { main: 'index.html', devtools: 'devtools.html' } } },
+});
+```
+
+The panel is drawn with React, on a page of its own: the app does not need React, and a Vue,
+Svelte or vanilla app adds it the same way. With a bundler, the page shares the app's React when
+the versions fit (18 or 19), and brings its own otherwise.
+
+### Without a bundler
+
+The package also ships a page that needs nothing else: `dist/devtools.html` and
+`dist/standalone.js` (about 100 KB gzipped), which holds sqlive and React. Copy both into the app's static files, then set
+the file name and the worker's URL at the bottom of `devtools.html`:
+
+```html
+<script type="module">
+  import { mount } from './standalone.js';
+
+  mount(document.body, {
+    fileName: 'app.sqlite3',
+    worker: () => new Worker('/db.worker.js', { type: 'module' }),
+  });
+</script>
+```
+
+## Anywhere else
+
+`mount` also takes a driver, for any page that can reach the file: a test page on `node:sqlite`, a
+desktop app, a second connection in a worker. The driver is left open on `unmount()`.
+
+```ts
+const devtools = await mount(element, { driver, title: 'local copy' });
+await devtools.unmount();
+```
+
+## Read only
+
+The page never writes. Collections it opens reject writes, and the Query tab runs a statement
+only when SQLite's bytecode for it opens no write transaction: `SELECT`, `EXPLAIN`, and a
+`PRAGMA` that sets nothing pass; `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `VACUUM` and
+transaction statements are refused. A write behind the app's back would leave its live queries
+stale and its indexes out of step with the documents.
+
+A query returns at most 1000 rows; a `SELECT` is cut in SQL, so a large table is not read whole.
+
+## Without the app's schema
+
+The page does not import the app's schemas. sqlive records each collection's layout in the file
+(the `_sqlive_meta` table), and the page rebuilds the collections from it: queries, `explain` and
+search compile to the same SQL the app runs. Two things differ from the app:
+
+- Computed fields are not in the documents the page shows (they are not in the app's either), but
+  queries on their columns work.
+- Booleans are compared as `0` and `1`, which is what SQLite stores; `{ archived: false }` still
+  matches.
+
+The same access is available in code, for a script or a test:
+
+```ts
+import { inspect } from 'sqlive/plugins';
+
+const inspector = await inspect(driver);
+inspector.collectionList; // [{ name: 'tasks', layout, indexes }, ...]
+await inspector.collection('tasks').find({ selector: { project_id: 1 }, limit: 20 });
+await inspector.collection('tasks').explain({ selector: { 'labels.id': 3 } });
+await inspector.sql('SELECT COUNT(*) AS n FROM tasks');
+await inspector.size({ collections: true });
+```
+
+## In React Native
+
+Not yet: the page needs a browser that can reach the database. For now, the
+[`devtools` plugin](./plugins#devtools) reports slow query plans in the Metro console.

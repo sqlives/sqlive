@@ -52,6 +52,7 @@ export default defineConfig({
           items: [
             { text: 'Indexes and storage', link: '/guide/indexes' },
             { text: 'Plugins', link: '/guide/plugins' },
+            { text: 'DevTools', link: '/guide/devtools' },
             { text: 'Writing a driver', link: '/guide/writing-a-driver' },
           ],
         },

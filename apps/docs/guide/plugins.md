@@ -131,6 +131,9 @@ devtools({
 A report has the query's `collection`, `kind` (`find`, `live`, `count`), `statement`, `plan` and
 `warnings`. Meant for development builds: each new statement costs an extra round trip.
 
+To look at the data itself (documents, plans, SQL, sizes) while the app runs, see the
+[DevTools page](./devtools).
+
 ## Writing a plugin
 
 A plugin is an object with a `name` and any of these hooks:
