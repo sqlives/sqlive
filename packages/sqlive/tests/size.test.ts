@@ -83,7 +83,8 @@ describe.each(drivers)('db.size() on %s', (_, makeDriver) => {
       c.documents +
       Object.values(c.indexes).reduce((a, b) => a + b, 0) +
       (c.search.words || 0) +
-      (c.search.substring || 0);
+      (c.search.substring || 0) +
+      (c.search.pending || 0);
     expect(parts(taskSize)).toBe(taskSize.bytes);
     expect(parts(noteSize)).toBe(noteSize.bytes);
 

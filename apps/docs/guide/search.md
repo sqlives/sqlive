@@ -59,22 +59,38 @@ search: {
 }
 ```
 
-| Option   | Default                             | What                                                   |
-| -------- | ----------------------------------- | ------------------------------------------------------ |
-| `weight` | `1`                                 | How much a match in this field counts in the ranking   |
-| `match`  | `words`, or `substring` with digits | [`words`, `substring` or `both`](#how-a-query-matches) |
-| `digits` | `false`                             | Keep only the digits: for phone numbers                |
+| Option      | Default                             | What                                                                |
+| ----------- | ----------------------------------- | ------------------------------------------------------------------- |
+| `weight`    | `1`                                 | How much a match in this field counts in the ranking                |
+| `match`     | `words`, or `substring` with digits | [`words`, `substring` or `both`](#how-a-query-matches)              |
+| `digits`    | `false`                             | Keep only the digits: for phone numbers                             |
+| `normalize` | `fold`                              | [`fold`, `accents` or `none`](#normalize): what is done to the text |
 
-Changing a weight takes effect at once. Adding a field, removing one, or changing its `match` or
-`digits` changes how the collection is stored: with the [`migration` plugin](./plugins#migration)
-the collection is rewritten and its documents indexed; without it, it starts empty. The same
+Next to `search`, the collection's `searchSync` picks [how the index follows the
+documents](#searchsync): `hash` (the default), `js`, `sql` or `column`.
+
+```ts
+const comments = defineCollection({
+  fields: { id: t.int(), task_id: t.int(), created_at: t.int(), body: t.string() },
+  primaryKey: 'id',
+  indexes: [['task_id', 'created_at']],
+  search: { body: 1 },
+  searchSync: 'js', // written once, seldom edited: index without a hash
+});
+```
+
+Changing a weight takes effect at once. Adding a field, removing one, or changing its `match`,
+`digits` or `normalize`, or the collection's `searchSync`, changes how the collection is stored:
+with the [`migration` plugin](./plugins#migration) only the search tables are rebuilt from the
+stored documents (which stay as they are); without it, the collection starts empty. The same
 happens once when a version of sqlive changes how search text is normalised.
 
 ## How a query matches
 
-The query and the stored text go through the same normalising: lowercase, and the accents of
-Latin, Greek and Cyrillic letters removed (`é`, `ü`, `ñ`, `ç`, `ã`, `ư`…), with `đ` as `d`. Then
-each field matches the way it was declared.
+The query and the stored text go through the same normalising. With the default,
+[`normalize: 'fold'`](#normalize): lowercase, and the accents of Latin, Greek and Cyrillic letters
+removed (`é`, `ü`, `ñ`, `ç`, `ã`, `ư`…), with `đ` as `d`. Then each field matches the way it was
+declared.
 
 The marks of other scripts are kept, because there they make a different word: Thai, Lao and
 Khmer write vowels and tones as marks (`ไก่` is not `ไข่`), and Japanese turns `か` into `が` with
@@ -153,6 +169,69 @@ await tasks.search('1234'); // 1 (+33 6 12 34 …), 4 (0912 345 …)
 await tasks.search('77'); // nothing: under 3 digits
 ```
 
+### normalize
+
+What a field's text goes through before it is indexed, and the query before it is looked up.
+
+| `normalize`      | Done by              | Accents | `đ` as `d` | Spaceless scripts      | `substring` ignores separators | `digits` |
+| ---------------- | -------------------- | ------- | ---------- | ---------------------- | ------------------------------ | -------- |
+| `fold` (default) | JavaScript, on write | removed | yes        | found inside sentences | yes                            | yes      |
+| `accents`        | SQLite's tokenizer   | removed | yes        | a sentence is one word | no                             | no       |
+| `none`           | nothing (lowercase)  | kept    | no         | a sentence is one word | no                             | no       |
+
+For Latin text, Vietnamese included, `fold` and `accents` find the same documents. They differ
+on the rest of the table:
+
+| Document → query                         | `fold` | `accents` | `none` |
+| ---------------------------------------- | ------ | --------- | ------ |
+| `Đăng nhập` ← `dang nhap`                | ✓      | ✓         |        |
+| `Đăng nhập` ← `đăng`                     | ✓      | ✓         | ✓      |
+| `修复登录错误` ← `登录`                  | ✓      |           |        |
+| `build_448` ← `build448` (substring)     | ✓      |           |        |
+| `0912 345 678` ← `0912345678` (`digits`) | ✓      |           |        |
+
+`accents` exists for [`searchSync: 'sql'`](#searchsync), which cannot run JavaScript; `none` for
+text that should be matched as written. With `none` and `accents`, `highlight` and `snippet` mark
+what the tokenizer matched: a word that starts with the typed word, ignoring case (and accents,
+with `accents`).
+
+The word table of a collection has one tokenizer, and so does its substring table: their fields
+cannot mix `none` and `accents` (opening the database says so). `fold` goes with either. `digits`
+is a kind of `fold`.
+
+## searchSync
+
+How a collection's search tables follow its documents. The tables are the same FTS5 indexes in
+every mode, and every mode removes a document's entries when the document is removed. What
+differs is where the text comes from when a document is written:
+
+| `searchSync`     | Indexes a write                               | Same text written again | Extra storage                          |
+| ---------------- | --------------------------------------------- | ----------------------- | -------------------------------------- |
+| `hash` (default) | JavaScript, when the text's hash changed      | skipped                 | 8 bytes per document, the hash         |
+| `js`             | JavaScript, every upsert                      | indexed again           | none                                   |
+| `sql`            | triggers, reading the text from `_data`       | skipped                 | none                                   |
+| `column`         | triggers, reading a column of normalised text | skipped                 | a copy of each field's normalised text |
+
+- **`hash`** suits most collections: data synced from a server is often written again with its
+  text unchanged (a list fetched again, a socket event and a sync for the same row), and that costs
+  little more than writing the document.
+- **`js`** is the quickest when every document is written once and its text seldom changes, like
+  comments: no hash to compute or store. Each upsert of a document that is already there
+  indexes its text again, about four times what `hash` pays for it (see [Cost](#cost)).
+- **`sql`** needs no JavaScript at all, so it also follows writes made with raw SQL. It cannot
+  fold: its fields take `normalize: 'accents'` or `'none'`.
+- **`column`** is the layout of earlier versions: the normalised text is stored a second time, in
+  columns of the main table, and the index reads it from there.
+
+A `patch` or `update` that changes a search field reads the document first with `hash` and `js`
+(as with computed fields), since JavaScript makes the text; one that changes other fields does not
+touch the index in any mode.
+
+With `hash` and `js`, the index holds no copy of the text: a write that bypasses sqlive (raw SQL
+on the table) leaves it as it was, and the way to put such a row right is to write it again
+through sqlive. Its index entries are keyed by rowid; sqlive never runs a full `VACUUM`, which may
+renumber the rows of a collection with a string primary key, and neither should the app.
+
 ## search
 
 ```ts
@@ -217,17 +296,10 @@ await comments.search('version', { order: [{ created_at: 'desc' }], limit: 20 })
 ### groupBy
 
 Groups the matches by a field and returns one result per group: its best match (or, under a
-sort, its first), with `group` and `count`. For "which tasks have a comment about this", from a
-collection of comments:
+sort, its first), with `group` and `count`. For "which tasks have a comment about this", from the
+[`comments` collection above](#declaring-fields):
 
 ```ts
-const comments = defineCollection({
-  fields: { id: t.int(), task_id: t.int(), created_at: t.int(), body: t.string() },
-  primaryKey: 'id',
-  indexes: [['task_id', 'created_at']],
-  search: { body: 1 },
-});
-
 const byTask = await db.collection('comments').search('nouvelle version', { groupBy: 'task_id', limit: 50 });
 // [{ group: 10, count: 2, by: 'phrase', doc: <its best matching comment>, ranges: { body: [...] } }, ...]
 ```
@@ -329,49 +401,81 @@ Takes the options of `highlight`, plus `length` (default 60) and `ellipsis` (def
 
 ## What search stores
 
-Declaring search fields adds two kinds of things to the collection's table. Neither is part of the
-documents.
+Declaring search fields adds these to the database. None of them is part of the documents.
 
-| What                                    | Name                                        | Holds                                           |
-| --------------------------------------- | ------------------------------------------- | ----------------------------------------------- |
-| A column per field, for `words`         | `_sqw.<field>`, such as `_sqw.title`        | The text normalised: lowercase, accents removed |
-| A column per field, for `substring`     | `_sqt.<field>`, such as `_sqt.title`        | The same, with spaces and punctuation removed   |
-| An FTS5 table per collection, for words | `<collection>___sqw`, such as `tasks___sqw` | The word index of every `_sqw` column           |
-| An FTS5 table, for substrings           | `<collection>___sqt`                        | The trigram index of every `_sqt` column        |
+| What                                    | Name                                        | With `searchSync` | Holds                                       |
+| --------------------------------------- | ------------------------------------------- | ----------------- | ------------------------------------------- |
+| An FTS5 table per collection, for words | `<collection>___sqw`, such as `tasks___sqw` | all               | The word index of the `words` fields        |
+| An FTS5 table, for substrings           | `<collection>___sqt`                        | all               | The trigram index of the `substring` fields |
+| A column of the collection's table      | `_sqh`                                      | `hash`            | A hash of the document's search texts       |
+| A small table                           | `<collection>___sqp`                        | `hash`            | Rows to index, during a write; else empty   |
+| A column per field, for `words`         | `_sqw.<field>`, such as `_sqw.title`        | `column`          | The text normalised                         |
+| A column per field, for `substring`     | `_sqt.<field>`, such as `_sqt.title`        | `column`          | The same, with spaces and punctuation gone  |
 
-A field with `match: 'both'` has both columns, and `digits` keeps only digits in its column. For a
-task titled "Remove login flow":
-
-| Column       | Value               |
-| ------------ | ------------------- |
-| `_sqw.title` | `remove login flow` |
-| `_sqt.title` | `removeloginflow`   |
+With `column`, for a task titled "Remove login flow", `_sqw.title` holds `remove login flow` and
+`_sqt.title` `removeloginflow`. The FTS5 tables read their text from those columns (external
+content), so the text is stored there and once more as the original inside `_data`. In the other
+modes the FTS5 tables are contentless (`content=''`): they hold the index alone, and the text is
+stored once, in `_data`.
 
 When each is made:
 
-- **The columns and tables** are created when the database opens with a schema that declares the
-  field (`createDatabase`), together with triggers that keep each FTS5 table in step with its
-  columns. A field added to a collection that already has documents changes how it is stored: the
-  [`migration` plugin](./plugins#migration) rewrites the collection and fills the columns from
-  each document; without it, the collection starts empty. Removing a field drops its column, and
-  the FTS5 table when no field needs it any more.
-- **The values** are written with the document, in the same statement: `upsert`, `patch` and
-  `update` read the field from the document, normalise it in JavaScript (SQL cannot remove
-  accents), and store it in the column. The trigger then indexes the new text in the same
-  transaction. A write that leaves the text as it was does not touch the index.
+- **The tables and columns** are created when the database opens with a schema that declares the
+  field (`createDatabase`), with the triggers of the mode. A field added to a collection that
+  already has documents changes how it is stored: the [`migration` plugin](./plugins#migration)
+  indexes each stored document without rewriting it; without it, the collection starts empty.
+- **The index entries** are written with the document, in the same transaction: by the statements
+  sqlive adds after the write (`hash`, `js`) or by triggers (`sql`, `column`).
 
-The columns are not in `_data`, and documents returned by `find`, `live` or `search` do not have
-them. They show only to plain SQL, such as `SELECT *` in the [DevTools](./devtools) Query tab. The
-FTS5 tables index the columns' text without keeping a copy of it (external content), so the text
-is stored once in the column and once more as the original inside `_data`. Names starting with
-`_sq` are reserved, so they never clash with a field.
+The columns do not show in documents returned by `find`, `live` or `search`, only to plain SQL,
+such as `SELECT *` in the [DevTools](./devtools) Query tab. Names starting with `_sq` are
+reserved, so they never clash with a field.
 
 ## Cost
 
+### By searchSync
+
+Measured with `node:sqlite`, through sqlive. Writes are the time per document: inserts in batches
+of 1,000, upserts of documents already stored in batches of 500, patches one call each.
+
+200,000 comments, `body` searched by words (60% of 20–120 characters, 30% of 120–600, 10% of
+600–3,000):
+
+| `searchSync` | File       | Insert    | Patch, other field | Upsert, same text | Upsert, new text | Search |
+| ------------ | ---------- | --------- | ------------------ | ----------------- | ---------------- | ------ |
+| (no search)  | 136 MB     | 14 µs     | 42 µs              | 56 µs             | 127 µs           |        |
+| `column`     | 254 MB     | 72 µs     | 77 µs              | 77 µs             | 261 µs           | 70 ms  |
+| `sql`¹       | 178 MB     | 62 µs     | 55 µs              | 51 µs             | 245 µs           | 76 ms  |
+| `js`         | **176 MB** | **33 µs** | **45 µs**          | 184 µs            | 228 µs           | 75 ms  |
+| `hash`       | 183 MB     | 63 µs     | 54 µs              | 58 µs             | 245 µs           | 69 ms  |
+
+50,000 tasks, a three-word `title` matched by `both` and the reporter's phone number:
+
+| `searchSync` | File    | Insert    | Patch, other field | Upsert, same text | Upsert, new text | Search |
+| ------------ | ------- | --------- | ------------------ | ----------------- | ---------------- | ------ |
+| `column`     | 32.2 MB | 35 µs     | 34 µs              | 25 µs             | 55 µs            | 4.8 ms |
+| `sql`¹       | 33.9 MB | 36 µs     | 35 µs              | 25 µs             | 73 µs            | 4.7 ms |
+| `js`         | 33.8 MB | **12 µs** | 33 µs              | 88 µs             | 77 µs            | 4.8 ms |
+| `hash`       | 32.3 MB | 38 µs     | 30 µs              | **23 µs**         | 75 µs            | 5.0 ms |
+
+¹ With `normalize: 'accents'`, the others with `fold`.
+
+- **Long text** is where the modes differ in size: `column` stores the normalised text a second
+  time, 70 MB more than the others for these comments. For short fields such as names the copy
+  is a few bytes and the file is about the same in every mode.
+- **`js` writes a new document fastest**, about twice `hash`, but pays for each upsert of a
+  document already there, text unchanged or not. With comments written once, or twice when a
+  socket event and a sync cross, it comes out ahead: below about one upsert in four of a stored
+  comment, `js` costs less than `hash`.
+- **`hash` and `sql`** cost about the same; `sql` follows raw SQL writes too, `hash` can fold.
+- **Searching** costs the same in every mode: it reads the same FTS5 index.
+
+### By field
+
 Each search field costs on every write and in the file. The table below is measured with
-`node:sqlite` on 100,000 documents of about 700 bytes of JSON (a 45-character title, a
-600-character body and a phone number), written in batches of 2,000, against the same documents
-without search:
+`node:sqlite` and `searchSync: 'column'` on 100,000 documents of about 700 bytes of JSON (a
+45-character title, a 600-character body and a phone number), written in batches of 2,000, against
+the same documents without search. In the other modes the column is not stored:
 
 | Search field                   | Column, per document | Index, per document | File  | Writes |
 | ------------------------------ | -------------------- | ------------------- | ----- | ------ |
@@ -434,6 +538,9 @@ collections.tasks.search; // { words: 1_363_968, substring: 1_273_856 }
 ## Platforms
 
 FTS5 and its trigram tokenizer are compiled into `node:sqlite` and the sqlite-wasm build the
-[browser driver](../drivers/web) uses. op-sqlite leaves FTS5 out unless the app asks for it; see
+[browser driver](../drivers/web) uses. Contentless tables (every `searchSync` but `column`) need
+SQLite 3.43 or later, and `normalize: 'accents'` on a substring field 3.45. `node:sqlite` (from
+Node 22.13), sqlite-wasm and op-sqlite 19 (3.53) are newer. An app that has op-sqlite use the
+system's SQLite on an older iOS should use `column`. op-sqlite leaves FTS5 out unless the app asks for it; see
 [React Native](../drivers/react-native#full-text-search). Without FTS5, a database with search
 fields fails to open with `no such module: fts5`.

@@ -68,6 +68,7 @@ export const parseLayout = (signature: string): StoredLayout => {
     indexes: Array.isArray(parsed.indexes) ? parsed.indexes : [],
     multis: Array.isArray(parsed.multis) ? parsed.multis : [],
     ...(Array.isArray(parsed.search) ? { search: parsed.search } : {}),
+    ...(typeof parsed.searchSync === 'string' ? { searchSync: parsed.searchSync } : {}),
   };
 };
 

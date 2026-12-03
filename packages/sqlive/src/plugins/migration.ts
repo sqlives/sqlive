@@ -49,26 +49,39 @@ const dropMulti = (collection: string, path: string): SqlStatement[] => {
   ];
 };
 
+type InPlace = {
+  statements: SqlStatement[];
+  /**
+   * Full-text search changed (its fields or its `searchSync`): its old tables are dropped by
+   * `statements`, which create the new ones empty and leave their triggers and filling to
+   * {@link reindex}.
+   */
+  reindex: boolean;
+};
+
 /**
- * The statements that turn the stored table into the one the schema describes without reading a
- * document, or `undefined` when SQL alone cannot do it.
+ * The statements that turn the stored table into the one the schema describes without rewriting
+ * it, or `undefined` when that is not possible. Only a change of full-text search reads the
+ * documents, and only to index them.
  */
-const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean): SqlStatement[] | undefined => {
+const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean): InPlace | undefined => {
   const next = table.layout();
   if (stored.layout !== next.layout || !sameDocuments) return undefined;
   if (stored.pk !== next.pk || stored.integerKey !== next.integerKey) return undefined;
-  // Search text is normalised in JavaScript: new or changed search fields need the documents.
-  if (!sameJson(stored.search || [], next.search || [])) return undefined;
+  const reindex = !sameJson(stored.search || [], next.search || []) || stored.searchSync !== next.searchSync;
   const name = quoteIdent(table.name);
   const data = quoteIdent(DATA_COLUMN);
   const before = new Map(stored.columns.map((column) => [column.name, column]));
   const after = new Map(next.columns.map((column) => [column.name, column]));
-  // A column whose type changed, or whose value a function computes, needs its documents.
+  // A column whose type changed, or whose value a function computes, needs its documents. Search
+  // columns are recomputed by the reindex, which runs whenever their meaning changed.
   for (const column of table.columns) {
     const old = before.get(column.name);
     if (old ? old.type !== column.type || !!old.virtual !== !!column.virtual : column.computed) return undefined;
   }
   const statements: SqlStatement[] = [];
+  // First the search triggers, which name search columns about to go.
+  if (reindex) statements.push(...table.dropSearchStatements());
   // Out first: every index and trigger that may name a column about to go.
   const keptMultis = new Set<string>();
   stored.multis.forEach((multi) => {
@@ -88,8 +101,8 @@ const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean):
     if (before.has(column.name)) return;
     const quoted = quoteIdent(column.name);
     statements.push({ sql: `ALTER TABLE ${name} ADD COLUMN ${table.columnDefinition(column)}` });
-    // A generated column reads `_data` by itself: no row is written.
-    if (column.virtual) return;
+    // A generated column reads `_data` by itself: no row is written. The reindex fills search columns.
+    if (column.virtual || column.search) return;
     const multi = column.multi;
     if (multi) {
       const element = multi.elementPath.length ? `json_extract(value, ${jsonPathLiteral(multi.elementPath)})` : 'value';
@@ -104,11 +117,12 @@ const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean):
     }
   });
   // Indexes, array index tables and triggers that are missing.
-  statements.push(...table.createStatements());
+  statements.push(...table.createStatements({ search: !reindex }));
+  if (reindex) statements.push(...table.searchSchema().tables);
   table.multis.forEach((multi) => {
     if (!keptMultis.has(multi.path)) statements.push(table.fillMultiStatement(multi));
   });
-  return statements;
+  return { statements, reindex: reindex && !!table.search };
 };
 
 /**
@@ -125,6 +139,9 @@ const inPlace = (table: TableDef, stored: StoredLayout, sameDocuments: boolean):
  *
  * - Adding or removing an index, an array index, or the column of a field or path is done in
  *   place, by SQL: no document leaves SQLite, so it is quick even on a large collection.
+ * - Changing full-text search (its fields, `normalize`, `searchSync`) is done in place too: the
+ *   search tables are dropped and filled again, reading the documents (but not writing them)
+ *   when the text needs JavaScript.
  * - Anything else (a new `version` with steps, a computed field, another primary key) rewrites the
  *   collection: every document is read, passed through the `steps` between the stored version and
  *   the schema's, and written to a fresh table, `batchSize` documents at a time. A new `version`
@@ -183,6 +200,7 @@ export const migration = (options: MigrationOptions = {}): Plugin => {
           },
         ]);
         const rows: any[][] = [];
+        const written: { doc: any; raw: string }[] = [];
         for (const row of batch) {
           let doc = JSON.parse(row.d);
           for (const step of steps) {
@@ -191,9 +209,11 @@ export const migration = (options: MigrationOptions = {}): Plugin => {
           }
           if (doc === null || doc === undefined) continue;
           doc = table.normalizeDoc(doc);
-          rows.push(table.upsertParams(doc, JSON.stringify(doc)));
+          const raw = JSON.stringify(doc);
+          rows.push(table.upsertParams(doc, raw));
+          written.push({ doc, raw });
         }
-        if (rows.length) await driver.execute([{ sql: insert, batchParams: rows }]);
+        if (rows.length) await driver.execute([{ sql: insert, batchParams: rows }, ...table.searchWrites(written)]);
         done += batch.length;
         if (batch.length) last = Number(batch[batch.length - 1].r);
         options.onProgress?.({ collection: table.name, done, total });
@@ -202,6 +222,49 @@ export const migration = (options: MigrationOptions = {}): Plugin => {
       await driver.execute([{ sql: `DROP TABLE ${old}` }, mismatch.metaStatement, { sql: 'COMMIT' }]);
     } catch (err) {
       // The error may already have ended the transaction.
+      await driver.execute([{ sql: 'ROLLBACK' }]).catch(() => undefined);
+      throw err;
+    }
+  };
+
+  /**
+   * Applies `statements` (which leave the search tables empty and without triggers), then indexes
+   * every document, `batchSize` at a time, and creates the triggers: one transaction, as a
+   * rewrite is, but the documents stay where they are and only the search data is written.
+   */
+  const reindex = async (mismatch: SchemaMismatch, statements: SqlStatement[], driver: SqlDriver) => {
+    const { table } = mismatch;
+    const name = quoteIdent(table.name);
+    await driver.execute([{ sql: 'BEGIN IMMEDIATE' }]);
+    try {
+      const results = await driver.execute([...statements, { sql: `SELECT COUNT(*) AS c FROM ${name}` }]);
+      const total = Number(results[results.length - 1][0].c);
+      if (table.searchFillNeedsDocs()) {
+        let done = 0;
+        let last = Number.MIN_SAFE_INTEGER;
+        for (;;) {
+          const [batch] = await driver.execute([
+            {
+              sql: `SELECT rowid AS r, ${quoteIdent(DATA_COLUMN)} AS d FROM ${name} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
+              params: [last, batchSize],
+            },
+          ]);
+          const rows = batch.map((row) => ({ rowid: Number(row.r), doc: JSON.parse(row.d) }));
+          const fill = table.searchFillBatch(rows);
+          if (fill.length) await driver.execute(fill);
+          done += batch.length;
+          if (batch.length) last = Number(batch[batch.length - 1].r);
+          options.onProgress?.({ collection: table.name, done, total });
+          if (batch.length < batchSize) break;
+        }
+      }
+      await driver.execute([
+        ...table.searchFillFinish(),
+        ...table.searchSchema().triggers,
+        mismatch.metaStatement,
+        { sql: 'COMMIT' },
+      ]);
+    } catch (err) {
       await driver.execute([{ sql: 'ROLLBACK' }]).catch(() => undefined);
       throw err;
     }
@@ -239,9 +302,11 @@ export const migration = (options: MigrationOptions = {}): Plugin => {
       const sameDocuments =
         stored.version === table.schema.version ||
         (!steps.length && !table.hasComputed && !table.multis.some((multi) => multi.compute));
-      const statements = inPlace(table, stored, sameDocuments);
-      if (statements) {
-        await driver.execute([...statements, mismatch.metaStatement], { transaction: true });
+      const plan = inPlace(table, stored, sameDocuments);
+      if (plan && !plan.reindex) {
+        await driver.execute([...plan.statements, mismatch.metaStatement], { transaction: true });
+      } else if (plan) {
+        await reindex(mismatch, plan.statements, driver);
       } else {
         await rewrite(mismatch, steps, driver);
       }

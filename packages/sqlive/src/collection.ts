@@ -408,9 +408,9 @@ export class Collection<Doc = any> {
    *   hits[0].fields; // ['title']
    *   highlight(hits[0].doc.title, hits[0].ranges.title); // 'Corriger l’<mark>échéance</mark> du rapport'
    *
-   * Accents and case are ignored on both sides (`đ` is `d`). Each typed word matches the start of
-   * a word, in any order; substring fields also match any run of 3 or more characters. Not live:
-   * search again when the text changes.
+   * Case is ignored on both sides, and with the default `normalize: 'fold'` accents too (`đ` is
+   * `d`). Each typed word matches the start of a word, in any order; substring fields also match
+   * any run of 3 or more characters. Not live: search again when the text changes.
    */
   async search(text: string, options: SearchOptions<Doc> = {}): Promise<SearchHit<Doc>[]> {
     const choose = this.host.chooseDriver;
@@ -448,17 +448,19 @@ export class Collection<Doc = any> {
     const batchParams: SqlValue[][] = [];
     const written: { key: string; raw: string }[] = [];
     const normalized: Doc[] = [];
+    const indexed: { doc: any; raw: string }[] = [];
     for (const input of docs) {
       const doc = this.def.normalizeDoc(input);
       const raw = JSON.stringify(doc);
       batchParams.push(this.def.upsertParams(doc, raw));
       written.push({ key: String(doc[this.def.primaryPath]), raw });
       normalized.push(doc);
+      indexed.push({ doc, raw });
     }
     return this.host.write<number>(
       this.op(ifNewer ? { kind: 'upsert', docs: normalized, ifNewer } : { kind: 'upsert', docs: normalized }, {
         keys: this.def.tracked ? written.map((w) => w.key) : undefined,
-        statements: [{ sql, batchParams }],
+        statements: [{ sql, batchParams }, ...this.def.searchWrites(indexed, { conditional: !!ifNewer })],
         // With a condition, only the rows that came back were written.
         finish: ifNewer
           ? ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.length })
@@ -529,7 +531,10 @@ export class Collection<Doc = any> {
           const onlyIf = before === undefined ? '0' : `${this.table}.${this.data} = ?`;
           const params = this.def.upsertParams(doc, raw);
           if (before !== undefined) params.push(before);
-          return [{ sql: this.def.upsertSql({ onlyIf, returning: true }), params }];
+          return [
+            { sql: this.def.upsertSql({ onlyIf, returning: true }), params },
+            ...this.def.searchWrites([{ doc, raw }], { conditional: true }),
+          ];
         },
       },
       finish: ([rows]) => {
@@ -549,7 +554,8 @@ export class Collection<Doc = any> {
     if (!fields.length) return (await this.get(key)) !== null;
     const keyParam = this.def.keyParam(key);
     const request = { kind: 'patch' as const, key, patch: patch as Record<string, unknown> };
-    if (this.def.hasComputed) {
+    // Computed fields, and search text only JavaScript writes, need the whole document.
+    if (this.def.hasComputed || fields.some((field) => this.def.searchNeedsDoc(field))) {
       let written: { key: string; raw: string }[] = [];
       return this.host.write<boolean>(
         this.op(request, {
@@ -563,7 +569,10 @@ export class Collection<Doc = any> {
               fields.forEach((field) => (doc[field] = (patch as any)[field]));
               const raw = JSON.stringify(doc);
               written = [{ key: String(keyParam), raw }];
-              return [{ sql: this.def.upsertSql(), params: this.def.upsertParams(doc, raw) }];
+              return [
+                { sql: this.def.upsertSql(), params: this.def.upsertParams(doc, raw) },
+                ...this.def.searchWrites([{ doc, raw }]),
+              ];
             },
           },
           finish: () => ({ changes: this.changesFromWritten(written), value: written.length > 0 }),
@@ -612,9 +621,9 @@ export class Collection<Doc = any> {
       }
     });
     if (!Object.keys(ops).some((op) => Object.keys(ops[op] || {}).length)) return [];
-    // Search text is normalised in JavaScript, so an update that reaches it cannot be done in SQL.
+    // Search text made in JavaScript: an update that reaches it cannot be done in SQL.
     const reachesSearch = Object.keys(ops).some((op) =>
-      Object.keys(ops[op] || {}).some((path) => this.def.columnsOf(path.split('.')[0]).some((column) => column.search))
+      Object.keys(ops[op] || {}).some((path) => this.def.searchNeedsJs(path.split('.')[0]))
     );
     if (this.def.hasComputed || reachesSearch) {
       let written: { key: string; raw: string }[] = [];
@@ -626,13 +635,17 @@ export class Collection<Doc = any> {
               reads: [selectStatement(this.def, this.compile(query))],
               build: ([rows]) => {
                 written = [];
+                const indexed: { doc: any; raw: string }[] = [];
                 const batchParams = rows.map((row) => {
                   const doc = applyUpdate(JSON.parse(row.d), ops);
                   const raw = JSON.stringify(doc);
                   written.push({ key: String(row.k), raw });
+                  indexed.push({ doc, raw });
                   return this.def.upsertParams(doc, raw);
                 });
-                return batchParams.length ? [{ sql: this.def.upsertSql(), batchParams }] : [];
+                return batchParams.length
+                  ? [{ sql: this.def.upsertSql(), batchParams }, ...this.def.searchWrites(indexed)]
+                  : [];
               },
             },
             finish: () => ({

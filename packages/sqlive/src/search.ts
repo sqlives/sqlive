@@ -10,6 +10,44 @@
 /** How a field is matched. */
 export type SearchMatch = 'words' | 'substring' | 'both';
 
+/**
+ * What a field's text goes through before it is indexed, and a query before it is looked up.
+ *
+ * - `fold` (the default): in JavaScript. Lowercase, accents off, `đ` as `d`; text written without
+ *   spaces (Chinese, Japanese, Thai…) indexed as pairs of characters, so a word inside a sentence is
+ *   found; separators dropped for `substring`, so `myname448` finds "my name 448"; `digits`.
+ * - `accents`: SQLite's tokenizer takes the accents off (`đ` is replaced on the way in). Same as
+ *   `fold` for Latin text, Vietnamese included; but a sentence without spaces is one word, and
+ *   `substring` keeps separators. Needs nothing from JavaScript, so it works with `sql`.
+ * - `none`: the text as it is, only lowercased by the tokenizer. `nguyễn` finds "Nguyễn",
+ *   `nguyen` does not.
+ *
+ * `none` and `accents` set the tokenizer of the collection's word (or substring) table, so the
+ * fields that share one cannot mix them. `fold` goes with either.
+ */
+export type SearchNormalize = 'fold' | 'accents' | 'none';
+
+/**
+ * How a collection keeps its search tables in step with its documents. The tables are the same
+ * FTS5 indexes in every case; what differs is where the text is read from on a write.
+ *
+ * - `hash` (the default): no copy of the text. JavaScript writes a document's text to the index,
+ *   and a small column holds a hash of it, so a write that leaves the text as it was does not
+ *   index it again.
+ * - `js`: no copy and no hash: every upsert indexes the document's text again. The quickest when
+ *   documents are written once and their text never changes (messages); an upsert of the same
+ *   text costs about four times `hash`'s.
+ * - `sql`: no copy, no JavaScript: triggers read the text from the document and index it when it
+ *   changes. Catches every write, raw SQL ones too. `normalize: 'none' | 'accents'` only.
+ * - `column`: a column of the main table holds each field's normalised text, and the index reads
+ *   it from there. The text is stored twice; writes cost about what they cost with `hash`.
+ *
+ * With `js` and `hash`, a write that does not go through sqlive (raw SQL) leaves the index as it
+ * was. The tables have no copy of the text to rebuild from: an index the document changed under
+ * is put right by writing the document again.
+ */
+export type SearchSync = 'hash' | 'js' | 'sql' | 'column';
+
 export type SearchFieldOptions = {
   /** Relative importance in the ranking (bm25 weight). Default 1. */
   weight?: number;
@@ -22,8 +60,13 @@ export type SearchFieldOptions = {
    * Default `words`, or `substring` with `digits`.
    */
   match?: SearchMatch;
-  /** Keep the digits only, for phone numbers: `0377 443 58` is stored and searched as `037744358`. */
+  /**
+   * Keep the digits only, for phone numbers: `0377 443 58` is stored and searched as `037744358`.
+   * A kind of `fold`: not with another `normalize`.
+   */
   digits?: boolean;
+  /** Default `fold`. See {@link SearchNormalize}. */
+  normalize?: SearchNormalize;
 };
 
 /** A searchable field: its weight, or its options. */
@@ -203,58 +246,152 @@ export const substringValue = (value: unknown, digits: boolean): string | null =
   return stored || null;
 };
 
+/** `đ` as `d`: the one fold the `accents` tokenizer cannot make, `đ` being a letter of its own. */
+const withoutDStroke = (text: string): string =>
+  /[đĐ]/.test(text) ? text.replace(/đ/g, 'd').replace(/Đ/g, 'D') : text;
+
+/** What a search field's text is indexed as, in its word or its substring table. */
+export const indexedValue = (
+  value: unknown,
+  field: { digits: boolean; normalize: SearchNormalize },
+  table: 'words' | 'substring'
+): string | null => {
+  if (field.normalize === 'fold') {
+    return table === 'words' ? wordsValue(value, field.digits) : substringValue(value, field.digits);
+  }
+  const text = textOf(value);
+  if (!text) return null;
+  return field.normalize === 'accents' ? withoutDStroke(text) : text;
+};
+
+/**
+ * A 52-bit hash of a document's indexed texts, for `sync: 'hash'`: two 32-bit FNV-1a passes with
+ * different seeds. A write whose texts hash the same is not indexed again, so a collision would
+ * leave the old text indexed; at 52 bits that is about one in 4.5 × 10^15 changed writes.
+ */
+export const textsHash = (texts: (string | null)[]): number => {
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ 0x5bd1e995;
+  for (const text of texts) {
+    if (text === null) {
+      a = Math.imul(a ^ 0x1f, 0x01000193);
+      b = Math.imul(b ^ 0x1f, 0x01000193);
+      continue;
+    }
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      a = Math.imul(a ^ c, 0x01000193);
+      b = Math.imul(b ^ (c + 0x9e37), 0x01000193);
+    }
+    // Between texts, so moving a character from one field to the next changes the hash.
+    a = Math.imul(a ^ 0x1e, 0x01000193);
+    b = Math.imul(b ^ 0x1e, 0x01000193);
+  }
+  return (a >>> 0) * 0x100000 + ((b >>> 0) & 0xfffff);
+};
+
 /** Shortest substring FTS5's trigram tokenizer can look up. */
 export const MIN_SUBSTRING = 3;
 
-/** A typed query, split the ways the two kinds of field compare it. */
+/** A typed query, split the ways each kind of field compares it. */
 export type ParsedQuery = {
   /** Folded words, each matched as the start of a word; spaceless text as its pairs. */
   words: string[];
+  /** For each typed word, the folded words it is looked up by: one, or the pairs of spaceless text. */
+  typed: string[][];
+  /** The typed words as typed, lowercase: what `none` and `accents` fields are looked up by. */
+  plain: string[];
   /** The words made of digits only: the ones a `digits` field can match. */
   digitWords: string[];
   /** The whole query folded and without separators, for substring fields. */
   substring: string;
+  /** The whole query as typed, lowercase and trimmed, for `none` and `accents` substring fields. */
+  text: string;
   /** The digits of the query, for `digits` substring fields. */
   digits: string;
 };
 
 export const parseQuery = (text: string): ParsedQuery => {
+  const lower = text.toLowerCase();
+  const plain = lower.match(WORD) || [];
+  // Word by word, so `typed[i]` and `plain[i]` are the same typed word.
+  const foldedWords = plain.map((word) => fold(word));
+  const typed = foldedWords.map((word) => (word ? queryWords(word) : []));
   const folded = fold(text);
-  const typed = folded.match(WORD) || [];
   return {
-    words: typed.flatMap(queryWords),
-    digitWords: typed.filter((word) => /^[0-9]+$/.test(word)),
+    words: typed.flat(),
+    typed,
+    plain,
+    digitWords: foldedWords.filter((word) => /^[0-9]+$/.test(word)),
     substring: folded.replace(NOT_WORD_ALL, ''),
+    text: lower.trim().replace(/\s+/g, ' '),
     digits: digitsOf(text),
   };
 };
 
+/** The columns of one FTS5 table that compare a query the same way. */
+export type ColumnGroup = { columns: string[]; normalize: SearchNormalize };
+
+/** What a typed word is looked up by in a group: words that must each start a word of it. */
+const termsOf = (query: ParsedQuery, normalize: SearchNormalize, i: number): string[] => {
+  if (normalize === 'fold') return query.typed[i] || [];
+  const word = query.plain[i];
+  return normalize === 'accents' ? [withoutDStroke(word)] : [word];
+};
+
+/** An FTS5 string: double quotes doubled. */
+const ftsString = (text: string): string => `"${text.replace(/"/g, '""')}"`;
+const columnFilter = (columns: string[]): string => `{${columns.map(ftsString).join(' ')}}`;
+
 /**
- * An FTS5 query: every word must start a word of some column. Words hold only letters, digits and
- * marks, so quoting them is all the escaping FTS5 syntax needs.
+ * An FTS5 query: every typed word must start a word of some column. A word is looked for in each
+ * group the way that group compares it.
  */
-export const wordsQuery = (columns: string[], words: string[]): string | undefined => {
-  if (!columns.length || !words.length) return undefined;
-  return `{${columns.map(ftsColumn).join(' ')}} : (${words.map((w) => `"${w}"*`).join(' AND ')})`;
+export const wordsQuery = (groups: ColumnGroup[], query: ParsedQuery): string | undefined => {
+  const used = groups.filter((group) => group.columns.length);
+  if (!used.length || !query.plain.length) return undefined;
+  const words: string[] = [];
+  for (let i = 0; i < query.plain.length; i++) {
+    const alternatives = used.flatMap((group) => {
+      const terms = termsOf(query, group.normalize, i);
+      return terms.length
+        ? [`${columnFilter(group.columns)} : (${terms.map((t) => `${ftsString(t)}*`).join(' AND ')})`]
+        : [];
+    });
+    if (alternatives.length) words.push(`(${alternatives.join(' OR ')})`);
+  }
+  return words.length ? words.join(' AND ') : undefined;
 };
 
 /**
  * An FTS5 query for the words in a row, in order, inside one column, the last one half typed. Only
  * for two words or more: for one, it is the words query.
  */
-export const phraseQuery = (columns: string[], words: string[]): string | undefined => {
-  if (!columns.length || words.length < 2) return undefined;
-  return `{${columns.map(ftsColumn).join(' ')}} : "${words.join(' ')}" *`;
+export const phraseQuery = (groups: ColumnGroup[], query: ParsedQuery): string | undefined => {
+  const phrases = groups.flatMap((group) => {
+    if (!group.columns.length) return [];
+    const terms =
+      group.normalize === 'fold' ? query.words : query.plain.flatMap((_, i) => termsOf(query, group.normalize, i));
+    return terms.length < 2 ? [] : [`${columnFilter(group.columns)} : ${ftsString(terms.join(' '))} *`];
+  });
+  return phrases.length ? phrases.join(' OR ') : undefined;
 };
 
 /** An FTS5 query on a trigram table: the text appears in one of the columns. */
 export const substringQuery = (columns: string[], text: string): string | undefined => {
   if (!columns.length || text.length < MIN_SUBSTRING) return undefined;
-  return `{${columns.map(ftsColumn).join(' ')}} : "${text}"`;
+  return `${columnFilter(columns)} : ${ftsString(text)}`;
 };
 
-/** A column name inside an FTS5 query. Ours hold no double quote. */
-const ftsColumn = (name: string): string => `"${name}"`;
+/** What a substring group is searched by. */
+export const substringText = (query: ParsedQuery, normalize: SearchNormalize, digits: boolean): string =>
+  normalize === 'fold'
+    ? digits
+      ? query.digits
+      : query.substring
+    : normalize === 'accents'
+      ? withoutDStroke(query.text)
+      : query.text;
 
 const mergeRanges = (ranges: TextRange[]): TextRange[] => {
   if (ranges.length < 2) return ranges;
@@ -313,12 +450,48 @@ const substringRanges = (text: string, needle: string, digits: boolean): TextRan
   return ranges;
 };
 
+const lowerMapped = (text: string): Mapped => mapped(text, (ch) => ch.toLowerCase());
+
+/**
+ * Where a `none` or `accents` field matched: what its tokenizer compares, lowercase text for
+ * `none`, text without accents for `accents`. Words are not split into pairs and substrings keep
+ * their separators, as the tokenizers do.
+ */
+const plainRanges = (
+  text: string,
+  query: ParsedQuery,
+  field: { words: boolean; substring: boolean; normalize: SearchNormalize }
+): TextRange[] => {
+  const accents = field.normalize === 'accents';
+  const map = accents ? foldMapped(text) : lowerMapped(text);
+  const ranges: TextRange[] = [];
+  if (field.words && query.plain.length) {
+    const words = accents ? query.plain.map(fold) : query.plain;
+    for (const found of map.text.matchAll(WORD)) {
+      const token = found[0];
+      let longest = 0;
+      for (const word of words) if (word.length > longest && token.startsWith(word)) longest = word.length;
+      if (longest) ranges.push(toOriginal(map, found.index as number, (found.index as number) + longest));
+    }
+  }
+  const needle = accents ? fold(query.text) : query.text;
+  if (field.substring && needle.length >= MIN_SUBSTRING) {
+    for (let at = map.text.indexOf(needle); at !== -1; at = map.text.indexOf(needle, at + 1)) {
+      ranges.push(toOriginal(map, at, at + needle.length));
+    }
+  }
+  return ranges;
+};
+
 /** Where a query matched one field's text, in offsets of the original. */
 export const matchRanges = (
   text: string,
   query: ParsedQuery,
-  field: { words: boolean; substring: boolean; digits: boolean }
+  field: { words: boolean; substring: boolean; digits: boolean; normalize?: SearchNormalize }
 ): TextRange[] => {
+  if (field.normalize && field.normalize !== 'fold') {
+    return mergeRanges(plainRanges(text, query, { ...field, normalize: field.normalize }));
+  }
   const ranges: TextRange[] = [];
   if (field.words) ranges.push(...wordRanges(text, field.digits ? query.digitWords : query.words, field.digits));
   if (field.substring) {

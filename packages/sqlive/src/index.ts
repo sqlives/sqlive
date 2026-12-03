@@ -16,6 +16,8 @@ export type {
   SearchField,
   SearchFieldOptions,
   SearchMatch,
+  SearchNormalize,
+  SearchSync,
   SnippetOptions,
   TextRange,
 } from './search';

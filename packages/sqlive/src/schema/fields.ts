@@ -11,7 +11,7 @@
  * is used, not by its type: see {@link TableDef}.
  */
 
-import type { SearchField } from '../search';
+import type { SearchField, SearchSync } from '../search';
 
 export type ScalarKind = 'string' | 'int' | 'float' | 'boolean';
 export type FieldKind = ScalarKind | 'json' | 'array' | 'object';
@@ -173,6 +173,8 @@ export type CollectionSchema<Doc = any> = {
   indexes: IndexDef[];
   /** Fields full-text search looks in, by path. See `Collection.search`. */
   search?: Record<string, SearchField>;
+  /** How the search tables follow the documents. Default `hash`. See {@link SearchSync}. */
+  searchSync?: SearchSync;
   /** Type-level only; never set. */
   readonly _doc?: Doc;
 };
@@ -189,9 +191,15 @@ export function defineCollection<F extends Fields>(input: {
    *
    *   search: { name: { weight: 10, match: 'both' }, phone: { digits: true }, 'last_message.text': 1 }
    *
-   * Each one costs a column of normalised text and its entries in an FTS5 index.
+   * Each one costs its entries in an FTS5 index; how the index follows the documents is
+   * `searchSync`.
    */
   search?: Partial<Record<keyof InferDoc<F> & string, SearchField>> & Record<string, SearchField>;
+  /**
+   * How the search tables follow the documents: `hash` (the default), `js`, `sql` or `column`.
+   * See {@link SearchSync}.
+   */
+  searchSync?: SearchSync;
 }): CollectionSchema<InferDoc<F>> {
   const schema: CollectionSchema<InferDoc<F>> = {
     version: input.version ?? 0,
@@ -206,5 +214,6 @@ export function defineCollection<F extends Fields>(input: {
     ),
   };
   if (input.search) schema.search = { ...input.search };
+  if (input.searchSync) schema.searchSync = input.searchSync;
   return schema;
 }

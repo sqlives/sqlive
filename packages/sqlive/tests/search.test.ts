@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDatabase, defineCollection, highlight, snippet, t } from '../src';
-import type { DocOf, SqlDriver } from '../src';
+import type { CollectionSchema, DocOf, SearchSync, SqlDriver } from '../src';
 import { migration } from '../src/plugins';
 import { NodeSqliteDriver } from '../src/node';
 import { WasmMemoryDriver } from './wasmDriver';
@@ -15,24 +15,29 @@ const inboxFields = {
   last_message: t.object({ text: t.string() }).nullable(),
 };
 
-const inboxes = defineCollection({
-  fields: inboxFields,
-  primaryKey: 'id',
-  indexes: [['seller_id', 'updated_at']],
-  search: {
-    name: { weight: 10, match: 'both' },
-    phone: { weight: 5, digits: true },
-    'last_message.text': 1,
-  },
-});
+const inboxesWith = (searchSync: SearchSync) =>
+  defineCollection({
+    fields: inboxFields,
+    primaryKey: 'id',
+    indexes: [['seller_id', 'updated_at']],
+    search: {
+      name: { weight: 10, match: 'both' },
+      phone: { weight: 5, digits: true },
+      'last_message.text': 1,
+    },
+    searchSync,
+  });
+const inboxes = inboxesWith('hash');
 type Inbox = DocOf<typeof inboxes>;
 
-const messages = defineCollection({
-  fields: { id: t.int(), inbox_id: t.int(), created_at: t.int(), text: t.string() },
-  primaryKey: 'id',
-  indexes: [['inbox_id', 'created_at']],
-  search: { text: 1 },
-});
+const messagesWith = (searchSync: SearchSync) =>
+  defineCollection({
+    fields: { id: t.int(), inbox_id: t.int(), created_at: t.int(), text: t.string() },
+    primaryKey: 'id',
+    indexes: [['inbox_id', 'created_at']],
+    search: { text: 1 },
+    searchSync,
+  });
 
 const inbox = (id: number, name: string, extra: Partial<Inbox> = {}): Inbox => ({
   id,
@@ -44,9 +49,10 @@ const inbox = (id: number, name: string, extra: Partial<Inbox> = {}): Inbox => (
   ...extra,
 });
 
-const openWith = async (driver: SqlDriver) => {
-  const db = await createDatabase({ driver, collections: { inboxes, messages } });
-  return { db, driver, inboxes: db.collection('inboxes'), messages: db.collection('messages') };
+const openWith = async (driver: SqlDriver, sync: SearchSync = 'hash') => {
+  const collections = { inboxes: inboxesWith(sync), messages: messagesWith(sync) };
+  const db = await createDatabase({ driver, collections });
+  return { db, driver, collections, inboxes: db.collection('inboxes'), messages: db.collection('messages') };
 };
 
 /** FTS5's own check that the index holds exactly what the content columns say. */
@@ -57,6 +63,52 @@ const integrity = async (driver: SqlDriver, ...tables: string[]) => {
 };
 const ALL_TABLES = ['inboxes___sqw', 'inboxes___sqt', 'messages___sqw'];
 
+/** Every term the search tables hold, with the key of its row, the column and the position. */
+const entriesOf = async (driver: SqlDriver, collection: string, pk: string): Promise<string[]> => {
+  const out: string[] = [];
+  for (const suffix of ['___sqw', '___sqt']) {
+    const table = collection + suffix;
+    const [[found]] = await driver.execute([
+      { sql: 'SELECT COUNT(*) AS n FROM sqlite_master WHERE name = ?', params: [table] },
+    ]);
+    if (!Number(found.n)) continue;
+    const vocab = `vocab_${table}`;
+    await driver.execute([
+      { sql: `CREATE VIRTUAL TABLE IF NOT EXISTS temp."${vocab}" USING fts5vocab('main', '${table}', 'instance')` },
+    ]);
+    const [rows] = await driver.execute([
+      {
+        // LEFT JOIN: an entry left behind by a removed row shows with a null key.
+        sql: `SELECT t."${pk}" AS k, v.col AS c, v.offset AS o, v.term AS w FROM temp."${vocab}" AS v LEFT JOIN "${collection}" AS t ON t.rowid = v.doc`,
+      },
+    ]);
+    out.push(...rows.map((r) => `${suffix} ${String(r.k)} ${String(r.c)} ${String(r.o)} ${String(r.w)}`));
+  }
+  return out.sort();
+};
+
+/**
+ * The search tables hold exactly what indexing the stored documents afresh gives: nothing stale,
+ * nothing missing. What FTS5's integrity-check cannot tell of a contentless table.
+ */
+const expectFreshIndex = async (
+  driver: SqlDriver,
+  collections: Record<string, CollectionSchema>,
+  name: string,
+  pk = 'id'
+) => {
+  const [rows] = await driver.execute([{ sql: `SELECT _data AS d FROM "${name}"` }]);
+  const freshDriver = new NodeSqliteDriver();
+  const fresh = await createDatabase({ driver: freshDriver, collections: { [name]: collections[name] } });
+  await fresh.collection(name).bulkUpsert(rows.map((row) => JSON.parse(row.d)));
+  const entries = await entriesOf(driver, name, pk);
+  expect(entries.length).toBeGreaterThan(0);
+  expect(entries).toEqual(await entriesOf(freshDriver, name, pk));
+};
+
+/** The modes that fold text in JavaScript: every one but `sql`. */
+const FOLD_SYNCS: SearchSync[] = ['hash', 'js', 'column'];
+
 const keys = (hits: { key: string | number }[]) => hits.map((hit) => hit.key);
 
 // The browser's build too: FTS5 and its tokenizers are compile-time options of each SQLite.
@@ -65,8 +117,10 @@ const drivers: [string, () => SqlDriver | Promise<SqlDriver>][] = [
   ['sqlite-wasm', () => WasmMemoryDriver.open()],
 ];
 
-describe.each(drivers)('search on %s', (_, makeDriver) => {
-  const open = async () => openWith(await makeDriver());
+const driverSyncs = drivers.flatMap(([name, make]) => FOLD_SYNCS.map((sync) => [name, sync, make] as const));
+
+describe.each(driverSyncs)('search on %s, searchSync %s', (_, sync, makeDriver) => {
+  const open = async () => openWith(await makeDriver(), sync);
 
   it('ignores accents and case, matches word starts in any order', async () => {
     const { inboxes: col } = await open();
@@ -318,7 +372,7 @@ describe.each(drivers)('search on %s', (_, makeDriver) => {
   });
 
   it('keeps the index current through every kind of write', async () => {
-    const { driver, inboxes: col } = await open();
+    const { driver, collections, inboxes: col } = await open();
     await col.bulkUpsert([inbox(1, 'Lan'), inbox(2, 'Hoa'), inbox(3, 'Mai')]);
     await col.upsert(inbox(1, 'Cúc'));
     expect(await col.search('lan')).toEqual([]);
@@ -347,6 +401,43 @@ describe.each(drivers)('search on %s', (_, makeDriver) => {
     await col.removeWhere({ selector: { id: 3 } });
     expect(await col.search('hue')).toEqual([]);
     await integrity(driver, 'inboxes___sqw', 'inboxes___sqt');
+    await col.bulkUpsert([inbox(4, 'Lan', { phone: '0912' }), inbox(5, 'Mai')]);
+    await expectFreshIndex(driver, collections, 'inboxes');
+  });
+
+  it('indexes a key written twice in one call with its last document', async () => {
+    const { driver, collections, inboxes: col } = await open();
+    await col.bulkUpsert([inbox(1, 'Lan'), inbox(1, 'Cúc'), inbox(2, 'Mai'), inbox(2, 'Hoa')]);
+    expect(keys(await col.search('cuc'))).toEqual([1]);
+    expect(await col.search('lan')).toEqual([]);
+    expect(await col.search('mai')).toEqual([]);
+    await expectFreshIndex(driver, collections, 'inboxes');
+  });
+
+  it('an upsert ifNewer that is skipped leaves the index alone', async () => {
+    const { driver, collections, inboxes: col } = await open();
+    await col.upsert(inbox(1, 'Lan', { updated_at: 10 }));
+    expect(await col.upsert(inbox(1, 'Cúc', { updated_at: 5 }), { ifNewer: 'updated_at' })).toBe(false);
+    expect(keys(await col.search('lan'))).toEqual([1]);
+    expect(await col.search('cuc')).toEqual([]);
+    expect(await col.upsert(inbox(1, 'Đào', { updated_at: 20 }), { ifNewer: 'updated_at' })).toBe(true);
+    expect(keys(await col.search('dao'))).toEqual([1]);
+    expect(await col.search('lan')).toEqual([]);
+    await expectFreshIndex(driver, collections, 'inboxes');
+  });
+
+  it('indexes the writes of a batch', async () => {
+    const { db, driver, collections, inboxes: col } = await open();
+    await col.upsert(inbox(1, 'Lan'));
+    await db.batch((tx) => {
+      tx.collection('inboxes').upsert(inbox(2, 'Mai'));
+      tx.collection('inboxes').patch(1, { name: 'Cúc' });
+      tx.collection('messages').upsert({ id: 1, inbox_id: 2, created_at: 1, text: 'giao hàng' });
+    });
+    expect(keys(await col.search('cuc'))).toEqual([1]);
+    expect(keys(await col.search('mai'))).toEqual([2]);
+    expect(keys(await db.collection('messages').search('giao'))).toEqual([1]);
+    await expectFreshIndex(driver, collections, 'inboxes');
   });
 
   it('an update in the same commit as an upsert builds on it', async () => {
@@ -362,7 +453,7 @@ describe.each(drivers)('search on %s', (_, makeDriver) => {
   });
 
   it('survives a large mixed write load with a consistent index', async () => {
-    const { driver, inboxes: col, messages: msgs } = await open();
+    const { driver, collections, inboxes: col, messages: msgs } = await open();
     const words = ['đơn', 'hàng', 'giao', 'cường', 'lan', 'mai', 'gấp'];
     const word = (i: number) => words[i % words.length];
     await col.bulkUpsert(Array.from({ length: 300 }, (_, i) => inbox(i + 1, `${word(i)} ${word(i * 3)} ${i}`)));
@@ -377,6 +468,8 @@ describe.each(drivers)('search on %s', (_, makeDriver) => {
     }
     await Promise.all(writes);
     await integrity(driver, ...ALL_TABLES);
+    await expectFreshIndex(driver, collections, 'inboxes');
+    await expectFreshIndex(driver, collections, 'messages');
     const expected = (await col.find()).filter((doc) => doc.name.includes('mới')).length;
     expect(await col.search('moi', { limit: 1000 })).toHaveLength(expected);
   });
@@ -400,6 +493,7 @@ describe.each(drivers)('search on %s', (_, makeDriver) => {
       fields: { key: t.string(), body: t.string() },
       primaryKey: 'key',
       search: { body: 1 },
+      searchSync: sync,
     });
     const driver = new NodeSqliteDriver();
     const db = await createDatabase({ driver, collections: { notes } });
@@ -411,8 +505,227 @@ describe.each(drivers)('search on %s', (_, makeDriver) => {
     await col.upsert({ key: 'a', body: 'đi chợ' });
     expect(keys(await col.search('mua'))).toEqual(['b']);
     expect(keys(await col.search('cho'))).toEqual(['a']);
+    await col.patch('b', { body: 'mua cá' });
+    await col.remove('a');
+    expect(keys(await col.search('ca'))).toEqual(['b']);
     await integrity(driver, 'notes___sqw');
+    await expectFreshIndex(driver, { notes }, 'notes', 'key');
   });
+});
+
+const ALL_SYNCS: SearchSync[] = ['hash', 'js', 'sql', 'column'];
+
+const notesFields = { id: t.int(), title: t.string(), body: t.string().nullable(), tag: t.string() };
+type Note = { id: number; title: string; body: string | null; tag: string };
+const notesWith = (searchSync: SearchSync, normalize: 'none' | 'accents') =>
+  defineCollection({
+    fields: notesFields,
+    primaryKey: 'id',
+    indexes: [['tag']],
+    search: { title: { weight: 5, normalize }, body: { normalize, match: 'both' } },
+    searchSync,
+  });
+
+describe.each(ALL_SYNCS)('normalize none and accents, searchSync %s', (sync) => {
+  const open = async (normalize: 'none' | 'accents') => {
+    const driver = new NodeSqliteDriver();
+    const collections = { notes: notesWith(sync, normalize) };
+    const db = await createDatabase({ driver, collections });
+    return { db, driver, collections, notes: db.collection('notes') };
+  };
+  const note = (id: number, title: string, body: string | null = null): Note => ({ id, title, body, tag: 'a' });
+
+  it('none: the text as it is, lowercase', async () => {
+    const { notes } = await open('none');
+    await notes.bulkUpsert([note(1, 'Nguyễn Văn Cường'), note(2, 'Nguyen Van A'), note(3, 'Đơn hàng', 'GIAO gấp')]);
+    expect(keys(await notes.search('nguyễn'))).toEqual([1]);
+    expect(keys(await notes.search('NGUYỄN cường'))).toEqual([1]);
+    expect(keys(await notes.search('nguyen'))).toEqual([2]);
+    expect(keys(await notes.search('đơn'))).toEqual([3]);
+    expect(await notes.search('don')).toEqual([]);
+    // Substring, separators kept: "o gấ" is in "giao gấp".
+    expect(keys(await notes.search('o gấ'))).toEqual([3]);
+    const [hit] = await notes.search('cườ');
+    expect(highlight(hit.doc.title, hit.ranges.title)).toBe('Nguyễn Văn <mark>Cườ</mark>ng');
+  });
+
+  it('accents: accents off, đ as d, by the tokenizer', async () => {
+    const { notes } = await open('accents');
+    await notes.bulkUpsert([note(1, 'Nguyễn Văn Cường'), note(2, 'Đơn hàng', 'Giao gấp cho Zoë')]);
+    expect(keys(await notes.search('nguyen'))).toEqual([1]);
+    expect(keys(await notes.search('NGUYỄN cuong'))).toEqual([1]);
+    expect(keys(await notes.search('don hang'))).toEqual([2]);
+    expect(keys(await notes.search('đơn'))).toEqual([2]);
+    expect(keys(await notes.search('o gap'))).toEqual([2]);
+    expect(keys(await notes.search('zoe'))).toEqual([2]);
+    const [hit] = await notes.search('cuo');
+    expect(highlight(hit.doc.title, hit.ranges.title)).toBe('Nguyễn Văn <mark>Cườ</mark>ng');
+    const [gap] = await notes.search('gap');
+    expect(highlight(gap.doc.body!, gap.ranges.body)).toBe('Giao <mark>gấp</mark> cho Zoë');
+  });
+
+  it('keeps the index current through every kind of write', async () => {
+    const { driver, collections, notes } = await open('accents');
+    await notes.bulkUpsert([note(1, 'Lan'), note(2, 'Hoa', 'xin chào'), note(3, 'Mai')]);
+    await notes.upsert(note(1, 'Cúc'));
+    await notes.patch(2, { body: 'tạm biệt' });
+    await notes.patch(3, { tag: 'b' });
+    await notes.update({ selector: { id: 3 } }, { $set: { title: 'Huệ' } });
+    await notes.modify(2, (doc) => doc && { ...doc, title: 'Đào' });
+    await notes.upsert(note(4, 'Mận'), { ifNewer: 'id' });
+    expect(keys(await notes.search('cuc'))).toEqual([1]);
+    expect(await notes.search('lan')).toEqual([]);
+    expect(keys(await notes.search('biet dao'))).toEqual([2]);
+    expect(await notes.search('chao')).toEqual([]);
+    expect(keys(await notes.search('hue'))).toEqual([3]);
+    await expectFreshIndex(driver, collections, 'notes');
+    await notes.remove(1);
+    await notes.removeWhere({ selector: { tag: 'b' } });
+    expect(keys(await notes.search('cuc hue'))).toEqual([]);
+    await expectFreshIndex(driver, collections, 'notes');
+  });
+
+  it('a document with no text has no entries', async () => {
+    const { driver, collections, notes } = await open('none');
+    await notes.bulkUpsert([note(1, '', null), note(2, 'Lan')]);
+    await notes.upsert(note(2, ''));
+    expect(await notes.search('lan')).toEqual([]);
+    await notes.upsert(note(1, 'Mai'));
+    expect(keys(await notes.search('mai'))).toEqual([1]);
+    await expectFreshIndex(driver, collections, 'notes');
+  });
+});
+
+describe('search sync', () => {
+  /** Rows of a word table's segment data: a write that indexes adds to them, one that does not, not. */
+  const segments = async (driver: SqlDriver, table: string) => {
+    const [[row]] = await driver.execute([{ sql: `SELECT COUNT(*) AS n FROM "${table}_data"` }]);
+    return Number(row.n);
+  };
+
+  it.each(ALL_SYNCS)('%s: an upsert of the same text indexes it again only with js', async (sync) => {
+    const driver = new NodeSqliteDriver();
+    const db = await createDatabase({ driver, collections: { notes: notesWith(sync, 'none') } });
+    const notes = db.collection('notes');
+    await notes.upsert({ id: 1, title: 'Lan', body: 'xin chào', tag: 'a' });
+    const before = await segments(driver, 'notes___sqw');
+    await notes.upsert({ id: 1, title: 'Lan', body: 'xin chào', tag: 'b' });
+    await notes.patch(1, { tag: 'c' });
+    const after = await segments(driver, 'notes___sqw');
+    if (sync === 'js') expect(after).toBeGreaterThan(before);
+    else expect(after).toBe(before);
+  });
+
+  it('stores no copy of the text but with column, and a hash with hash', async () => {
+    const columns = async (sync: SearchSync) => {
+      const driver = new NodeSqliteDriver();
+      await createDatabase({ driver, collections: { notes: notesWith(sync, 'none') } });
+      const [rows] = await driver.execute([{ sql: "SELECT name FROM pragma_table_xinfo('notes')" }]);
+      return rows.map((row) => row.name);
+    };
+    expect(await columns('hash')).toEqual(['id', 'tag', '_sqh', '_data']);
+    expect(await columns('js')).toEqual(['id', 'tag', '_data']);
+    expect(await columns('sql')).toEqual(['id', 'tag', '_data']);
+    expect(await columns('column')).toEqual(['id', 'tag', '_sqw.title', '_sqw.body', '_sqt.body', '_data']);
+  });
+
+  it('refuses what a mode cannot do', async () => {
+    const make = (search: Record<string, any>, searchSync?: SearchSync) =>
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: {
+          notes: defineCollection({ fields: notesFields, primaryKey: 'id', search, searchSync }),
+        },
+      });
+    await expect(make({ title: 1 }, 'sql')).rejects.toThrow(/'sql' cannot fold/);
+    await expect(make({ title: { digits: true, normalize: 'none' } })).rejects.toThrow(/digits is a kind of fold/);
+    await expect(make({ title: { normalize: 'none' }, body: { normalize: 'accents' } })).rejects.toThrow(
+      /cannot mix normalize/
+    );
+    await expect(make({ title: 1 }, 'later' as any)).rejects.toThrow(/unknown searchSync/);
+    // fold goes with either; none and accents in different tables are fine.
+    await make({ title: { normalize: 'none' }, body: { normalize: 'fold' } });
+    await make({ title: { normalize: 'none' }, body: { normalize: 'accents', match: 'substring' } });
+  });
+
+  /** A driver that records the SQL it runs, to tell a reindex from a rewrite. */
+  class RecordingDriver extends NodeSqliteDriver {
+    sql: string[] = [];
+    override execute(...args: Parameters<NodeSqliteDriver['execute']>) {
+      this.sql.push(...args[0].map((statement) => statement.sql));
+      return super.execute(...args);
+    }
+  }
+  /** Writes of documents, which a migration that only reindexes never makes. */
+  const rewrites = (driver: RecordingDriver, table: string) =>
+    driver.sql.filter((sql) => sql.includes(`RENAME TO`) || sql.startsWith(`INSERT INTO "${table}" `));
+
+  const PAIRS = ALL_SYNCS.flatMap((from) => ALL_SYNCS.filter((to) => to !== from).map((to) => [from, to] as const));
+
+  it.each(PAIRS)('the migration plugin moves an index from %s to %s without rewriting it', async (from, to) => {
+    const driver = new RecordingDriver();
+    const first = await createDatabase({ driver, collections: { notes: notesWith(from, 'accents') } });
+    await first.collection('notes').bulkUpsert([
+      { id: 1, title: 'Đơn hàng', body: null, tag: 'a' },
+      { id: 2, title: 'Lan', body: 'giao gấp', tag: 'a' },
+      { id: 3, title: '', body: null, tag: 'b' },
+    ]);
+    driver.sql = [];
+    const progress: number[] = [];
+    const collections = { notes: notesWith(to, 'accents') };
+    const second = await createDatabase({
+      driver,
+      collections,
+      plugins: [migration({ batchSize: 2, onProgress: ({ done }) => progress.push(done) })],
+    });
+    expect(rewrites(driver, 'notes')).toEqual([]);
+    // `sql` reads the text with SQL: no document is read.
+    expect(progress).toEqual(to === 'sql' ? [] : [2, 3]);
+    const notes = second.collection('notes');
+    expect(keys(await notes.search('don'))).toEqual([1]);
+    expect(keys(await notes.search('ao ga'))).toEqual([2]);
+    await expectFreshIndex(driver, collections, 'notes');
+    const [tables] = await driver.execute([
+      {
+        sql: "SELECT name FROM sqlite_master WHERE name LIKE 'notes\\_\\_%' ESCAPE '\\' AND type = 'table' ORDER BY name",
+      },
+    ]);
+    expect(tables.some((row) => row.name === 'notes___sqp')).toBe(to === 'hash');
+    // The triggers the migration created keep the index current.
+    await notes.upsert({ id: 4, title: 'Mận', body: 'đi chợ', tag: 'a' });
+    await notes.patch(2, { body: 'tạm biệt' });
+    await notes.remove(1);
+    expect(keys(await notes.search('man biet'))).toEqual([]);
+    expect(keys(await notes.search('man'))).toEqual([4]);
+    await expectFreshIndex(driver, collections, 'notes');
+  });
+
+  it.each(['hash', 'js', 'column'] as const)(
+    '%s: a change of normalize or of the fields reindexes without rewriting',
+    async (sync) => {
+      const driver = new RecordingDriver();
+      const make = (search: Record<string, any>) =>
+        defineCollection({ fields: notesFields, primaryKey: 'id', indexes: [['tag']], search, searchSync: sync });
+      const first = await createDatabase({ driver, collections: { notes: make({ title: 1 }) } });
+      await first.collection('notes').bulkUpsert([
+        { id: 1, title: 'Đơn hàng', body: 'giao gấp', tag: 'a' },
+        { id: 2, title: 'Lan', body: null, tag: 'a' },
+      ]);
+      driver.sql = [];
+      const none = { notes: make({ title: { normalize: 'none' } }) };
+      const second = await createDatabase({ driver, collections: none, plugins: [migration()] });
+      expect(keys(await second.collection('notes').search('đơn'))).toEqual([1]);
+      expect(await second.collection('notes').search('don')).toEqual([]);
+      await expectFreshIndex(driver, none, 'notes');
+
+      const more = { notes: make({ title: 1, body: { match: 'both' } }) };
+      const third = await createDatabase({ driver, collections: more, plugins: [migration()] });
+      expect(keys(await third.collection('notes').search('ao ga'))).toEqual([1]);
+      await expectFreshIndex(driver, more, 'notes');
+      expect(rewrites(driver, 'notes')).toEqual([]);
+      expect(await third.collection('notes').find({ selector: { tag: 'a' } })).toHaveLength(2);
+    }
+  );
 });
 
 describe('search and schema changes', () => {

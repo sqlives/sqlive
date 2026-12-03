@@ -63,7 +63,7 @@ export const schemaFromLayout = (layout: StoredLayout): CollectionSchema => {
   for (const field of layout.search || []) {
     if (rootOf(field.path) === field.path) fields[field.path] ??= { kind: 'string' };
     const match = field.words && field.substring ? 'both' : field.words ? 'words' : 'substring';
-    search[field.path] = { match, digits: field.digits };
+    search[field.path] = { match, digits: field.digits, ...(field.normalize ? { normalize: field.normalize } : {}) };
   }
   // An index was declared `virtual` exactly when one of its fields has a generated column: a field
   // any other index stores is stored, so its column says nothing about this index.
@@ -78,7 +78,7 @@ export const schemaFromLayout = (layout: StoredLayout): CollectionSchema => {
     primaryKey: layout.pk,
     fields,
     indexes,
-    ...(layout.search ? { search } : {}),
+    ...(layout.search ? { search, searchSync: layout.searchSync || 'column' } : {}),
   };
 };
 

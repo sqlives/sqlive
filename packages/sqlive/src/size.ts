@@ -24,8 +24,11 @@ export type CollectionSize = {
    * key when it is a string (`primary key`), and the tables of array indexes (`<collection>__<path>`).
    */
   indexes: Record<string, number>;
-  /** The search tables: `words` for whole words, `substring` for pieces of words. */
-  search: { words?: number; substring?: number };
+  /**
+   * The search tables: `words` for whole words, `substring` for pieces of words, `pending` the
+   * table `searchSync: 'hash'` notes rows to index in (empty between writes).
+   */
+  search: { words?: number; substring?: number; pending?: number };
 };
 
 /**
@@ -74,6 +77,8 @@ export async function measureSize(driver: SqlDriver, collections?: readonly stri
       else add(part.indexes, object.startsWith('sqlite_autoindex_') ? 'primary key' : object);
     } else if (table.startsWith(`${owner}___sqw`)) add(part.search, 'words');
     else if (table.startsWith(`${owner}___sqt`)) add(part.search, 'substring');
+    // The pending rows of `searchSync: 'hash'`: empty between writes, one page at most.
+    else if (table.startsWith(`${owner}___sqp`)) add(part.search, 'pending');
     // An array index's table, with whatever indexes SQLite keeps on it.
     else add(part.indexes, table);
   }

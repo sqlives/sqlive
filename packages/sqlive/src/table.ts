@@ -1,5 +1,6 @@
 import type { CollectionSchema, FieldDef } from './schema';
-import { SEARCH_TEXT_VERSION, substringValue, wordsValue } from './search';
+import { indexedValue, SEARCH_TEXT_VERSION, textOf, textsHash } from './search';
+import type { SearchNormalize, SearchSync } from './search';
 import { SqliveError, SqliveQueryError } from './types';
 import type { SqlStatement, SqlValue } from './types';
 
@@ -35,7 +36,10 @@ export type ColumnDef = {
    */
   virtual?: boolean;
   multi?: MultiIndex;
-  /** Normalised text for full-text search: JavaScript computes it, so SQL cannot update it. */
+  /**
+   * Full-text search data JavaScript computes (normalised text with `searchSync: 'column'`, the
+   * hash of the texts with `hash`), so SQL cannot update it.
+   */
   search?: boolean;
 };
 
@@ -47,19 +51,28 @@ export type SearchFieldDef = {
   words: boolean;
   substring: boolean;
   digits: boolean;
-  /** Column of the word index, when `words`. */
+  normalize: SearchNormalize;
+  /**
+   * Column of the word table, when `words`. With `searchSync: 'column'` the main table has a
+   * column of that name too, holding the text the word table reads.
+   */
   wordColumn?: string;
-  /** Column of the substring index, when `substring`. */
+  /** Column of the substring table, when `substring`; likewise. */
   substringColumn?: string;
 };
 
-/** The FTS5 tables of a collection, each reading its text from columns of the main table. */
+/** The FTS5 tables of a collection and how they follow its documents. */
 export type SearchDef = {
   fields: SearchFieldDef[];
+  sync: SearchSync;
   /** unicode61 table over the word columns, when any field matches by words. */
   wordTable?: string;
   /** trigram table over the substring columns, when any field matches by substring. */
   substringTable?: string;
+  /** With `hash`: rows whose texts a write changed, waiting for JavaScript to index them. */
+  pendingTable?: string;
+  /** Top-level fields the search fields are read from. */
+  roots: Set<string>;
 };
 
 /**
@@ -92,7 +105,17 @@ export type StoredLayout = {
   indexes: string[][];
   multis: { path: string; orderBy: string[] }[];
   /** Absent on a table without search, so adding search to the library left their signatures alone. */
-  search?: { path: string; words: boolean; substring: boolean; digits: boolean; text?: number }[];
+  search?: {
+    path: string;
+    words: boolean;
+    substring: boolean;
+    digits: boolean;
+    text?: number;
+    /** Absent for `fold`, the only kind there was before. */
+    normalize?: SearchNormalize;
+  }[];
+  /** Absent for `column`, the only sync there was before. */
+  searchSync?: SearchSync;
 };
 
 /** Column names of a side table. Short, and unlikely to be a field name. */
@@ -102,6 +125,11 @@ export const sideOrderColumn = (i: number): string => `_sqo${i}`;
 /** Columns of normalised text. `_sq` names cannot be fields, so these never collide with one. */
 const wordColumnOf = (path: string) => `_sqw.${path}`;
 const substringColumnOf = (path: string) => `_sqt.${path}`;
+/** With `searchSync: 'hash'`: the hash of a document's search texts. */
+export const SEARCH_HASH_COLUMN = '_sqh';
+const PENDING_KEY = '_sqr';
+const SEARCH_SYNCS: SearchSync[] = ['hash', 'js', 'sql', 'column'];
+const NORMALIZES: SearchNormalize[] = ['fold', 'accents', 'none'];
 
 /**
  * How a dotted field path reaches its value. `column` when the table stores it in a real column;
@@ -349,6 +377,8 @@ export class TableDef {
 
     const searchFields = Object.keys(schema.search || {});
     if (searchFields.length) {
+      const sync = schema.searchSync || 'hash';
+      if (!SEARCH_SYNCS.includes(sync)) fail(`unknown searchSync ${String(sync)}`);
       const fields = searchFields.map((path): SearchFieldDef => {
         const given = schema.search![path];
         const options = typeof given === 'number' ? { weight: given } : given || {};
@@ -356,6 +386,14 @@ export class TableDef {
         const match = options.match || (digits ? 'substring' : 'words');
         if (match !== 'words' && match !== 'substring' && match !== 'both')
           fail(`search ${path}: unknown match ${match}`);
+        const normalize = options.normalize || 'fold';
+        if (!NORMALIZES.includes(normalize)) fail(`search ${path}: unknown normalize ${String(normalize)}`);
+        if (digits && normalize !== 'fold') fail(`search ${path}: digits is a kind of fold, not of ${normalize}`);
+        if (sync === 'sql' && normalize === 'fold') {
+          fail(
+            `search ${path}: searchSync 'sql' cannot fold text (JavaScript does): use normalize 'accents' or 'none'`
+          );
+        }
         const weight = options.weight ?? 1;
         if (!(weight > 0)) fail(`search ${path}: weight must be a positive number`);
         const { segments, def } = scalarAt(path, 'search field');
@@ -369,37 +407,71 @@ export class TableDef {
           words: match !== 'substring',
           substring: match !== 'words',
           digits,
+          normalize,
         };
+        if (field.words) field.wordColumn = wordColumnOf(path);
+        if (field.substring) field.substringColumn = substringColumnOf(path);
         const read = (doc: any) => getPath(doc, segments);
-        if (field.words) {
-          field.wordColumn = wordColumnOf(path);
-          addColumn({
-            name: field.wordColumn,
-            type: 'TEXT',
-            root: segments[0],
-            search: true,
-            read: (doc) => wordsValue(read(doc), digits),
-          });
-        }
-        if (field.substring) {
-          field.substringColumn = substringColumnOf(path);
-          addColumn({
-            name: field.substringColumn,
-            type: 'TEXT',
-            root: segments[0],
-            search: true,
-            read: (doc) => substringValue(read(doc), digits),
-          });
+        if (sync === 'column') {
+          if (field.wordColumn) {
+            addColumn({
+              name: field.wordColumn,
+              type: 'TEXT',
+              root: segments[0],
+              search: true,
+              read: (doc) => indexedValue(read(doc), field, 'words'),
+            });
+          }
+          if (field.substringColumn) {
+            addColumn({
+              name: field.substringColumn,
+              type: 'TEXT',
+              root: segments[0],
+              search: true,
+              read: (doc) => indexedValue(read(doc), field, 'substring'),
+            });
+          }
         }
         return field;
       });
+      // The tokenizer of a table decides what `none` and `accents` mean, so its fields agree on it.
+      (['words', 'substring'] as const).forEach((kind) => {
+        const kinds = new Set(fields.filter((f) => f[kind] && f.normalize !== 'fold').map((f) => f.normalize));
+        if (kinds.size > 1) fail(`search fields matched by ${kind} cannot mix normalize 'none' and 'accents'`);
+      });
+      if (sync === 'hash') {
+        addColumn({
+          name: SEARCH_HASH_COLUMN,
+          type: 'INTEGER',
+          search: true,
+          read: (doc) => textsHash(fields.map((f) => textOf(getPath(doc, f.segments)) ?? null)),
+        });
+      }
       this.search = {
         fields,
+        sync,
         wordTable: fields.some((f) => f.words) ? `${collection}___sqw` : undefined,
         substringTable: fields.some((f) => f.substring) ? `${collection}___sqt` : undefined,
+        pendingTable: sync === 'hash' ? `${collection}___sqp` : undefined,
+        roots: new Set(fields.map((f) => f.segments[0])),
       };
     }
-    this.tracked = this.hasComputed || !!this.search;
+    // `sql` search needs nothing read: its triggers do the work.
+    this.tracked = this.hasComputed || (!!this.search && this.search.sync !== 'sql');
+  }
+
+  /**
+   * A write that changes this top-level field must hand the search tables its new text from
+   * JavaScript: with `js` and `hash`, which keep no text SQL could read.
+   */
+  searchNeedsDoc(root: string): boolean {
+    const search = this.search;
+    return !!search && (search.sync === 'js' || search.sync === 'hash') && search.roots.has(root);
+  }
+
+  /** A write that changes this top-level field changes text only JavaScript can produce. */
+  searchNeedsJs(root: string): boolean {
+    return !!this.search && this.search.sync !== 'sql' && this.search.roots.has(root);
   }
 
   /** Columns whose value is read from this top-level field. */
@@ -440,13 +512,15 @@ export class TableDef {
     };
     // Weights are not stored: they only change how results are ranked.
     if (this.search) {
-      layout.search = this.search.fields.map(({ path, words, substring, digits }) => ({
+      layout.search = this.search.fields.map(({ path, words, substring, digits, normalize }) => ({
         path,
         words,
         substring,
         digits,
         text: SEARCH_TEXT_VERSION,
+        ...(normalize === 'fold' ? {} : { normalize }),
       }));
+      if (this.search.sync !== 'column') layout.searchSync = this.search.sync;
     }
     return layout;
   }
@@ -486,7 +560,7 @@ export class TableDef {
     return this.columnByName.get(field)?.virtual ? DATA_COLUMN : field;
   }
 
-  createStatements(): SqlStatement[] {
+  createStatements(options: { search?: boolean } = {}): SqlStatement[] {
     const table = quoteIdent(this.name);
     const columns = [
       `${quoteIdent(this.primaryPath)} ${this.integerKey ? 'INTEGER PRIMARY KEY' : 'TEXT NOT NULL UNIQUE'}`,
@@ -503,47 +577,285 @@ export class TableDef {
       });
     });
     this.multis.forEach((multi) => statements.push(...this.multiStatements(multi)));
-    if (this.search) statements.push(...this.searchStatements(this.search));
+    if (this.search && options.search !== false) statements.push(...this.searchStatements(this.search));
     return statements;
   }
 
   /**
-   * The FTS5 tables of full-text search and the triggers that keep them in step. Each is an
-   * external-content table: it indexes the normalised text columns of the main table and stores
-   * no copy of them. Every row gets an entry, even one with no text, as FTS5 expects of a content
-   * table; an update re-indexes a row only when one of its texts changed.
+   * Full-text search's tables and triggers apart, for a migration that fills the tables before
+   * the triggers exist (so filling fires none of them).
+   */
+  searchSchema(): { tables: SqlStatement[]; triggers: SqlStatement[] } {
+    const all = this.search ? this.searchStatements(this.search) : [];
+    const isTrigger = (s: SqlStatement) => s.sql.startsWith('CREATE TRIGGER');
+    return { tables: all.filter((s) => !isTrigger(s)), triggers: all.filter(isTrigger) };
+  }
+
+  /** Drops whatever full-text search objects a collection may hold, whichever mode made them. */
+  dropSearchStatements(): SqlStatement[] {
+    const names = ['___sqw', '___sqt', '___sqp'].map((suffix) => `${this.name}${suffix}`);
+    return [
+      ...names.flatMap((name) =>
+        ['ai', 'ad', 'au'].map((suffix) => ({ sql: `DROP TRIGGER IF EXISTS ${quoteIdent(`${name}_${suffix}`)}` }))
+      ),
+      ...names.map((name) => ({ sql: `DROP TABLE IF EXISTS ${quoteIdent(name)}` })),
+    ];
+  }
+
+  /** Whether {@link searchFillBatch} needs the documents: every mode but `sql`, whose SQL reads them. */
+  searchFillNeedsDocs(): boolean {
+    return !!this.search && this.search.sync !== 'sql';
+  }
+
+  /**
+   * Indexes stored documents from scratch, for a migration, while the search tables exist but
+   * their triggers do not yet: sets the search columns of the rows (`column`, `hash`), and writes
+   * the entries of `js` and `hash` tables.
+   */
+  searchFillBatch(rows: { rowid: number; doc: any }[]): SqlStatement[] {
+    const search = this.search;
+    if (!search || search.sync === 'sql' || !rows.length) return [];
+    const statements: SqlStatement[] = [];
+    const columns = this.columns.filter((column) => column.search);
+    if (columns.length) {
+      statements.push({
+        sql: `UPDATE ${quoteIdent(this.name)} SET ${columns.map((c) => `${quoteIdent(c.name)} = ?`).join(', ')} WHERE rowid = ?`,
+        batchParams: rows.map(({ rowid, doc }) => [...columns.map((c) => c.read(doc) as SqlValue), rowid]),
+      });
+    }
+    if (search.sync === 'column') return statements;
+    this.searchTables(search).forEach(({ name, fields, kind }) => {
+      const cols = fields.map((f) => quoteIdent(kind === 'words' ? f.wordColumn! : f.substringColumn!));
+      const batchParams = rows.flatMap(({ rowid, doc }) => {
+        const values = fields.map((f) => indexedValue(getPath(doc, f.segments), f, kind));
+        return values.some((v) => v !== null) ? [[rowid, ...values]] : [];
+      });
+      if (!batchParams.length) return;
+      statements.push({
+        sql: `INSERT INTO ${quoteIdent(name)} (rowid, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})`,
+        batchParams,
+      });
+    });
+    return statements;
+  }
+
+  /**
+   * What indexes the stored documents once {@link searchFillBatch} has run on all of them: the
+   * `column` tables rebuild from their columns, and the `sql` tables read the text from `_data`.
+   */
+  searchFillFinish(): SqlStatement[] {
+    const search = this.search;
+    if (!search) return [];
+    const table = quoteIdent(this.name);
+    return this.searchTables(search).flatMap(({ name, fields }): SqlStatement[] => {
+      const fts = quoteIdent(name);
+      if (search.sync === 'column') return [{ sql: `INSERT INTO ${fts} (${fts}) VALUES ('rebuild')` }];
+      if (search.sync !== 'sql') return [];
+      const cols = fields.map((f) => quoteIdent(name === search.wordTable ? f.wordColumn! : f.substringColumn!));
+      const texts = fields.map((f) => this.sqlSearchText('', f)).join(', ');
+      return [{ sql: `INSERT INTO ${fts} (rowid, ${cols.join(', ')}) SELECT rowid, ${texts} FROM ${table}` }];
+    });
+  }
+
+  private searchTables(search: SearchDef) {
+    return [
+      { name: search.wordTable, fields: search.fields.filter((f) => f.words), kind: 'words' as const },
+      { name: search.substringTable, fields: search.fields.filter((f) => f.substring), kind: 'substring' as const },
+    ].filter((t): t is { name: string; fields: SearchFieldDef[]; kind: 'words' | 'substring' } => !!t.name);
+  }
+
+  /** With `searchSync: 'sql'`: a field's text as `indexedValue` gives it for `none` and `accents`, read by SQLite. */
+  private sqlSearchText(row: '' | 'OLD.' | 'NEW.', f: SearchFieldDef): string {
+    const value = `json_extract(${row}${quoteIdent(DATA_COLUMN)}, ${jsonPathLiteral(f.segments)})`;
+    return f.normalize === 'accents' ? `replace(replace(${value}, 'đ', 'd'), 'Đ', 'D')` : value;
+  }
+
+  /**
+   * The FTS5 tables of full-text search, and the triggers that keep them in step.
+   *
+   * - `column`: external-content tables. They index the normalised text columns of the main table
+   *   and store no copy of them. Every row gets an entry, even one with no text, as FTS5 expects
+   *   of a content table; an update re-indexes a row only when one of its texts changed.
+   * - `sql`, `js`, `hash`: contentless tables (`content=''`), which hold the index alone, with
+   *   `contentless_delete` so a row's entry can be removed by its rowid. Deleting a document
+   *   removes its entries in every mode. `sql` triggers also index the text they read from
+   *   `_data`; with `js` and `hash` JavaScript writes it (see {@link searchWrites}), and with
+   *   `hash` the triggers note in a pending table which rows it has to write.
    */
   private searchStatements(search: SearchDef): SqlStatement[] {
     const table = quoteIdent(this.name);
-    const content = `'${this.name.replace(/'/g, "''")}'`;
+    const data = quoteIdent(DATA_COLUMN);
     const statements: SqlStatement[] = [];
-    const add = (fts: string, columns: string[], tokenize: string) => {
+    const trigger = (name: string, suffix: string) => quoteIdent(`${name}_${suffix}`);
+    const add = (fts: string, fields: SearchFieldDef[], kind: 'words' | 'substring') => {
       const name = quoteIdent(fts);
-      const cols = columns.map(quoteIdent);
-      const values = (row: 'OLD' | 'NEW') => cols.map((c) => `${row}.${c}`).join(', ');
-      const insert = `INSERT INTO ${name} (rowid, ${cols.join(', ')}) VALUES (NEW.rowid, ${values('NEW')})`;
-      const remove = `INSERT INTO ${name} (${name}, rowid, ${cols.join(', ')}) VALUES ('delete', OLD.rowid, ${values('OLD')})`;
-      const changed = cols.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(' OR ');
-      const trigger = (suffix: string) => quoteIdent(`${fts}_${suffix}`);
+      const columnOf = (f: SearchFieldDef) => (kind === 'words' ? f.wordColumn! : f.substringColumn!);
+      const cols = fields.map((f) => quoteIdent(columnOf(f)));
+      const accents = fields.some((f) => f.normalize === 'accents');
+      // Marks are part of a word (by default unicode61 splits words at them): the vowels and tones
+      // of Thai, Lao and Khmer, which every kind of normalising keeps. `none` keeps accents too.
+      const tokenize =
+        kind === 'words'
+          ? `unicode61 remove_diacritics ${fields.some((f) => f.normalize === 'none') ? 0 : 2} categories 'L* N* Co M*'`
+          : accents
+            ? 'trigram remove_diacritics 1'
+            : 'trigram';
+      if (search.sync === 'column') {
+        const content = `'${this.name.replace(/'/g, "''")}'`;
+        const values = (row: 'OLD' | 'NEW') => cols.map((c) => `${row}.${c}`).join(', ');
+        const insert = `INSERT INTO ${name} (rowid, ${cols.join(', ')}) VALUES (NEW.rowid, ${values('NEW')})`;
+        const remove = `INSERT INTO ${name} (${name}, rowid, ${cols.join(', ')}) VALUES ('delete', OLD.rowid, ${values('OLD')})`;
+        const changed = cols.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(' OR ');
+        statements.push(
+          {
+            sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${name} USING fts5(${cols.join(', ')}, content=${content}, tokenize="${tokenize}")`,
+          },
+          { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger(fts, 'ai')} AFTER INSERT ON ${table} BEGIN ${insert}; END` },
+          { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger(fts, 'ad')} AFTER DELETE ON ${table} BEGIN ${remove}; END` },
+          {
+            sql:
+              `CREATE TRIGGER IF NOT EXISTS ${trigger(fts, 'au')} AFTER UPDATE OF ${cols.join(', ')} ON ${table} ` +
+              `WHEN ${changed} BEGIN ${remove}; ${insert}; END`,
+          }
+        );
+        return;
+      }
+      const remove = `DELETE FROM ${name} WHERE rowid = OLD.rowid`;
       statements.push(
         {
-          sql: `CREATE VIRTUAL TABLE IF NOT EXISTS ${name} USING fts5(${cols.join(', ')}, content=${content}, tokenize="${tokenize}")`,
+          sql:
+            `CREATE VIRTUAL TABLE IF NOT EXISTS ${name} USING fts5(${cols.join(', ')}, ` +
+            `content='', contentless_delete=1, tokenize="${tokenize}")`,
         },
-        { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ai')} AFTER INSERT ON ${table} BEGIN ${insert}; END` },
-        { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger('ad')} AFTER DELETE ON ${table} BEGIN ${remove}; END` },
+        { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger(fts, 'ad')} AFTER DELETE ON ${table} BEGIN ${remove}; END` }
+      );
+      if (search.sync === 'hash') {
+        statements.push({
+          sql:
+            `CREATE TRIGGER IF NOT EXISTS ${trigger(fts, 'au')} AFTER UPDATE OF ${quoteIdent(SEARCH_HASH_COLUMN)} ON ${table} ` +
+            `WHEN OLD.${quoteIdent(SEARCH_HASH_COLUMN)} IS NOT NEW.${quoteIdent(SEARCH_HASH_COLUMN)} BEGIN ${remove}; END`,
+        });
+      }
+      if (search.sync !== 'sql') return;
+      const values = (row: 'OLD' | 'NEW') => fields.map((f) => this.sqlSearchText(`${row}.`, f)).join(', ');
+      const insert = `INSERT INTO ${name} (rowid, ${cols.join(', ')}) VALUES (NEW.rowid, ${values('NEW')})`;
+      const changed = fields
+        .map((f) => {
+          const path = jsonPathLiteral(f.segments);
+          return `json_extract(OLD.${data}, ${path}) IS NOT json_extract(NEW.${data}, ${path})`;
+        })
+        .join(' OR ');
+      statements.push(
+        { sql: `CREATE TRIGGER IF NOT EXISTS ${trigger(fts, 'ai')} AFTER INSERT ON ${table} BEGIN ${insert}; END` },
         {
           sql:
-            `CREATE TRIGGER IF NOT EXISTS ${trigger('au')} AFTER UPDATE OF ${cols.join(', ')} ON ${table} ` +
+            `CREATE TRIGGER IF NOT EXISTS ${trigger(fts, 'au')} AFTER UPDATE OF ${data} ON ${table} ` +
             `WHEN ${changed} BEGIN ${remove}; ${insert}; END`,
         }
       );
     };
-    const words = search.fields.flatMap((f) => (f.wordColumn ? [f.wordColumn] : []));
-    const substrings = search.fields.flatMap((f) => (f.substringColumn ? [f.substringColumn] : []));
-    // Marks are part of a word (by default unicode61 splits words at them): the vowels and tones
-    // of Thai, Lao and Khmer, which normalising keeps.
-    if (search.wordTable) add(search.wordTable, words, "unicode61 remove_diacritics 2 categories 'L* N* Co M*'");
-    if (search.substringTable) add(search.substringTable, substrings, 'trigram');
+    if (search.wordTable)
+      add(
+        search.wordTable,
+        search.fields.filter((f) => f.words),
+        'words'
+      );
+    if (search.substringTable)
+      add(
+        search.substringTable,
+        search.fields.filter((f) => f.substring),
+        'substring'
+      );
+    if (search.pendingTable) {
+      // Rows to index: a new one, or one whose texts changed. Empty between writes.
+      const pending = quoteIdent(search.pendingTable);
+      const hash = quoteIdent(SEARCH_HASH_COLUMN);
+      // Not `INSERT OR IGNORE`: the statement that fires a trigger imposes its own conflict handling.
+      const note =
+        `INSERT INTO ${pending} (${PENDING_KEY}) SELECT NEW.rowid ` +
+        `WHERE NOT EXISTS (SELECT 1 FROM ${pending} WHERE ${PENDING_KEY} = NEW.rowid)`;
+      statements.push(
+        { sql: `CREATE TABLE IF NOT EXISTS ${pending} (${PENDING_KEY} INTEGER PRIMARY KEY)` },
+        {
+          sql: `CREATE TRIGGER IF NOT EXISTS ${trigger(search.pendingTable, 'ai')} AFTER INSERT ON ${table} BEGIN ${note}; END`,
+        },
+        {
+          sql:
+            `CREATE TRIGGER IF NOT EXISTS ${trigger(search.pendingTable, 'au')} AFTER UPDATE OF ${hash} ON ${table} ` +
+            `WHEN OLD.${hash} IS NOT NEW.${hash} BEGIN ${note}; END`,
+        }
+      );
+    }
+    return statements;
+  }
+
+  /**
+   * With `searchSync: 'js'` or `'hash'`: the statements that index documents an upsert has just
+   * written, to run right after it in the same transaction. Nothing for the other modes, whose
+   * triggers do it.
+   *
+   * - `js` replaces each document's entries. With `conditional` (an upsert that may skip rows, as
+   *   `ifNewer` does), only where the row now holds this very document.
+   * - `hash` indexes the rows the triggers noted as pending, those whose texts the write changed,
+   *   and empties the pending table. Rows a condition skipped were never noted.
+   *
+   * A key written twice is indexed with its last document, the one the table keeps.
+   */
+  searchWrites(written: { doc: any; raw: string }[], options: { conditional?: boolean } = {}): SqlStatement[] {
+    const search = this.search;
+    if (!search || (search.sync !== 'js' && search.sync !== 'hash') || !written.length) return [];
+    const last = new Map<string, { doc: any; raw: string }>();
+    written.forEach((entry) => last.set(String(entry.doc[this.primaryPath]), entry));
+    const entries = [...last.values()];
+    const table = quoteIdent(this.name);
+    const pk = quoteIdent(this.primaryPath);
+    const keyOf = (doc: any) => this.keyParam(doc[this.primaryPath]);
+    const statements: SqlStatement[] = [];
+    const tables = [
+      { name: search.wordTable, fields: search.fields.filter((f) => f.words), kind: 'words' as const },
+      { name: search.substringTable, fields: search.fields.filter((f) => f.substring), kind: 'substring' as const },
+    ];
+    for (const { name, fields, kind } of tables) {
+      if (!name) continue;
+      const fts = quoteIdent(name);
+      const cols = fields.map((f) => quoteIdent(kind === 'words' ? f.wordColumn! : f.substringColumn!));
+      const texts = (doc: any) => fields.map((f) => indexedValue(getPath(doc, f.segments), f, kind));
+      // A document with no text has no entries to write.
+      const indexed = entries.flatMap((entry) => {
+        const values = texts(entry.doc);
+        return values.some((v) => v !== null) ? [{ entry, values }] : [];
+      });
+      const placeholders = cols.map(() => '?').join(', ');
+      if (search.sync === 'hash') {
+        if (!indexed.length) continue;
+        const pending = quoteIdent(search.pendingTable!);
+        const row = this.integerKey ? '?' : `(SELECT rowid FROM ${table} WHERE ${pk} = ?)`;
+        statements.push({
+          sql: `INSERT INTO ${fts} (rowid, ${cols.join(', ')}) SELECT ${PENDING_KEY}, ${placeholders} FROM ${pending} WHERE ${PENDING_KEY} = ${row}`,
+          batchParams: indexed.map(({ entry, values }) => [...values, keyOf(entry.doc)]),
+        });
+        continue;
+      }
+      const conditional = !!options.conditional;
+      const match = `${pk} = ?${conditional ? ` AND ${quoteIdent(DATA_COLUMN)} = ?` : ''}`;
+      const keyParams = (entry: { doc: any; raw: string }): SqlValue[] =>
+        conditional ? [keyOf(entry.doc), entry.raw] : [keyOf(entry.doc)];
+      const row = this.integerKey && !conditional ? '?' : `(SELECT rowid FROM ${table} WHERE ${match})`;
+      statements.push({ sql: `DELETE FROM ${fts} WHERE rowid = ${row}`, batchParams: entries.map(keyParams) });
+      if (!indexed.length) continue;
+      statements.push(
+        this.integerKey && !conditional
+          ? {
+              sql: `INSERT INTO ${fts} (rowid, ${cols.join(', ')}) VALUES (?, ${placeholders})`,
+              batchParams: indexed.map(({ entry, values }) => [keyOf(entry.doc), ...values]),
+            }
+          : {
+              sql: `INSERT INTO ${fts} (rowid, ${cols.join(', ')}) SELECT rowid, ${placeholders} FROM ${table} WHERE ${match}`,
+              batchParams: indexed.map(({ entry, values }) => [...values, ...keyParams(entry)]),
+            }
+      );
+    }
+    if (search.sync === 'hash') statements.push({ sql: `DELETE FROM ${quoteIdent(search.pendingTable!)}` });
     return statements;
   }
 
@@ -650,6 +962,7 @@ export class TableDef {
     const tables = this.multis.map((multi) => multi.table);
     if (this.search?.wordTable) tables.push(this.search.wordTable);
     if (this.search?.substringTable) tables.push(this.search.substringTable);
+    if (this.search?.pendingTable) tables.push(this.search.pendingTable);
     return tables;
   }
 

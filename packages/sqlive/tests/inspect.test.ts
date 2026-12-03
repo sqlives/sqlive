@@ -82,6 +82,7 @@ describe.each(drivers)('inspect() on %s', (_, makeDriver) => {
     expect(tasksInfo.layout.pk).toBe('id');
     expect(tasksInfo.indexes.map((index) => index.name)).toContain('idx_tasks_assignee.id_updated_at_id');
     expect(tasksInfo.layout.multis.map((multi) => multi.path)).toEqual(['labels.id', 'watcher_keys', 'label_count']);
+    expect(tasksInfo.layout.searchSync).toBe('hash');
     expect(list.find((c) => c.name === 'comments')!.layout.integerKey).toBe(false);
   });
 

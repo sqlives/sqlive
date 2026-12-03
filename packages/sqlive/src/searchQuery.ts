@@ -1,9 +1,9 @@
 import { compileQuery } from './query';
 import type { CompileOptions } from './query';
-import { matchRanges, parseQuery, phraseQuery, substringQuery, textOf, wordsQuery } from './search';
-import type { ParsedQuery, TextRange } from './search';
+import { matchRanges, parseQuery, phraseQuery, substringQuery, substringText, textOf, wordsQuery } from './search';
+import type { ColumnGroup, ParsedQuery, TextRange } from './search';
 import { DATA_COLUMN, getPath, jsonPathLiteral, quoteIdent } from './table';
-import type { SearchDef, TableDef } from './table';
+import type { SearchDef, SearchFieldDef, TableDef } from './table';
 import { SqliveQueryError } from './types';
 import type { Query, Selector, SqlRow, SqlStatement, SqlValue } from './types';
 
@@ -81,30 +81,42 @@ export type CompiledSearch = {
 /** One FTS5 table's matches: its query, and how a match there scores. */
 type MatchPart = { table: string; match: string; score: string; tier: number };
 
+/** Fields of one table, grouped by how they compare a query. */
+const groupsOf = (fields: SearchFieldDef[], column: (f: SearchFieldDef) => string): ColumnGroup[] =>
+  (['fold', 'accents', 'none'] as const).map((normalize) => ({
+    normalize,
+    columns: fields.filter((f) => f.normalize === normalize).map(column),
+  }));
+
 /** The FTS5 queries a search runs: on the word table, the substring table, or both. */
 const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
   const parts: MatchPart[] = [];
   const words = search.fields.filter((f) => f.wordColumn);
-  const columns = words.map((f) => f.wordColumn!);
-  const match = wordsQuery(columns, query.words);
+  const groups = groupsOf(words, (f) => f.wordColumn!);
+  const match = wordsQuery(groups, query);
   if (search.wordTable && match) {
     const fts = quoteIdent(search.wordTable);
     const bm25 = `bm25(${fts}, ${words.map((f) => f.weight).join(', ')})`;
-    const phrase = phraseQuery(columns, query.words);
+    const phrase = phraseQuery(groups, query);
     if (phrase) parts.push({ table: fts, match: phrase, score: `${-TIER} + ${bm25}`, tier: -TIER });
     parts.push({ table: fts, match, score: bm25, tier: 0 });
   }
   const substrings = search.fields.filter((f) => f.substringColumn);
-  const alternatives = [
-    substringQuery(
-      substrings.filter((f) => !f.digits).map((f) => f.substringColumn!),
-      query.substring
-    ),
-    substringQuery(
-      substrings.filter((f) => f.digits).map((f) => f.substringColumn!),
-      query.digits
-    ),
-  ].filter((q): q is string => !!q);
+  // One alternative per way of comparing: folded, digits, accents off, as typed.
+  const kinds = [
+    { normalize: 'fold', digits: false },
+    { normalize: 'fold', digits: true },
+    { normalize: 'accents', digits: false },
+    { normalize: 'none', digits: false },
+  ] as const;
+  const alternatives = kinds
+    .map(({ normalize, digits }) =>
+      substringQuery(
+        substrings.filter((f) => f.normalize === normalize && f.digits === digits).map((f) => f.substringColumn!),
+        substringText(query, normalize, digits)
+      )
+    )
+    .filter((q): q is string => !!q);
   if (search.substringTable && alternatives.length) {
     const fts = quoteIdent(search.substringTable);
     parts.push({

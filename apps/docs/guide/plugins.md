@@ -47,6 +47,9 @@ What happens on a mismatch depends on what changed:
 
 - **Indexes or columns added or removed:** applied with SQL alone, without reading documents into
   JavaScript. A new index is filled from the stored rows.
+- **[Full-text search](./search) changed** (a field, its `match`, `digits` or `normalize`, or the
+  `searchSync`): only the search tables are dropped and filled again. The documents are read in
+  batches to index them, but not written; with `searchSync: 'sql'` SQLite reads the text itself.
 - **A new `version`:** the collection is rewritten through the `steps` of each version past the
   stored one, in batches, inside one transaction. If a step throws, nothing changes and the
   database does not open.
@@ -56,8 +59,8 @@ What happens on a mismatch depends on what changed:
 | Option        | Default | What                                                                                   |
 | ------------- | ------- | -------------------------------------------------------------------------------------- |
 | `collections` | `{}`    | Per collection: `onMismatch` and `steps`. Collections not listed migrate with no steps |
-| `batchSize`   | `5000`  | Documents read per round trip while rewriting                                          |
-| `onProgress`  |         | Called as a rewrite progresses: `{ collection, done, total }`                          |
+| `batchSize`   | `5000`  | Documents read per round trip while rewriting or reindexing                            |
+| `onProgress`  |         | Called as a rewrite or reindex progresses: `{ collection, done, total }`               |
 | `dropRemoved` | `false` | Drop the tables of collections the schema no longer declares                           |
 
 ### steps
