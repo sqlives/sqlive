@@ -16,6 +16,25 @@ the browser, and it works in any browser the app runs in.
 What it shows follows the app: a write in any tab refreshes the counts and the page of documents
 on screen, at most twice a second.
 
+## The app's counters
+
+Under the collections, the page shows what the app's database is doing, summed over its open tabs
+and refreshed every second:
+
+| Group        | Shows                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------- |
+| Live queries | How many are open; fast path, requery and emissions per second; average requery time   |
+| Writes       | Writes since the database opened, per second on average and now, average time a commit |
+| Reads        | Statements read since then (live queries' runs included), per second, average time     |
+
+These come from `db.stats`, which only the app's tabs have. The app answers the page when it has
+the [`devtools()` plugin](./plugins#devtools) (in a development build) and opens with the
+multi-tab driver; without it the page says so. Nothing is sent while no devtools page is open.
+
+```ts
+plugins: [...(import.meta.env.DEV ? [devtools()] : [])],
+```
+
 ## In a web app
 
 The page joins the app's tabs on the same database, the way a second tab of the app would: it

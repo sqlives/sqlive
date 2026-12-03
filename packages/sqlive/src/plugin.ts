@@ -1,6 +1,6 @@
 import type { DriverCandidate } from './query';
 import type { StoredLayout, TableDef } from './table';
-import type { ChangeMap, Query, SqlDriver, SqlStatement, UpdateQuery } from './types';
+import type { ChangeMap, Query, SqlDriver, SqlStatement, Stats, UpdateQuery } from './types';
 
 /** A collection whose stored table was created from another schema than the one it is opened with. */
 export type SchemaMismatch = {
@@ -60,8 +60,14 @@ export type Plugin = {
    * Called once the database is open and its tables match the schemas. `removed` lists the
    * collections an earlier schema stored and this one does not declare: their tables are still in
    * the file, and `dropStatements` (run in one transaction) removes them and their record.
+   * `stats` is the database's own counters, kept current as it runs: read them, never write.
    */
-  onOpen?(context: { driver: SqlDriver; tables: TableDef[]; removed: RemovedCollection[] }): Promise<void> | void;
+  onOpen?(context: {
+    driver: SqlDriver;
+    tables: TableDef[];
+    removed: RemovedCollection[];
+    stats: Readonly<Stats>;
+  }): Promise<void> | void;
   /**
    * Called with the writes of a transaction right before it is sent: validation, permissions.
    * Throwing rejects the writes of that call (a `batch`, or one write on its own) and nothing of

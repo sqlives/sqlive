@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDatabase, defineCollection, t } from '../src';
-import { migration } from '../src/plugins';
+import { devtools, migration, statsChannelName } from '../src/plugins';
+import type { StatsMessage } from '../src/plugins';
 import type { ChangeMap, Plugin } from '../src';
 import { NodeSqliteDriver } from '../src/node';
 
@@ -380,5 +381,51 @@ describe('plugin hooks', () => {
       ['tasks', '1', 'Task 1'],
       ['tasks', '1', 'Renamed'],
     ]);
+  });
+});
+
+/** A driver with a `channel`, as the multi-tab web driver has. */
+class ChannelDriver extends NodeSqliteDriver {
+  constructor(readonly channel: string) {
+    super();
+  }
+}
+
+describe('devtools plugin', () => {
+  it('answers the devtools page with the counters, reads and writes included', async () => {
+    const name = `test:${Math.random()}`;
+    const db = await createDatabase({
+      driver: new ChannelDriver(name),
+      collections: { tasks: v1 },
+      plugins: [devtools({ onWarning: () => undefined })],
+    });
+    const tasks = db.collection('tasks');
+    await tasks.bulkUpsert(docs);
+    await tasks.find({ selector: { project_id: 1 }, sort: [{ updated_at: 'desc' }], limit: 5 });
+    await tasks.count();
+    const live = tasks.live({ selector: { project_id: 2 } });
+    const stop = live.subscribe(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const page = new BroadcastChannel(statsChannelName(name));
+    const answer = new Promise<StatsMessage>((resolve) => {
+      page.onmessage = (event) => resolve(event.data);
+    });
+    page.postMessage({ type: 'ask' } satisfies StatsMessage);
+    const message = await answer;
+    expect(message.type).toBe('stats');
+    if (message.type !== 'stats') return;
+    expect(message.stats).toMatchObject({ liveQueries: 1, writeOps: 1, transactions: 1 });
+    expect(message.stats.reads).toBeGreaterThanOrEqual(3);
+    expect(message.stats.readTotalMs).toBeGreaterThan(0);
+    expect(message.at).toBeGreaterThanOrEqual(message.openedAt);
+
+    const bye = new Promise<StatsMessage>((resolve) => {
+      page.onmessage = (event) => resolve(event.data);
+    });
+    stop();
+    await db.close();
+    expect(await bye).toEqual({ type: 'bye', tab: message.tab });
+    page.close();
   });
 });

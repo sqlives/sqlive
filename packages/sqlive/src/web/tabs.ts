@@ -45,7 +45,8 @@ export class TabsSqlDriver implements SqlDriver {
   /** Called when this tab becomes the leader. */
   onRoleChange?: (role: TabRole) => void;
 
-  private readonly base: string;
+  /** The name the tabs meet under; other channels of this database start with it. */
+  readonly channel: string;
   private readonly control: BroadcastChannel;
   private readonly changes: BroadcastChannel;
   private readonly tabChannel: BroadcastChannel;
@@ -61,10 +62,10 @@ export class TabsSqlDriver implements SqlDriver {
 
   private constructor(private readonly options: TabsDriverOptions) {
     this.tab = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
-    this.base = options.channel || `sqlive:${options.vfsName || 'sqlive'}:${options.fileName}`;
-    this.control = new BroadcastChannel(this.base);
-    this.changes = new BroadcastChannel(`${this.base}:changes`);
-    this.tabChannel = new BroadcastChannel(`${this.base}:tab:${this.tab}`);
+    this.channel = options.channel || `sqlive:${options.vfsName || 'sqlive'}:${options.fileName}`;
+    this.control = new BroadcastChannel(this.channel);
+    this.changes = new BroadcastChannel(`${this.channel}:changes`);
+    this.tabChannel = new BroadcastChannel(`${this.channel}:tab:${this.tab}`);
     this.control.onmessage = (event: MessageEvent<TabMessage>) => {
       const message = event.data;
       // A new leader: whatever this tab was connected to is gone.
@@ -112,7 +113,7 @@ export class TabsSqlDriver implements SqlDriver {
     });
     // Held for as long as this tab leads; queued behind the leader otherwise, to take over from it.
     navigator.locks
-      .request(this.base, { signal: this.abortLock.signal }, () => {
+      .request(this.channel, { signal: this.abortLock.signal }, () => {
         if (this.closed) return undefined;
         return new Promise<void>((release) => {
           this.releaseLock = release;
@@ -152,7 +153,7 @@ export class TabsSqlDriver implements SqlDriver {
     worker.postMessage({
       id: 0,
       type: 'open',
-      options: { fileName, persistent, vfsName, lockWaitMs, serve: { channel: this.base, tab: this.tab } },
+      options: { fileName, persistent, vfsName, lockWaitMs, serve: { channel: this.channel, tab: this.tab } },
     } satisfies WorkerRequest);
     try {
       const info = await opening;

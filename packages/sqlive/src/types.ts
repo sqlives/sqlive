@@ -86,6 +86,10 @@ export type Stats = {
   emissions: number;
   /** verify mode only: fast-path results that disagreed with the database. */
   verifyMismatches: number;
+  /** Statements sent to read: finds, counts, gets, searches, live queries' runs. */
+  reads: number;
+  /** Total time spent waiting for reads, driver round trip included. */
+  readTotalMs: number;
 };
 
 export const createEmptyStats = (): Stats => ({
@@ -101,6 +105,8 @@ export const createEmptyStats = (): Stats => ({
   requeryTotalMs: 0,
   emissions: 0,
   verifyMismatches: 0,
+  reads: 0,
+  readTotalMs: 0,
 });
 
 export class SqliveError extends Error {

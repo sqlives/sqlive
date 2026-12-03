@@ -1,6 +1,6 @@
 import { planLines, planWarnings } from '../explain';
 import type { Plugin, QueryEvent } from '../plugin';
-import type { SqlDriver } from '../types';
+import type { SqlDriver, Stats } from '../types';
 
 /** A query whose plan has steps that grow with the table. */
 export type QueryReport = QueryEvent & { plan: string[]; warnings: string[] };
@@ -10,6 +10,40 @@ export type DevtoolsOptions = {
   onWarning?: (report: QueryReport) => void;
   /** Distinct statements remembered, so each is explained once. Default 500. */
   maxStatements?: number;
+  /**
+   * Answer the devtools page with this database's counters (`db.stats`) when it asks, so it can
+   * show live queries, writes and reads. Only on the web, with the multi-tab driver. Default true.
+   */
+  shareStats?: boolean;
+};
+
+/** What a tab of the app answers on {@link statsChannelName} when the devtools page asks. */
+export type StatsMessage =
+  | { type: 'ask' }
+  | { type: 'stats'; tab: string; openedAt: number; at: number; stats: Stats }
+  | { type: 'bye'; tab: string };
+
+/** The channel the devtools page asks for counters on, from the driver's `channel`. */
+export const statsChannelName = (driverChannel: string) => `${driverChannel}:stats`;
+
+/**
+ * Answers every `ask` with a copy of the counters. Nothing is sent until a devtools page asks, so
+ * an app with no page open pays one idle channel.
+ */
+const shareStats = (driver: SqlDriver, stats: Readonly<Stats>) => {
+  const channelName = (driver as { channel?: unknown }).channel;
+  if (typeof channelName !== 'string' || typeof BroadcastChannel === 'undefined') return undefined;
+  const channel = new BroadcastChannel(statsChannelName(channelName));
+  const tab = Math.random().toString(36).slice(2);
+  const openedAt = Date.now();
+  channel.onmessage = (event: { data: StatsMessage }) => {
+    if (event.data?.type !== 'ask') return;
+    channel.postMessage({ type: 'stats', tab, openedAt, at: Date.now(), stats: { ...stats } } satisfies StatsMessage);
+  };
+  return () => {
+    channel.postMessage({ type: 'bye', tab } satisfies StatsMessage);
+    channel.close();
+  };
 };
 
 /**
@@ -32,11 +66,17 @@ export const devtools = (options: DevtoolsOptions = {}): Plugin => {
       ));
   const seen = new Set<string>();
   let driver: SqlDriver | undefined;
+  let stopSharing: (() => void) | undefined;
 
   return {
     name: 'devtools',
     onOpen(context) {
       driver = context.driver;
+      if (options.shareStats ?? true) stopSharing = shareStats(context.driver, context.stats);
+    },
+    onClose() {
+      stopSharing?.();
+      stopSharing = undefined;
     },
     onQuery(event) {
       const key = `${event.collection}\n${event.statement.sql}`;

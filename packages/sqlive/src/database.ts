@@ -216,7 +216,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
           { sql: `DELETE FROM ${META_TABLE} WHERE name = ?`, params: [name] },
         ],
       }));
-    for (const plugin of plugins) await plugin.onOpen?.({ driver, tables: defs, removed });
+    for (const plugin of plugins) await plugin.onOpen?.({ driver, tables: defs, removed, stats: this.stats });
     return this;
   }
 
@@ -373,7 +373,10 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   // ------------------------------------------------------------------ internals
 
   private async read(statement: SqlStatement): Promise<SqlRow[]> {
+    const started = performance.now();
     const [rows] = await this.driver.execute([statement]);
+    this.stats.reads++;
+    this.stats.readTotalMs += performance.now() - started;
     return rows;
   }
 

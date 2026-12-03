@@ -5,7 +5,7 @@ export const css = /* css */ `
   --accent: #4f46e5; --accent-soft: #eef0ff; --warn: #b45309; --error: #c62828;
   --num: #0b7a75; --str: #1d2125; --bool: #7c3aed; --null: #9ca3af;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  position: fixed; inset: 0; display: grid; grid-template-columns: 240px 1fr; grid-template-rows: auto 1fr;
+  position: fixed; inset: 0; display: grid; grid-template-columns: 300px 1fr; grid-template-rows: auto 1fr;
   font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--text); background: var(--bg);
 }
 @media (prefers-color-scheme: dark) {
@@ -45,6 +45,11 @@ export const css = /* css */ `
 .sqd .sqd-item { border: 1px solid transparent; }
 .sqd .sqd-item.on { background: var(--accent-soft); border-color: var(--accent); }
 .sqd-item small { color: var(--muted); font-family: var(--mono); }
+.sqd-pad { margin: 4px 8px; }
+.sqd-stats { margin: 0 0 6px; padding: 0 8px; }
+.sqd-stats div { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; font-size: 12px; }
+.sqd-stats dt { color: var(--muted); }
+.sqd-stats dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .sqd-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .sqd-tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); }
 .sqd .sqd-tabs button { border: 0; border-radius: 6px 6px 0 0; background: none; padding: 6px 12px; }

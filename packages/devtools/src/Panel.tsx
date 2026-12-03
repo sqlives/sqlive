@@ -1,6 +1,7 @@
 import { Component, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { Inspector } from 'sqlive/plugins';
+import { AppStats } from './AppStats';
 import { formatBytes } from './format';
 import { DataView } from './views/DataView';
 import type { DataState } from './views/DataView';
@@ -14,7 +15,13 @@ const TABS: Tab[] = ['data', 'query', 'structure', 'size'];
 /** One line about the connection, which can change while the page is open. */
 export type Status = { get(): string; subscribe(listener: () => void): () => void };
 
-export type PanelProps = { inspector: Inspector; title: string; status: Status };
+export type PanelProps = {
+  inspector: Inspector;
+  title: string;
+  status: Status;
+  /** Where the app's tabs answer with their counters (`statsChannelName`), when it has tabs. */
+  statsChannel?: string;
+};
 
 /** How often each table changed, counted at most twice a second. */
 type Changes = { tables: Record<string, number>; total: number };
@@ -62,7 +69,7 @@ class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {
 }
 
 /** The devtools page: collections on the left, and Data, Query, Structure and Size tabs. */
-export function Panel({ inspector, title, status }: PanelProps) {
+export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
   const [tab, setTab] = useState<Tab>('data');
   const [current, setCurrent] = useState(() => inspector.collectionList.find((c) => !c.error)?.name);
   // Bumped after `inspector.reload()`: the list of collections is read again.
@@ -158,6 +165,7 @@ export function Panel({ inspector, title, status }: PanelProps) {
         ) : (
           <p className="sqd-note">No collections yet: sqlive records them the first time the app opens the file.</p>
         )}
+        {statsChannel && <AppStats channel={statsChannel} />}
       </nav>
       <main className="sqd-main">
         <div className="sqd-tabs">

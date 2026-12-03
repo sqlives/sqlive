@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import type { SqlDriver } from 'sqlive';
-import { inspect } from 'sqlive/plugins';
+import { inspect, statsChannelName } from 'sqlive/plugins';
 import type { Inspector } from 'sqlive/plugins';
 import { TabsSqlDriver } from 'sqlive/web';
 import { Panel } from './Panel';
@@ -113,7 +113,11 @@ export async function mount(element: HTMLElement, options: MountOptions): Promis
     };
   }
 
-  root.render(<Panel inspector={inspector} title={title} status={status} />);
+  // The app's tabs answer with their counters on a channel named after the driver's.
+  const channel = (driver as { channel?: unknown }).channel;
+  const statsChannel =
+    typeof channel === 'string' && typeof BroadcastChannel !== 'undefined' ? statsChannelName(channel) : undefined;
+  root.render(<Panel inspector={inspector} title={title} status={status} statsChannel={statsChannel} />);
 
   return {
     inspector,
