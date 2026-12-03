@@ -21,18 +21,42 @@
   ],
   "exports": {
     ".": {
+      "node": {
+        "require": {
+          "types": "./dist/index.d.cts",
+          "default": "./dist/index.cjs"
+        }
+      },
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./plugins": {
+      "node": {
+        "require": {
+          "types": "./dist/plugins/index.d.cts",
+          "default": "./dist/plugins/index.cjs"
+        }
+      },
       "types": "./dist/plugins/index.d.ts",
       "default": "./dist/plugins/index.js"
     },
     "./node": {
+      "node": {
+        "require": {
+          "types": "./dist/node/index.d.cts",
+          "default": "./dist/node/index.cjs"
+        }
+      },
       "types": "./dist/node/index.d.ts",
       "default": "./dist/node/index.js"
     },
     "./web": {
+      "node": {
+        "require": {
+          "types": "./dist/web/index.d.cts",
+          "default": "./dist/web/index.cjs"
+        }
+      },
       "types": "./dist/web/index.d.ts",
       "default": "./dist/web/index.js"
     },
@@ -41,10 +65,22 @@
       "default": "./dist/web/worker.js"
     },
     "./web/runtime": {
+      "node": {
+        "require": {
+          "types": "./dist/web/runtime.d.cts",
+          "default": "./dist/web/runtime.cjs"
+        }
+      },
       "types": "./dist/web/runtime.d.ts",
       "default": "./dist/web/runtime.js"
     },
     "./testing": {
+      "node": {
+        "require": {
+          "types": "./dist/testing/index.d.cts",
+          "default": "./dist/testing/index.cjs"
+        }
+      },
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
     }

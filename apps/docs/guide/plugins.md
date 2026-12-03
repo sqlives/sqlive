@@ -173,7 +173,7 @@ const noEmptyTitles: Plugin = {
 };
 ```
 
-A `PendingWrite` has a `kind` (`upsert`, `patch`, `update`, `remove`, `removeWhere`) and the
+A `PendingWrite` has a `kind` (`insert`, `upsert`, `patch`, `update`, `remove`, `removeWhere`) and the
 arguments of the call. A `modify` arrives as an `upsert` of the document its function returned.
 
 ### Example: an outbox

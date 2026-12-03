@@ -28,7 +28,17 @@ type Unit = { ops: WriteOp[]; resolve: (values: any[]) => void; reject: (err: un
 /** Past this many keys changed in one table, other connections are told "many" and re-run their queries. */
 const PUBLISH_KEYS_MAX = 2000;
 
-const BATCH_METHODS = ['upsert', 'bulkUpsert', 'patch', 'update', 'remove', 'removeByIds', 'removeWhere'] as const;
+const BATCH_METHODS = [
+  'insert',
+  'bulkInsert',
+  'upsert',
+  'bulkUpsert',
+  'patch',
+  'update',
+  'remove',
+  'removeByIds',
+  'removeWhere',
+] as const;
 
 /** The writes of a collection inside a batch. They return nothing: the batch settles for all of them. */
 export type BatchCollection<Doc> = {

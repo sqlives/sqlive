@@ -10,6 +10,8 @@ const tasks = db.collection('tasks');
 | ------------------------------------ | ----------------------------------------------- | --------------------------- |
 | [`upsert(doc)`](#upsert)             | Inserts a document, or replaces it whole        | whether it was written      |
 | [`bulkUpsert(docs)`](#bulkupsert)    | `upsert` for many documents, in one statement   | how many were written       |
+| [`insert(doc)`](#insert)             | Inserts a document unless its key is stored     | whether it was inserted     |
+| [`bulkInsert(docs)`](#insert)        | `insert` for many documents, in one statement   | the keys inserted           |
 | [`patch(key, fields)`](#patch)       | Replaces some top-level fields of one document  | whether the document exists |
 | [`update(query, ops)`](#update)      | `$set`, `$unset`, `$inc` on every match         | the changed documents       |
 | [`modify(key, fn)`](#modify)         | Reads one document, changes it in JS, writes it | the stored document         |
@@ -80,6 +82,28 @@ const fresh = await tasks.bulkUpsert(page.tasks, { ifNewer: 'updated_at' });
 ```
 
 When a primary key appears twice in one call, the later document wins.
+
+## insert
+
+Inserts a document only when none with the same primary key is stored; a stored one is left as it
+is. For records that must be created once, such as a job queued under a key derived from its
+content, where a second request must not reset the first one's progress.
+
+```ts
+await jobs.insert({ id: 'send:42', status: 'pending', attempts: 0 }); // true
+await jobs.insert({ id: 'send:42', status: 'pending', attempts: 0 }); // false: kept as it was
+```
+
+`bulkInsert(docs)` does the same for many, in one statement, and resolves to the keys it inserted,
+in the order given. The keys missing from it were already stored. Of two documents with the same
+key in one call, the first is inserted.
+
+```ts
+const inserted = new Set(await jobs.bulkInsert(newJobs));
+const duplicates = newJobs.filter((job) => !inserted.has(job.id));
+```
+
+Live queries hear only about the documents inserted. Both run inside [`db.batch`](#batches) too.
 
 ## patch
 

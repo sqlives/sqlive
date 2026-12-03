@@ -305,8 +305,8 @@ describe('plugin hooks', () => {
       name: 'validate',
       beforeCommit: (writes) => {
         for (const write of writes) {
-          if (write.kind === 'upsert') {
-            seen.push(`upsert ${write.docs.map((doc) => doc.id).join(',')}`);
+          if (write.kind === 'upsert' || write.kind === 'insert') {
+            seen.push(`${write.kind} ${write.docs.map((doc) => doc.id).join(',')}`);
             if (write.docs.some((doc) => !doc.title)) throw new Error('a task needs a title');
           } else if (write.kind === 'patch') {
             seen.push(`patch ${write.key} ${Object.keys(write.patch).join(',')}`);
@@ -330,6 +330,7 @@ describe('plugin hooks', () => {
     await tasks.bulkUpsert(docs.slice(0, 3));
     await expect(tasks.upsert({ ...docs[3], title: '' })).rejects.toThrow('a task needs a title');
     await expect(tasks.patch(1, { title: '' })).rejects.toThrow('a task needs a title');
+    await expect(tasks.insert({ ...docs[3], title: '' })).rejects.toThrow('a task needs a title');
     await tasks.patch(1, { updated_at: 5 });
     await tasks.update({ selector: { id: 2 } }, { $set: { title: 'Two' } });
     await tasks.remove(3);
@@ -338,6 +339,7 @@ describe('plugin hooks', () => {
       'upsert 1,2,3',
       'upsert 4',
       'patch 1 title',
+      'insert 4',
       'patch 1 updated_at',
       'update {"$set":{"title":"Two"}}',
       'remove 3',

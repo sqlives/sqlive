@@ -358,6 +358,66 @@ describe('writes', () => {
     stop();
   });
 
+  it('insert leaves stored documents alone and says which keys it inserted', async () => {
+    const { db, tasks, comments } = await open();
+    const live = tasks.live({ selector: { project_id: 1 }, sort: [{ id: 'asc' }] });
+    const seen: Task[][] = [];
+    const stop = live.subscribe((docs) => seen.push(docs));
+    const task = { ...makeTask(2, rng(1)), project_id: 1, title: 'first' };
+    expect(await tasks.insert(task)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const emitted = seen.length;
+    expect(await tasks.insert({ ...task, title: 'second' })).toBe(false);
+    expect((await tasks.get(2))!.title).toBe('first');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen.length).toBe(emitted);
+
+    // In the order given; a key twice in one call keeps the first.
+    const keys = await tasks.bulkInsert([
+      { ...makeTask(4, rng(4)), project_id: 1, title: 'four' },
+      { ...task, title: 'again' },
+      { ...makeTask(3, rng(3)), project_id: 1, title: 'three' },
+      { ...makeTask(4, rng(4)), project_id: 1, title: 'four, later' },
+    ]);
+    expect(keys).toEqual([4, 3]);
+    expect(live.getSnapshot().map((d) => d.title)).toEqual(['first', 'three', 'four']);
+    expect(await tasks.bulkInsert([])).toEqual([]);
+
+    // String keys, and inside a batch with other writes.
+    await db.batch((tx) => {
+      tx.collection('comments').bulkInsert([
+        { id: 'c1', task_id: 2, created_at: 1, body: 'one' },
+        { id: 'c2', task_id: 2, created_at: 2, body: 'two' },
+      ]);
+      tx.collection('comments').insert({ id: 'c1', task_id: 2, created_at: 3, body: 'not this' });
+      tx.collection('tasks').patch(2, { title: 'patched' });
+    });
+    expect((await comments.find({ sort: [{ id: 'asc' }] })).map((c) => c.body)).toEqual(['one', 'two']);
+    expect(await comments.bulkInsert([{ id: 'c2', task_id: 2, created_at: 2, body: 'x' }])).toEqual([]);
+    expect((await tasks.get(2))!.title).toBe('patched');
+    stop();
+  });
+
+  it('insert indexes only the documents it inserted for search', async () => {
+    const notes = defineCollection({
+      fields: { id: t.int(), text: t.string() },
+      primaryKey: 'id',
+      search: { text: 1 },
+      searchSync: 'js',
+    });
+    const db = await createDatabase({ driver: new NodeSqliteDriver(), collections: { notes } });
+    const coll = db.collection('notes');
+    await coll.bulkInsert([
+      { id: 1, text: 'apple' },
+      { id: 1, text: 'banana' },
+    ]);
+    await coll.insert({ id: 1, text: 'cherry' });
+    const found = async (text: string) => (await coll.search(text)).map((hit) => hit.key);
+    expect(await found('apple')).toEqual([1]);
+    expect(await found('banana')).toEqual([]);
+    expect(await found('cherry')).toEqual([]);
+  });
+
   it('ifNewer compares fields without a column, and a missing value never blocks', async () => {
     const { tasks } = await open();
     const task = { ...makeTask(1, rng(1)), milestone: { id: 5 } };

@@ -33,6 +33,7 @@ export type QueryEvent = {
  * upsert of the document its function returned. Treat every value as read-only.
  */
 export type PendingWrite = { collection: string } & (
+  | { kind: 'insert'; docs: readonly any[] }
   | { kind: 'upsert'; docs: readonly any[]; ifNewer?: string }
   | { kind: 'patch'; key: string | number; patch: Readonly<Record<string, unknown>> }
   | { kind: 'update'; query: Query; update: UpdateQuery }

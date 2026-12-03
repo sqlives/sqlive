@@ -430,6 +430,53 @@ export class Collection<Doc = any> {
   // ------------------------------------------------------------------ writes
 
   /**
+   * Inserts the document unless one with the same primary key is stored. Resolves to whether it
+   * was inserted; an existing document is left as it is.
+   */
+  async insert(doc: Doc): Promise<boolean> {
+    return (await this.bulkInsert([doc])).length > 0;
+  }
+
+  /**
+   * Inserts the documents whose primary key is not stored yet, and leaves the others as they are.
+   * Resolves to the keys of the documents inserted, in the order given, so the ones missing from
+   * it were already there. Of two documents with the same key in one call, the first is inserted.
+   *
+   *   const inserted = new Set(await jobs.bulkInsert(newJobs));
+   *   const duplicates = newJobs.filter((job) => !inserted.has(job.id));
+   */
+  async bulkInsert(docs: Doc[]): Promise<Key[]> {
+    if (!docs.length) return [];
+    const normalized: Doc[] = [];
+    const seen = new Set<string>();
+    for (const input of docs) {
+      const doc = this.def.normalizeDoc(input);
+      const key = String(this.def.keyParam(doc[this.def.primaryPath]));
+      if (seen.has(key)) continue;
+      seen.add(key);
+      normalized.push(doc);
+    }
+    const indexed = normalized.map((doc) => ({ doc, raw: JSON.stringify(doc) }));
+    return this.host.write<Key[]>(
+      this.op(
+        { kind: 'insert', docs: normalized },
+        {
+          keys: this.def.tracked ? [...seen] : undefined,
+          statements: [
+            {
+              // An existing row is never replaced: only the rows inserted come back.
+              sql: this.def.upsertSql({ onlyIf: '0', returning: true }),
+              batchParams: indexed.map(({ doc, raw }) => this.def.upsertParams(doc, raw)),
+            },
+            ...this.def.searchWrites(indexed, { conditional: true }),
+          ],
+          finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.map((row) => row.k as Key) }),
+        }
+      )
+    );
+  }
+
+  /**
    * Inserts the document, or replaces the one with the same primary key. Resolves to whether it
    * was written, which is always the case without `ifNewer`.
    */
