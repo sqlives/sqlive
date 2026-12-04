@@ -317,6 +317,34 @@ last_seen_ms: t.computed(t.int(), ({ last_seen }: { last_seen?: string }) => (la
 }),
 ```
 
+## Derived fields
+
+`t.derived` is for a value the application reads but no query filters or sorts on. It is derived
+from the document each time the document is read, and stored nowhere: no column, nothing in the
+JSON.
+
+```ts
+// Shown as "5 minutes ago", never queried: no column to keep.
+last_seen_ms: t.derived(t.int(), ({ last_seen }: { last_seen?: string }) => (last_seen ? Date.parse(last_seen) : 0)),
+```
+
+- It comes back from every read, like `inResult`: `get`, `find`, live queries, search, and the
+  documents writes resolve to. A live query derives it again only for the documents that changed.
+- Writes cost nothing for it: a value a write gives is ignored, a patch stays in SQL alone, and
+  an `update` of it is refused.
+- Adding or removing one changes nothing stored, so no table is rebuilt.
+- A selector, a sort, an index, search or a computed field's `deps` cannot use it, since SQL has
+  nothing to read; each is refused with an error. When one must, make it `t.computed` with
+  `inResult`.
+
+The function runs on every read, so keep it pure, synchronous and cheap.
+
+|                              | Stored  | Queried | Read back       |
+| ---------------------------- | ------- | ------- | --------------- |
+| `t.computed`                 | Column  | Yes     | No              |
+| `t.computed` with `inResult` | Column  | Yes     | From the column |
+| `t.derived`                  | Nowhere | No      | Derived again   |
+
 ## Versions
 
 `version` says when stored data must be rebuilt for a reason the layout does not show, such as a

@@ -236,6 +236,8 @@ export class TableDef {
     nullable: boolean;
     compute: (doc: any) => unknown;
   }[] = [];
+  /** Fields derived from the document as it is read, stored nowhere. */
+  private readonly derivedFields: { name: string; derive: (doc: any) => unknown }[] = [];
   /** Full-text search, when the schema declares any. */
   readonly search?: SearchDef;
   /**
@@ -257,7 +259,7 @@ export class TableDef {
     if (collection.includes('__')) fail('a collection name cannot contain "__"');
     const key = schema.fields[this.primaryPath];
     if (!key) fail(`primary key ${this.primaryPath} is not a field`);
-    if ((key.kind !== 'string' && key.kind !== 'int') || key.compute || key.nullable || key.optional) {
+    if ((key.kind !== 'string' && key.kind !== 'int') || key.compute || key.derive || key.nullable || key.optional) {
       fail(`primary key ${this.primaryPath} must be a required string or integer field`);
     }
     Object.keys(schema.fields).forEach((field) => {
@@ -271,6 +273,10 @@ export class TableDef {
     const computes = new Map<string, (doc: any) => unknown>();
     Object.keys(schema.fields).forEach((field) => {
       const def = schema.fields[field];
+      if (def.derive) {
+        if (def.compute) fail(`${field}: a field is either computed or derived`);
+        this.derivedFields.push({ name: field, derive: def.derive });
+      }
       if (!def.compute) {
         if (def.deps || def.inResult) fail(`${field}: deps and inResult are options of a computed field`);
         return;
@@ -285,6 +291,7 @@ export class TableDef {
           const target = schema.fields[dep];
           if (!target) fail(`computed field ${field}: dependency ${dep} is not a field`);
           if (target.compute) fail(`computed field ${field}: dependency ${dep} is computed itself`);
+          if (target.derive) fail(`computed field ${field}: dependency ${dep} is derived, not stored`);
         });
         computes.set(field, (doc: any) => {
           const given: Record<string, unknown> = {};
@@ -321,6 +328,7 @@ export class TableDef {
       const segments = path.split('.');
       let def: FieldDef | undefined = schema.fields[segments[0]];
       if (!def) fail(`${what} ${path} is not a field`);
+      if (def?.derive) fail(`${what} ${path} is derived: it is not stored, so SQL cannot read it`);
       for (let i = 1; i < segments.length && def; i++) {
         if (def.kind === 'array') fail(`${what} ${path} goes through an array: declare it as a multi index`);
         if (def.kind === 'json') return { segments, type: '' };
@@ -383,6 +391,9 @@ export class TableDef {
       });
     });
     multiDefs.forEach(({ path, orderBy }) => {
+      if (schema.fields[path.split('.')[0]]?.derive) {
+        fail(`multi index ${path} is derived: it is not stored, so SQL cannot read it`);
+      }
       const info = this.resolvePath(path);
       if (info.kind !== 'array') return fail(`multi index ${path} does not lead into an array`);
       if (this.multis.some((multi) => multi.path === path)) fail(`multi index ${path} is declared twice`);
@@ -1038,16 +1049,24 @@ export class TableDef {
     if (pk === undefined || pk === null || pk === '') {
       throw new SqliveError(`collection ${this.name}: document has no primary key ${this.primaryPath}`);
     }
-    const strip = this.resultFields.some(({ name }) => name in doc);
+    const strip =
+      this.resultFields.some(({ name }) => name in doc) || this.derivedFields.some(({ name }) => name in doc);
     if (doc[this.primaryPath] === pk && !strip) return doc;
     const stored = { ...doc, [this.primaryPath]: pk };
-    if (strip) this.resultFields.forEach(({ name }) => delete stored[name]);
+    if (strip) {
+      this.resultFields.forEach(({ name }) => delete stored[name]);
+      this.derivedFields.forEach(({ name }) => delete stored[name]);
+    }
     return stored;
   }
 
-  /** Whether `field` is computed and reads back as part of the document. */
+  /** Whether `field` reads back as part of the document but is never written: `inResult` or derived. */
   isResultField(field: string): boolean {
-    return this.resultFields.some(({ name }) => name === field);
+    return this.resultFields.some(({ name }) => name === field) || this.isDerived(field);
+  }
+
+  isDerived(field: string): boolean {
+    return this.derivedFields.some(({ name }) => name === field);
   }
 
   /**
@@ -1065,11 +1084,16 @@ export class TableDef {
    */
   parse(row: SqlRow): any {
     const doc = JSON.parse(row.d);
-    if (!this.resultFields.length || doc === null || typeof doc !== 'object') return doc;
+    if (doc === null || typeof doc !== 'object') return doc;
     for (const { name, alias, boolean, nullable } of this.resultFields) {
       const value = row[alias];
       if (value === undefined || (value === null && !nullable)) continue;
       doc[name] = value === null ? null : boolean ? value !== 0 : value;
+    }
+    // Derived fields last, so they see the document as reads return it.
+    for (const { name, derive } of this.derivedFields) {
+      const value = derive(doc);
+      if (value !== undefined) doc[name] = value;
     }
     return doc;
   }
@@ -1164,6 +1188,9 @@ export class TableDef {
 
   /** How a dotted path is read, decided from the schema alone so SQL and the JS matcher agree. */
   resolvePath(path: string): PathInfo {
+    if (this.isDerived(path.split('.')[0])) {
+      throw new SqliveQueryError(`cannot query ${path}: it is derived, not stored`);
+    }
     if (path === this.primaryPath || this.scalarColumn(path)) return { kind: 'column', field: path };
     const segments = path.split('.');
     let fields: Record<string, FieldDef> | undefined = this.schema.fields;

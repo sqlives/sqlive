@@ -686,7 +686,11 @@ export class Collection<Doc = any> {
       }
       Object.keys(ops[op] || {}).forEach((path) => {
         const root = path.split('.')[0];
-        if (this.def.isResultField(root)) throw new SqliveQueryError(`cannot update ${root}: it is computed`);
+        if (this.def.isResultField(root)) {
+          throw new SqliveQueryError(
+            `cannot update ${root}: it is ${this.def.isDerived(root) ? 'derived' : 'computed'}`
+          );
+        }
       });
     });
     if (!Object.keys(ops).some((op) => Object.keys(ops[op] || {}).length)) return [];

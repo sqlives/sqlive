@@ -36,11 +36,14 @@ export type FieldDef = {
   deps?: string[];
   /** A computed field reads back as part of the document: see `t.computed`. */
   inResult?: boolean;
+  /** Derives the value from the document as it is read, storing nothing: see `t.derived`. */
+  derive?: (doc: any) => unknown;
 };
 
 /**
  * What kind of field a {@link Field} is: `false` for a field of the document, `true` for a computed
- * one, `'result'` for a computed one that reads back as part of the document.
+ * one, `'result'` for one that reads back as part of the document but is never written: a computed
+ * field with `inResult`, or a derived one.
  */
 export type FieldRole = boolean | 'result';
 
@@ -151,7 +154,8 @@ export const t = {
    *     inResult: true,
    *   }),
    *
-   * See {@link ComputedOptions} for `deps` and `inResult`.
+   * See {@link ComputedOptions} for `deps` and `inResult`. A value only read, never queried, is
+   * better as `t.derived`, which stores nothing.
    */
   computed: <T, Doc = any, InResult extends boolean = false>(
     type: Field<T, false>,
@@ -165,6 +169,21 @@ export const t = {
       ...(options?.deps ? { deps: [...options.deps] } : {}),
       ...(options?.inResult ? { inResult: true } : {}),
     }),
+  /**
+   * A value derived from the document each time it is read, and stored nowhere: for a value the
+   * application reads but no query filters or sorts on, such as a time the server sends as text,
+   * as a number.
+   *
+   *   last_seen_ms: t.derived(t.int(), ({ last_seen }: { last_seen?: string }) => (last_seen ? Date.parse(last_seen) : 0)),
+   *
+   * It comes back from every read, like a field of the document; a value a write gives for it is
+   * ignored, and an `update` of it is refused. Writes cost nothing for it, and adding or removing
+   * one changes nothing stored. A query, an index or search cannot use it, as SQL has nothing to
+   * read: when one must, make it `t.computed` with `inResult`. A live query derives it again only
+   * for the documents that changed. The function must be pure, synchronous and cheap.
+   */
+  derived: <T, Doc = any>(type: Field<T, false>, derive: (doc: Doc) => T) =>
+    new Field<T, 'result'>({ ...type.def, derive: derive as (doc: any) => unknown }),
 };
 
 /**
