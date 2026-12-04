@@ -44,6 +44,7 @@ export default defineConfig({
             { text: 'Live queries', link: '/guide/live-queries' },
             { text: 'Long lists', link: '/guide/windows' },
             { text: 'Full-text search', link: '/guide/search' },
+            { text: 'Queues', link: '/guide/queues' },
             { text: 'UI frameworks', link: '/guide/frameworks' },
           ],
         },

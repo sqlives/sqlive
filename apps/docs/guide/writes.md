@@ -263,7 +263,8 @@ await db.batch((tx) => {
 
 The callback must be synchronous and must not await the writes: they are sent when it returns, and
 the batch's own promise settles for all of them. Every write method but `modify` is available on
-`tx.collection(...)`. Reads are not part of the transaction.
+`tx.collection(...)`, and `tx.queue(...)` has `append`, `ack` and `clear` (see
+[Queues](./queues#applying-and-acking-together)). Reads are not part of the transaction.
 
 ## Storage housekeeping
 
