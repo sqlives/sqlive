@@ -11,7 +11,7 @@ import {
 } from './table';
 import type { MultiIndex, PathInfo, TableDef } from './table';
 import { SqliveQueryError } from './types';
-import type { Query, SqlStatement, SqlValue } from './types';
+import type { Query, SqlRow, SqlStatement, SqlValue } from './types';
 
 /**
  * Mango selector → SQL, plus a JS predicate and comparator with the same meaning.
@@ -423,6 +423,8 @@ export type CompiledQuery = {
   compare: (a: any, b: any) => number;
   /** The sort values of a document, primary key last: what `startAfter` takes to continue after it. */
   cursorOf: (doc: any) => unknown[];
+  /** A row of the query's statement as reads return it: see `TableDef.parse`. */
+  parse: (row: SqlRow) => any;
 };
 
 export const compileSelector = (table: TableDef, selector: any) => {
@@ -554,7 +556,8 @@ const planSelect = (
     const order = sortParts.map((part, i) => `${part.isKey ? 'u.k' : `u.s${i}`} ${dir}`).join(', ');
     return {
       sql:
-        `SELECT t.${key} AS k, t.${DATA} AS d FROM (${union}) AS u CROSS JOIN ${main} AS t ON t.${key} = u.k ` +
+        `SELECT t.${key} AS k, t.${DATA} AS d${table.resultColumns('t')} FROM (${union}) AS u ` +
+        `CROSS JOIN ${main} AS t ON t.${key} = u.k ` +
         `ORDER BY ${order} LIMIT ? OFFSET ?`,
       params: [...branches.flatMap((b) => b.params), limit, skip],
     };
@@ -595,7 +598,7 @@ const planSelect = (
           if (cursor) terms.push(cursorSql(cursor, params, exprOf));
           rest.forEach((node) => terms.push(nodeSql(node, params, table)));
           const columns = single
-            ? `t.${key} AS k, t.${DATA} AS d`
+            ? `t.${key} AS k, t.${DATA} AS d${table.resultColumns('t')}`
             : sortParts.map((part, i) => `${exprOf(part)} AS ${part.isKey ? 'k' : `s${i}`}`).join(', ');
           const tail = single ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
           params.push(...(single ? [limit, skip] : [page]));
@@ -720,14 +723,18 @@ export const compileQuery = (table: TableDef, query: Query, options: CompileOpti
     match,
     compare,
     cursorOf: (doc) => sortParts.map((part) => part.read(doc)),
+    parse: (row) => table.parse(row),
   };
 };
 
-/** Rows come back as `{k: primary key, d: document JSON}`. */
+/**
+ * Rows come back as `{k: primary key, d: document JSON}`, plus the columns of the `inResult`
+ * fields: `compiled.parse` turns one into the document.
+ */
 export const selectStatement = (table: TableDef, compiled: CompiledQuery): SqlStatement => {
   if (compiled.plan) return compiled.plan;
   let sql =
-    `SELECT ${quoteIdent(table.primaryPath)} AS k, ${DATA} AS d FROM ${quoteIdent(table.name)} ` +
+    `SELECT ${quoteIdent(table.primaryPath)} AS k, ${DATA} AS d${table.resultColumns()} FROM ${quoteIdent(table.name)} ` +
     `WHERE ${compiled.where} ORDER BY ${compiled.orderBy}`;
   const params = compiled.params.slice();
   if (compiled.limit !== undefined || compiled.skip) {

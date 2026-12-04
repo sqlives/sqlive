@@ -29,9 +29,40 @@ export type FieldDef = {
   fields?: Record<string, FieldDef>;
   /** Derives the value from the document. A computed field is stored as a column only. */
   compute?: (doc: any) => unknown;
+  /**
+   * Top-level fields `compute` reads, when declared. It is then given only those, and a write that
+   * leaves them alone does not recompute it.
+   */
+  deps?: string[];
+  /** A computed field reads back as part of the document: see `t.computed`. */
+  inResult?: boolean;
 };
 
-export class Field<T, Computed extends boolean = false> {
+/**
+ * What kind of field a {@link Field} is: `false` for a field of the document, `true` for a computed
+ * one, `'result'` for a computed one that reads back as part of the document.
+ */
+export type FieldRole = boolean | 'result';
+
+export type ComputedOptions<Deps extends string = string, InResult extends boolean = boolean> = {
+  /**
+   * The top-level fields `compute` reads. Declared, `compute` is given only those, and a `patch` or
+   * `update` that leaves them alone is done in SQL alone, without reading the document first. One
+   * that sets all of them computes the value from what it sets. Left out, `compute` is given the
+   * whole document and every patch reads it first.
+   */
+  deps?: readonly Deps[];
+  /**
+   * The value reads back as a field of the document, from every read (`get`, `find`, live queries,
+   * search, the documents a write resolves to). It is still stored only in its column, and reads
+   * select that column along with the document: what comes back is the value queries filter and
+   * sort on, not computed again. A value a write passes for it is ignored. Not for a computed
+   * array, whose column holds only the distinct elements its index needs.
+   */
+  inResult?: InResult;
+};
+
+export class Field<T, Computed extends FieldRole = false> {
   declare readonly _type: T;
   declare readonly _computed: Computed;
 
@@ -55,21 +86,25 @@ export class Field<T, Computed extends boolean = false> {
   }
 }
 
-type AnyField = Field<any, boolean>;
+type AnyField = Field<any, FieldRole>;
 type Fields = Record<string, AnyField>;
 
-type TypeOf<F> = F extends Field<infer T, boolean> ? T : never;
-type StoredKeys<F extends Fields> = { [K in keyof F]: F[K] extends Field<any, true> ? never : K }[keyof F];
+type TypeOf<F> = F extends Field<infer T, FieldRole> ? T : never;
+type StoredKeys<F extends Fields> = { [K in keyof F]: F[K] extends Field<any, false> ? K : never }[keyof F];
+type ResultKeys<F extends Fields> = { [K in keyof F]: F[K] extends Field<any, 'result'> ? K : never }[keyof F];
 type OptionalKeys<F extends Fields> = {
   [K in StoredKeys<F>]: undefined extends TypeOf<F[K]> ? K : never;
 }[StoredKeys<F>];
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
-/** The document type a `fields` object describes. Computed fields are not part of the document. */
+/**
+ * The document type a `fields` object describes. Computed fields are not part of the document,
+ * except those with `inResult`: read-only, and optional so a document can be written without them.
+ */
 export type InferDoc<F extends Fields> = Simplify<
   { [K in Exclude<StoredKeys<F>, OptionalKeys<F>>]: TypeOf<F[K]> } & {
     [K in OptionalKeys<F>]?: Exclude<TypeOf<F[K]>, undefined>;
-  }
+  } & { readonly [K in ResultKeys<F>]?: TypeOf<F[K]> }
 >;
 
 // Overloads rather than a defaulted type parameter: called without one inside `fields: {...}`, a
@@ -108,11 +143,28 @@ export const t = {
    * there to be given a `multi` index.
    *
    * The function must be pure and synchronous. Its result lives in a column, not in the document,
-   * so it never comes back from a read. Changing the function changes what is stored: bump the
-   * collection's `version` when you do.
+   * so it does not come back from a read unless `inResult` asks for it. Changing the function
+   * changes what is stored: bump the collection's `version` when you do.
+   *
+   *   last_seen_ms: t.computed(t.int(), ({ last_seen }: { last_seen?: string }) => (last_seen ? Date.parse(last_seen) : 0), {
+   *     deps: ['last_seen'],
+   *     inResult: true,
+   *   }),
+   *
+   * See {@link ComputedOptions} for `deps` and `inResult`.
    */
-  computed: <T, Doc = any>(type: Field<T, false>, compute: (doc: Doc) => T) =>
-    new Field<T, true>({ ...type.def, compute: compute as (doc: any) => unknown }),
+  computed: <T, Doc = any, InResult extends boolean = false>(
+    type: Field<T, false>,
+    compute: (doc: Doc) => T,
+    // A function that takes no typed document checks nothing about the deps.
+    options?: ComputedOptions<unknown extends Doc ? string : keyof Doc & string, InResult>
+  ) =>
+    new Field<T, InResult extends true ? 'result' : true>({
+      ...type.def,
+      compute: compute as (doc: any) => unknown,
+      ...(options?.deps ? { deps: [...options.deps] } : {}),
+      ...(options?.inResult ? { inResult: true } : {}),
+    }),
 };
 
 /**

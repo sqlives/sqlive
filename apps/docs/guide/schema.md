@@ -275,8 +275,47 @@ await col.find({ selector: { tag_ids: 3 } });
 ```
 
 - The function must be pure and synchronous.
-- Its result lives in a column, not in the document, so it never comes back from a read.
+- Its result lives in a column, not in the document, so it does not come back from a read unless
+  `inResult` asks for it.
 - Changing the function changes what is stored: bump the collection's `version`.
+
+### deps
+
+By default the function gets the whole document, so sqlive cannot tell what it depends on: every
+`patch` and `update` of the collection reads the document first and writes it back from JavaScript.
+Declare `deps`, the top-level fields the function reads, and it gets only those:
+
+```ts
+tag_ids: t.computed(t.array(t.int()), (doc: { tags: { id: number }[] }) => doc.tags.map((tag) => tag.id), {
+  deps: ['tags'],
+}),
+```
+
+| The write                                                                              | What happens                                    |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Leaves every dep alone                                                                 | SQL alone, the column is not touched            |
+| Gives every dep a whole new value (a `patch`, or an `update` with `$set` of the field) | SQL alone, the value is computed from the write |
+| Gives some deps and not others, or changes one with `$inc`, `$unset` or a nested path  | Reads the document first, as without `deps`     |
+
+A dep must be a field of the schema, and cannot be computed itself.
+
+### inResult
+
+`inResult: true` makes the value read back as a field of the document: from `get`, `find`, live
+queries, search, and the documents writes resolve to. It is still stored once, in its column, and
+reads select that column with the document: the value that comes back is the one queries filter and
+sort on, and the function does not run again. A value a write passes for it is ignored, and an
+`update` of it is refused. In the document type it is read-only and optional. A computed array
+cannot have it: its column holds only the distinct elements its index needs.
+
+```ts
+// The server sends ISO strings, which do not compare as text ('...00Z' > '...00.250Z'):
+// a number to sort and compare on, that the app never has to fill in.
+last_seen_ms: t.computed(t.int(), ({ last_seen }: { last_seen?: string }) => (last_seen ? Date.parse(last_seen) : 0), {
+  deps: ['last_seen'],
+  inResult: true,
+}),
+```
 
 ## Versions
 

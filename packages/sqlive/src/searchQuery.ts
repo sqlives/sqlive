@@ -207,7 +207,9 @@ export const compileSearch = (
     score = `${BEST}._sqscore`;
   }
   params.push(...compiled.params);
-  const head = `SELECT ${main}.${quoteIdent(table.primaryPath)} AS k, ${main}.${quoteIdent(DATA_COLUMN)} AS d`;
+  const head =
+    `SELECT ${main}.${quoteIdent(table.primaryPath)} AS k, ${main}.${quoteIdent(DATA_COLUMN)} AS d` +
+    table.resultColumns(main);
 
   if (!grouped) {
     const inner = sorted ? compiled.orderBy : '_sqscore, _sqr';
@@ -285,7 +287,7 @@ export const compileSearch = (
 export const searchHits = <Doc>(table: TableDef, compiled: CompiledSearch, rows: SqlRow[]): SearchHit<Doc>[] => {
   const fields = table.search!.fields;
   return rows.map((row) => {
-    const doc = JSON.parse(row.d);
+    const doc = table.parse(row);
     const raw = Number(row.s);
     const tier = Math.round(raw / TIER);
     const score = compiled.scored ? -(raw - tier * TIER) || 0 : 0;

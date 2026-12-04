@@ -98,6 +98,9 @@ export interface Live<Doc> {
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
+/** A document a write built in JavaScript, as stored: what its change reads back as. */
+type Written = { key: string; doc: any; raw: string };
+
 const EMPTY: any[] = [];
 const LOADING: LiveState<any> = { docs: EMPTY, status: 'loading' };
 
@@ -196,15 +199,18 @@ const applyUpdate = (doc: any, update: UpdateQuery): any => {
  *
  * Writes do not read first. An upsert is one `INSERT ... ON CONFLICT DO UPDATE`; a patch is one
  * `UPDATE ... SET _data = json_set(...)` that returns the new document through `RETURNING`. Live
- * queries learn what changed from those results, not from a read-back. The exception is a
- * collection with computed fields: SQL cannot run their functions, so a patch there reads the
- * document, applies the change in JavaScript and writes it back, inside the same commit window.
+ * queries learn what changed from those results, not from a read-back. The exception is a write a
+ * computed field follows but cannot be computed from alone (any write, for one that does not
+ * declare its `deps`): SQL cannot run its function, so such a patch or update reads the document,
+ * applies the change in JavaScript and writes it back, inside the same commit window.
  */
 export class Collection<Doc = any> {
   private readonly liveQueries = new Set<LiveQuery>();
   private readonly table: string;
   private readonly pk: string;
   private readonly data = quoteIdent(DATA_COLUMN);
+  /** What a statement selects to read documents back: the JSON and the `inResult` columns. */
+  private readonly doc: string;
 
   constructor(
     private host: CollectionHost,
@@ -212,6 +218,7 @@ export class Collection<Doc = any> {
   ) {
     this.table = quoteIdent(def.name);
     this.pk = quoteIdent(def.primaryPath);
+    this.doc = `${this.data} AS d${def.resultColumns()}`;
   }
 
   get name(): string {
@@ -248,10 +255,10 @@ export class Collection<Doc = any> {
       IDS_PER_STATEMENT
     )) {
       const rows = await this.host.read({
-        sql: `SELECT ${this.pk} AS k, ${this.data} AS d FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
+        sql: `SELECT ${this.pk} AS k, ${this.doc} FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
         params: part,
       });
-      rows.forEach((row) => changes.set(String(row.k), { raw: row.d, doc: JSON.parse(row.d) }));
+      rows.forEach((row) => changes.set(String(row.k), { raw: row.d, doc: this.def.parse(row) }));
     }
     this.notify(changes);
   }
@@ -265,19 +272,22 @@ export class Collection<Doc = any> {
     return this.liveQueries.size > 0 || !!this.host.observed;
   }
 
-  private change(raw: string): NonNullable<ChangedDoc> {
-    if (this.readsDocs) return { raw, doc: JSON.parse(raw) };
+  /** The change a row read back makes: `d` and the `inResult` columns. */
+  private change(row: SqlRow): NonNullable<ChangedDoc> {
+    const def = this.def;
+    const raw: string = row.d;
+    if (this.readsDocs) return { raw, doc: def.parse(row) };
     let doc: any;
     return {
       raw,
       get doc() {
-        return (doc ??= JSON.parse(raw));
+        return (doc ??= def.parse(row));
       },
     };
   }
 
   private parseRows(rows: SqlRow[]): Doc[] {
-    return rows.map((row) => JSON.parse(row.d));
+    return rows.map((row) => this.def.parse(row));
   }
 
   private compile(query: Query<Doc> | undefined): CompiledQuery {
@@ -301,10 +311,10 @@ export class Collection<Doc = any> {
 
   async get(key: Key): Promise<Doc | null> {
     const rows = await this.host.read({
-      sql: `SELECT ${this.data} AS d FROM ${this.table} WHERE ${this.pk} = ?`,
+      sql: `SELECT ${this.doc} FROM ${this.table} WHERE ${this.pk} = ?`,
       params: [this.def.keyParam(key)],
     });
-    return rows.length ? JSON.parse(rows[0].d) : null;
+    return rows.length ? this.def.parse(rows[0]) : null;
   }
 
   async find(query?: Query<Doc>): Promise<Doc[]> {
@@ -344,7 +354,7 @@ export class Collection<Doc = any> {
       IDS_PER_STATEMENT
     )) {
       const rows = await this.host.read({
-        sql: `SELECT ${this.data} AS d FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
+        sql: `SELECT ${this.doc} FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
         params: part,
       });
       for (const doc of this.parseRows(rows)) docs.push(doc);
@@ -493,14 +503,14 @@ export class Collection<Doc = any> {
       ? this.def.upsertSql({ onlyIf: this.def.notOlderCondition(ifNewer), returning: true })
       : this.def.upsertSql();
     const batchParams: SqlValue[][] = [];
-    const written: { key: string; raw: string }[] = [];
+    const written: Written[] = [];
     const normalized: Doc[] = [];
     const indexed: { doc: any; raw: string }[] = [];
     for (const input of docs) {
       const doc = this.def.normalizeDoc(input);
       const raw = JSON.stringify(doc);
       batchParams.push(this.def.upsertParams(doc, raw));
-      written.push({ key: String(doc[this.def.primaryPath]), raw });
+      written.push({ key: String(doc[this.def.primaryPath]), doc, raw });
       normalized.push(doc);
       indexed.push({ doc, raw });
     }
@@ -552,19 +562,20 @@ export class Collection<Doc = any> {
       tracked: true,
       keys: [String(keyParam)],
       prepare: {
-        reads: [{ sql: `SELECT ${this.data} AS d FROM ${this.table} WHERE ${this.pk} = ?`, params: [keyParam] }],
+        reads: [{ sql: `SELECT ${this.doc} FROM ${this.table} WHERE ${this.pk} = ?`, params: [keyParam] }],
         build: ([rows]) => {
           // Built again when a failed group is retried one write at a time.
           docs.length = 0;
           unchanged = undefined;
-          const before: string | undefined = rows[0]?.d;
-          const next = fn(before === undefined ? null : JSON.parse(before));
+          const beforeRow: SqlRow | undefined = rows[0];
+          const before: string | undefined = beforeRow?.d;
+          const next = fn(beforeRow === undefined ? null : this.def.parse(beforeRow));
           if (next && typeof (next as any).then === 'function') {
             throw new SqliveError('the modify callback must be synchronous');
           }
           if (next === undefined || next === null) {
             // Parsed again: `fn` may have changed its copy before deciding to keep things as they are.
-            unchanged = { doc: before === undefined ? null : JSON.parse(before) };
+            unchanged = { doc: beforeRow === undefined ? null : this.def.parse(beforeRow) };
             return [];
           }
           const doc = this.def.normalizeDoc(next);
@@ -588,22 +599,25 @@ export class Collection<Doc = any> {
         if (unchanged) return { value: unchanged };
         if (!rows?.length) return { value: RETRY };
         // From what was stored, not `fn`'s object, which the caller may still hold and change.
-        return { changes: this.changesFromRows(rows), value: { doc: JSON.parse(rows[0].d) } };
+        return { changes: this.changesFromRows(rows), value: { doc: this.def.parse(rows[0]) } };
       },
     };
   }
 
   /** Shallow merge of `patch` into the stored document. Resolves to whether the document exists. */
   async patch(key: Key, patch: Partial<Doc>): Promise<boolean> {
+    // A computed field that reads back with the document is not stored in it: a value given is ignored.
     const fields = Object.keys(patch || {}).filter(
-      (field) => (patch as any)[field] !== undefined && field !== this.def.primaryPath
+      (field) => (patch as any)[field] !== undefined && field !== this.def.primaryPath && !this.def.isResultField(field)
     );
     if (!fields.length) return (await this.get(key)) !== null;
     const keyParam = this.def.keyParam(key);
     const request = { kind: 'patch' as const, key, patch: patch as Record<string, unknown> };
-    // Computed fields, and search text only JavaScript writes, need the whole document.
-    if (this.def.hasComputed || fields.some((field) => this.def.searchNeedsDoc(field))) {
-      let written: { key: string; raw: string }[] = [];
+    const patched = new Set(fields);
+    // A computed field that follows the patch but not from it alone, and search text only
+    // JavaScript writes, need the whole document.
+    if (this.def.computedNeedsDoc(patched, patched) || fields.some((field) => this.def.searchNeedsDoc(field))) {
+      let written: Written[] = [];
       return this.host.write<boolean>(
         this.op(request, {
           keys: [String(keyParam)],
@@ -612,10 +626,11 @@ export class Collection<Doc = any> {
             build: ([rows]) => {
               written = [];
               if (!rows.length) return [];
-              const doc = { ...JSON.parse(rows[0].d) };
-              fields.forEach((field) => (doc[field] = (patch as any)[field]));
+              const merged = { ...JSON.parse(rows[0].d) };
+              fields.forEach((field) => (merged[field] = (patch as any)[field]));
+              const doc = this.def.normalizeDoc(merged);
               const raw = JSON.stringify(doc);
-              written = [{ key: String(keyParam), raw }];
+              written = [{ key: String(keyParam), doc, raw }];
               return [
                 { sql: this.def.upsertSql(), params: this.def.upsertParams(doc, raw) },
                 ...this.def.searchWrites([{ doc, raw }]),
@@ -629,16 +644,19 @@ export class Collection<Doc = any> {
     const pairs: SqlValue[] = [];
     const columnSets: string[] = [];
     const columnParams: SqlValue[] = [];
+    // A patch replaces whole fields, so every column read from them, a computed one included (its
+    // deps are all here, or it would have taken the path above), follows from the new values.
+    const part: Record<string, unknown> = {};
     fields.forEach((field) => {
       const value = (patch as any)[field];
       pairs.push(`$."${field.replace(/"/g, '\\"')}"`, JSON.stringify(value));
-      // A patch replaces the whole field, so every column read from it follows from the new value.
-      const part = { [field]: value };
-      this.def.columnsOf(field).forEach((column) => {
-        if (column.virtual) return;
-        columnSets.push(`${quoteIdent(column.name)} = ?`);
-        columnParams.push(toSqlValue(column.read(part)));
-      });
+      part[field] = value;
+    });
+    const columns = new Set<ColumnDef>();
+    fields.forEach((field) => this.def.columnsOf(field).forEach((column) => column.virtual || columns.add(column)));
+    columns.forEach((column) => {
+      columnSets.push(`${quoteIdent(column.name)} = ?`);
+      columnParams.push(toSqlValue(column.read(part)));
     });
     const jsonSet = `json_set(${this.data}${', ?, json(?)'.repeat(pairs.length / 2)})`;
     const sets = [`${this.data} = ${jsonSet}`, ...columnSets];
@@ -647,7 +665,7 @@ export class Collection<Doc = any> {
         keys: [String(keyParam)],
         statements: [
           {
-            sql: `UPDATE ${this.table} SET ${sets.join(', ')} WHERE ${this.pk} = ? RETURNING ${this.pk} AS k, ${this.data} AS d`,
+            sql: `UPDATE ${this.table} SET ${sets.join(', ')} WHERE ${this.pk} = ? RETURNING ${this.pk} AS k, ${this.doc}`,
             params: [...pairs, ...columnParams, keyParam],
           },
         ],
@@ -666,14 +684,22 @@ export class Collection<Doc = any> {
       if (Object.keys(ops[op] || {}).includes(this.def.primaryPath)) {
         throw new SqliveQueryError('cannot update the primary key');
       }
+      Object.keys(ops[op] || {}).forEach((path) => {
+        const root = path.split('.')[0];
+        if (this.def.isResultField(root)) throw new SqliveQueryError(`cannot update ${root}: it is computed`);
+      });
     });
     if (!Object.keys(ops).some((op) => Object.keys(ops[op] || {}).length)) return [];
+    const touched = new Set<string>();
+    Object.keys(ops).forEach((op) => Object.keys(ops[op] || {}).forEach((path) => touched.add(path.split('.')[0])));
+    // The top-level fields whose whole new value the update holds: computed columns can follow them.
+    const touchedElsewhere = (field: string) =>
+      ['$inc', '$unset'].some((op) => Object.keys(ops[op] || {}).some((path) => path.split('.')[0] === field));
+    const given = new Set(Object.keys(ops.$set || {}).filter((path) => !path.includes('.') && !touchedElsewhere(path)));
     // Search text made in JavaScript: an update that reaches it cannot be done in SQL.
-    const reachesSearch = Object.keys(ops).some((op) =>
-      Object.keys(ops[op] || {}).some((path) => this.def.searchNeedsJs(path.split('.')[0]))
-    );
-    if (this.def.hasComputed || reachesSearch) {
-      let written: { key: string; raw: string }[] = [];
+    const reachesSearch = [...touched].some((root) => this.def.searchNeedsJs(root));
+    if (this.def.computedNeedsDoc(touched, given) || reachesSearch) {
+      let written: Written[] = [];
       return this.host.write<Doc[]>({
         ...this.op(
           { kind: 'update', query, update: ops },
@@ -684,9 +710,9 @@ export class Collection<Doc = any> {
                 written = [];
                 const indexed: { doc: any; raw: string }[] = [];
                 const batchParams = rows.map((row) => {
-                  const doc = applyUpdate(JSON.parse(row.d), ops);
+                  const doc = this.def.normalizeDoc(applyUpdate(JSON.parse(row.d), ops));
                   const raw = JSON.stringify(doc);
-                  written.push({ key: String(row.k), raw });
+                  written.push({ key: String(row.k), doc, raw });
                   indexed.push({ doc, raw });
                   return this.def.upsertParams(doc, raw);
                 });
@@ -697,7 +723,7 @@ export class Collection<Doc = any> {
             },
             finish: () => ({
               changes: this.changesFromWritten(written),
-              value: written.map((w) => JSON.parse(w.raw)),
+              value: written.map((w) => this.def.parse(this.def.writtenRow(w.doc, w.raw))),
             }),
           }
         ),
@@ -719,7 +745,8 @@ export class Collection<Doc = any> {
         const path = jsonPathLiteral(field.split('.'));
         let direct = false;
         this.def.columnsOf(field.split('.')[0]).forEach((column) => {
-          if (column.virtual) return;
+          // Computed columns are set below, from the values the update gives.
+          if (column.virtual || column.computed) return;
           if (column.name === field && !column.path && !column.multi) direct = true;
           else recompute.add(column);
         });
@@ -743,6 +770,12 @@ export class Collection<Doc = any> {
           if (direct) columnSets.push(`${quoteIdent(field)} = NULL`);
         }
       });
+    });
+    const setDoc: Record<string, unknown> = {};
+    given.forEach((field) => (setDoc[field] = ops.$set[field] === undefined ? null : ops.$set[field]));
+    this.def.computedFromWrite(touched).forEach((column) => {
+      columnSets.push(`${quoteIdent(column.name)} = ?`);
+      columnParams.push(toSqlValue(column.read(setDoc)));
     });
     let dataExpr = data;
     if (setPairs.length) dataExpr = `json_set(${dataExpr}, ${setPairs.join(', ')})`;
@@ -771,7 +804,7 @@ export class Collection<Doc = any> {
             {
               sql:
                 `UPDATE ${this.table} SET ${[`${data} = ${dataExpr}`, ...columnSets].join(', ')} ` +
-                `WHERE ${where} RETURNING ${this.pk} AS k, ${data} AS d`,
+                `WHERE ${where} RETURNING ${this.pk} AS k, ${this.doc}`,
               params: [...setParams, ...columnParams, ...whereParams],
             },
           ],
@@ -831,18 +864,18 @@ export class Collection<Doc = any> {
     return { sql: `${this.pk} IN (SELECT k FROM (${inner.sql}))`, params: inner.params || [] };
   }
 
-  private changesFromWritten(written: { key: string; raw: string }[]): ChangeMap | undefined {
+  private changesFromWritten(written: Written[]): ChangeMap | undefined {
     if (!this.watched || !written.length) return undefined;
     const changes: ChangeMap = new Map();
     // Parsed from what was stored, never the caller's object: observers must not see later edits.
-    written.forEach(({ key, raw }) => changes.set(key, this.change(raw)));
+    written.forEach(({ key, doc, raw }) => changes.set(key, this.change(this.def.writtenRow(doc, raw))));
     return changes;
   }
 
   private changesFromRows(rows: SqlRow[]): ChangeMap | undefined {
     if (!this.watched || !rows.length) return undefined;
     const changes: ChangeMap = new Map();
-    rows.forEach((row) => changes.set(String(row.k), this.change(row.d)));
+    rows.forEach((row) => changes.set(String(row.k), this.change(row)));
     return changes;
   }
 

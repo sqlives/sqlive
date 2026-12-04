@@ -2,7 +2,7 @@ import type { CollectionSchema, FieldDef } from './schema';
 import { indexedValue, SEARCH_TEXT_VERSION, textOf, textsHash } from './search';
 import type { SearchNormalize, SearchSync } from './search';
 import { SqliveError, SqliveQueryError } from './types';
-import type { SqlStatement, SqlValue } from './types';
+import type { SqlRow, SqlStatement, SqlValue } from './types';
 
 /**
  * Bumped whenever what this file creates changes in a way an existing table cannot absorb: the
@@ -27,6 +27,8 @@ export type ColumnDef = {
   read: (doc: any) => unknown;
   /** A user function derives it, so SQL alone cannot keep it current. */
   computed?: boolean;
+  /** Of a computed column: the top-level fields it is derived from, when the schema declares them. */
+  deps?: string[];
   /** JSON path of a derived column, for SQL that has to recompute it. */
   path?: string[];
   /**
@@ -220,6 +222,20 @@ export class TableDef {
   readonly multis: MultiIndex[] = [];
   /** Some column is derived by a function, so SQL alone cannot keep it current. */
   readonly hasComputed: boolean;
+  /** Columns derived by a function, arrays included. */
+  readonly computedColumns: ColumnDef[];
+  /**
+   * Computed fields that read back as part of the document: each is selected from its column next
+   * to `_data`, under `alias`. `compute` is for a document written from JavaScript, whose row is
+   * not read back.
+   */
+  private readonly resultFields: {
+    name: string;
+    alias: string;
+    boolean: boolean;
+    nullable: boolean;
+    compute: (doc: any) => unknown;
+  }[] = [];
   /** Full-text search, when the schema declares any. */
   readonly search?: SearchDef;
   /**
@@ -251,13 +267,54 @@ export class TableDef {
     });
     this.integerKey = key.kind === 'int';
 
+    // A computed field's function, given only its `deps` when it declares them.
+    const computes = new Map<string, (doc: any) => unknown>();
+    Object.keys(schema.fields).forEach((field) => {
+      const def = schema.fields[field];
+      if (!def.compute) {
+        if (def.deps || def.inResult) fail(`${field}: deps and inResult are options of a computed field`);
+        return;
+      }
+      const compute = def.compute;
+      const deps = def.deps;
+      if (!deps) {
+        computes.set(field, compute);
+      } else {
+        if (!deps.length) fail(`computed field ${field}: deps cannot be empty`);
+        deps.forEach((dep) => {
+          const target = schema.fields[dep];
+          if (!target) fail(`computed field ${field}: dependency ${dep} is not a field`);
+          if (target.compute) fail(`computed field ${field}: dependency ${dep} is computed itself`);
+        });
+        computes.set(field, (doc: any) => {
+          const given: Record<string, unknown> = {};
+          deps.forEach((dep) => (given[dep] = doc?.[dep]));
+          return compute(given);
+        });
+      }
+      if (def.inResult) {
+        // Its column holds the distinct elements only, for the index: not the value to read back.
+        if (def.kind === 'array') fail(`computed field ${field}: inResult needs a single value, not an array`);
+        this.resultFields.push({
+          name: field,
+          alias: `_sqv${this.resultFields.length}`,
+          boolean: def.kind === 'boolean',
+          nullable: !!def.nullable,
+          compute: computes.get(field)!,
+        });
+      }
+    });
+
     const addColumn = (column: ColumnDef) => {
       this.columns.push(column);
       this.columnByName.set(column.name, column);
-      if (column.root === undefined) return;
-      const list = this.columnsByRoot.get(column.root) || [];
-      list.push(column);
-      this.columnsByRoot.set(column.root, list);
+      // A computed column with declared deps follows those fields, as a path column follows its root.
+      const roots = column.root !== undefined ? [column.root] : column.deps || [];
+      roots.forEach((root) => {
+        const list = this.columnsByRoot.get(root) || [];
+        list.push(column);
+        this.columnsByRoot.set(root, list);
+      });
     };
     /** The scalar a path leads to, and its column type ('' when the schema does not say). */
     const scalarAt = (path: string, what: string): { segments: string[]; type: ColumnType; def?: FieldDef } => {
@@ -306,8 +363,8 @@ export class TableDef {
       if (def.kind === 'array' && def.compute) return;
       if (field === this.primaryPath || !(needed.has(field) || def.column || def.compute)) return;
       const { type } = scalarAt(field, 'field');
-      const compute = def.compute;
-      if (compute) addColumn({ name: field, type, read: compute, computed: true });
+      const compute = computes.get(field);
+      if (compute) addColumn({ name: field, type, read: compute, computed: true, deps: def.deps });
       else {
         const asVirtual = isVirtual(field) && !def.column;
         addColumn({ name: field, type, root: field, path: [field], virtual: asVirtual, read: (doc) => doc[field] });
@@ -331,7 +388,7 @@ export class TableDef {
       if (this.multis.some((multi) => multi.path === path)) fail(`multi index ${path} is declared twice`);
       const { arrayPath, elementPath } = info;
       const root = schema.fields[arrayPath[0]];
-      const compute = arrayPath.length === 1 ? root.compute : undefined;
+      const compute = arrayPath.length === 1 ? computes.get(arrayPath[0]) : undefined;
       const values = (doc: any): unknown[] => {
         const elements = eachElement(compute ? compute(doc) : getPath(doc, arrayPath));
         return elementPath.length ? elements.map((element) => getPath(element, elementPath)) : elements;
@@ -352,6 +409,7 @@ export class TableDef {
         type: 'TEXT',
         root: compute ? undefined : arrayPath[0],
         computed: !!compute,
+        deps: compute ? root.deps : undefined,
         multi,
         // Distinct and without nulls: exactly the entries the index gets, so the triggers can copy
         // them without checking. Stored values are compared as SQLite would, booleans as 0/1.
@@ -373,7 +431,8 @@ export class TableDef {
         fail(`computed array ${field} needs a multi index: nothing else can read it`);
       }
     });
-    this.hasComputed = this.columns.some((column) => column.computed);
+    this.computedColumns = this.columns.filter((column) => column.computed);
+    this.hasComputed = this.computedColumns.length > 0;
 
     const searchFields = Object.keys(schema.search || {});
     if (searchFields.length) {
@@ -970,14 +1029,78 @@ export class TableDef {
     return [{ sql: `DROP TABLE IF EXISTS ${quoteIdent(this.name)}` }];
   }
 
-  /** The document as stored: primary key filled in (composite keys are derived from their fields). */
+  /**
+   * The document as stored: primary key filled in (composite keys are derived from their fields),
+   * and without the computed fields that read back as part of it, which live in their columns.
+   */
   normalizeDoc(doc: any): any {
     const pk = this.getPrimary(doc);
     if (pk === undefined || pk === null || pk === '') {
       throw new SqliveError(`collection ${this.name}: document has no primary key ${this.primaryPath}`);
     }
-    if (doc[this.primaryPath] === pk) return doc;
-    return { ...doc, [this.primaryPath]: pk };
+    const strip = this.resultFields.some(({ name }) => name in doc);
+    if (doc[this.primaryPath] === pk && !strip) return doc;
+    const stored = { ...doc, [this.primaryPath]: pk };
+    if (strip) this.resultFields.forEach(({ name }) => delete stored[name]);
+    return stored;
+  }
+
+  /** Whether `field` is computed and reads back as part of the document. */
+  isResultField(field: string): boolean {
+    return this.resultFields.some(({ name }) => name === field);
+  }
+
+  /**
+   * What a SELECT or RETURNING lists after `d` so {@link parse} can read the `inResult` fields
+   * back: `, t."field" AS _sqv0, …`, or nothing when there are none. `table` qualifies the columns.
+   */
+  resultColumns(table?: string): string {
+    const prefix = table ? `${table}.` : '';
+    return this.resultFields.map(({ name, alias }) => `, ${prefix}${quoteIdent(name)} AS ${alias}`).join('');
+  }
+
+  /**
+   * A stored document as reads return it, from a row holding `d` and the {@link resultColumns}:
+   * its `inResult` fields are the values of their columns, the very ones queries filter and sort on.
+   */
+  parse(row: SqlRow): any {
+    const doc = JSON.parse(row.d);
+    if (!this.resultFields.length || doc === null || typeof doc !== 'object') return doc;
+    for (const { name, alias, boolean, nullable } of this.resultFields) {
+      const value = row[alias];
+      if (value === undefined || (value === null && !nullable)) continue;
+      doc[name] = value === null ? null : boolean ? value !== 0 : value;
+    }
+    return doc;
+  }
+
+  /**
+   * The row a document written from JavaScript reads back as, without reading it: its `inResult`
+   * columns as the write computed them.
+   */
+  writtenRow(doc: any, raw: string): SqlRow {
+    const row: SqlRow = { d: raw };
+    for (const { alias, compute } of this.resultFields) row[alias] = toSqlValue(compute(doc));
+    return row;
+  }
+
+  /**
+   * Whether a write must read the document before writing it, because a computed column follows
+   * what it changes and cannot be computed from the write alone. `touched` are the top-level fields
+   * it changes; `given` those whose whole new value it holds (a patch's fields, an update's `$set`
+   * of a top-level field). A computed column without declared deps follows everything.
+   */
+  computedNeedsDoc(touched: ReadonlySet<string>, given: ReadonlySet<string>): boolean {
+    return this.computedColumns.some((column) => {
+      if (!column.deps) return true;
+      if (!column.deps.some((dep) => touched.has(dep))) return false;
+      return !column.deps.every((dep) => given.has(dep));
+    });
+  }
+
+  /** Computed columns a write recomputes from its own values: those it gives every dependency of. */
+  computedFromWrite(touched: ReadonlySet<string>): ColumnDef[] {
+    return this.computedColumns.filter((column) => column.deps?.some((dep) => touched.has(dep)));
   }
 
   getPrimary(doc: any): string | number {
@@ -1003,7 +1126,9 @@ export class TableDef {
       `VALUES (${fields.map(() => '?').join(', ')}) ` +
       `ON CONFLICT(${quoteIdent(this.primaryPath)}) DO UPDATE SET ${updates.join(', ')}` +
       (options.onlyIf ? ` WHERE ${options.onlyIf}` : '') +
-      (options.returning ? ` RETURNING ${quoteIdent(this.primaryPath)} AS k, ${quoteIdent(DATA_COLUMN)} AS d` : '')
+      (options.returning
+        ? ` RETURNING ${quoteIdent(this.primaryPath)} AS k, ${quoteIdent(DATA_COLUMN)} AS d${this.resultColumns()}`
+        : '')
     );
   }
 

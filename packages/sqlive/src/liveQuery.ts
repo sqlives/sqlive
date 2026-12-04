@@ -217,7 +217,7 @@ export class LiveQuery {
     rows.forEach((row, i) => {
       const key = String(row.k);
       const previous = this.entries.get(key);
-      const entry = previous && previous.raw === row.d ? previous : { raw: row.d, doc: JSON.parse(row.d) };
+      const entry = previous && previous.raw === row.d ? previous : { raw: row.d, doc: this.compiled.parse(row) };
       entries.set(key, entry);
       result[i] = entry.doc;
     });
