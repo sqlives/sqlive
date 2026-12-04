@@ -111,6 +111,34 @@ const stop = win.subscribe(({ rows, offset, rowCount, hasMore, status }) => rend
 win.moveTo(firstVisibleIndex, lastVisibleIndex); // when scrolling settles
 ```
 
+## Queues
+
+`queues: true` adds durable FIFO queues: an outbox of writes to send, events to apply after a
+crash. A name is a queue, nothing to declare. Records leave the queue when they are acked, so one
+that was being handled when the app died is read again.
+
+```ts
+const db = await createDatabase({ driver, collections: { tasks }, queues: true });
+const events = db.queue('events');
+
+await events.append([{ payload: JSON.stringify(event) }]); // resolves to the seqs
+const records = await events.peek(100); // oldest first: [{ seq, payload }]
+
+// Applying the records and acking them is one transaction.
+await db.batch((tx) => {
+  tx.collection('tasks').bulkUpsert(records.map((r) => JSON.parse(r.payload)));
+  tx.queue('events').ack(records.map((r) => r.seq));
+});
+```
+
+Every queue of a database lives in one table, with a seq SQLite never hands out twice, whichever
+connection or tab appended. Payloads are strings or bytes stored as they are. Records of
+different groups go in a queue per group (``db.queue(`events:${accountId}`)``), and
+`db.queueNames()` / `db.queueStats()` list the queues that hold records after a restart. A queue
+has no live queries, so its writes wake none. A database may hold queues alone
+(`collections: {}`): a queue in its own file never waits for a long write to the data. More in
+the [queues guide](apps/docs/guide/queues.md).
+
 ## Using it from a UI framework
 
 sqlive ships no framework bindings: a live query and a window both have `subscribe` and

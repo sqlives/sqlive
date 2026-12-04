@@ -2,6 +2,8 @@ export * from './types';
 export * from './schema';
 export { createDatabase, Database } from './database';
 export type { BatchCollection, BatchScope, CollectionSize, DatabaseOptions, DatabaseSize } from './database';
+export { Queue } from './queue';
+export type { BatchQueue, PeekOptions, QueueItem, QueuePayload, QueueRecord, QueueStats } from './queue';
 export { Collection } from './collection';
 export type { Key, Live, LiveOptions, LiveState, UpsertOptions } from './collection';
 export { WindowQuery } from './window';

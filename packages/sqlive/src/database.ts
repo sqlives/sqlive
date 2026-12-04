@@ -2,6 +2,8 @@ import { Collection } from './collection';
 import type { CollectionHost, WriteOp } from './collection';
 import type { CollectionSchema, DocOf } from './schema';
 import type { Plugin } from './plugin';
+import { Queue, queueCreateStatements, queueNamesStatement, queueStatsStatement } from './queue';
+import type { BatchQueue, QueuePayload, QueueStats } from './queue';
 import { measureSize } from './size';
 import type { DatabaseSize } from './size';
 import { quoteIdent, TableDef } from './table';
@@ -20,6 +22,12 @@ export type DatabaseOptions<C extends Record<string, CollectionSchema>> = {
   maxOpsPerTransaction?: number;
   /** Extensions of this database. See {@link Plugin}. */
   plugins?: Plugin[];
+  /**
+   * Creates the table of {@link Database.queue}: durable FIFO queues on this database. A database
+   * may hold queues alone (`collections: {}`), or queues next to collections, so that a batch can
+   * apply records to the data and ack them in one transaction.
+   */
+  queues?: boolean;
 };
 
 /** Writes that commit together or not at all. A single write call is a unit of one. */
@@ -48,7 +56,11 @@ export type BatchCollection<Doc> = {
 /** What `Database.batch` hands its callback. */
 export type BatchScope<C extends Record<string, CollectionSchema>> = {
   collection<K extends keyof C & string>(name: K): BatchCollection<DocOf<C[K]>>;
+  /** The writes of a queue, on a database opened with `queues: true`. */
+  queue<P extends QueuePayload = string>(name: string): BatchQueue<P>;
 };
+
+const QUEUE_BATCH_METHODS = ['append', 'ack', 'clear'] as const;
 
 /** Where each collection's stored layout is kept, by name. */
 export const META_TABLE_NAME = '_sqlive_meta';
@@ -104,7 +116,8 @@ export const parseLayout = (signature: string): StoredLayout => {
 export class Database<C extends Record<string, CollectionSchema> = Record<string, CollectionSchema>> {
   private sqlDriver?: SqlDriver;
   private readonly collections = new Map<string, Collection<any>>();
-  private readonly queue: Unit[] = [];
+  private readonly pending: Unit[] = [];
+  private readonly queues = new Map<string, Queue<any>>();
   private flushing = false;
   private flushScheduled = false;
   private readonly maxOps: number;
@@ -201,6 +214,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       }
       statements.push(...def.createStatements());
     }
+    if (this.options.queues) statements.push(...queueCreateStatements());
     await driver.execute(statements, { transaction: true });
     this.sqlDriver = driver;
     if (driver.shared) this.host.shared = true;
@@ -241,6 +255,60 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   }
 
   /**
+   * A durable FIFO queue, on a database opened with `queues: true`. Queues need no declaring: a
+   * name is a queue, and every queue lives in one table.
+   *
+   *   const events = db.queue('events');
+   *   await events.append([{ payload: JSON.stringify(event) }]);
+   *   const records = await events.peek(100);
+   *   await db.batch((tx) => {
+   *     tx.collection('messages').bulkUpsert(records.map((r) => JSON.parse(r.payload)));
+   *     tx.queue('events').ack(records.map((r) => r.seq));
+   *   });
+   */
+  queue<P extends QueuePayload = string>(name: string): Queue<P> {
+    this.requireQueues();
+    let found = this.queues.get(name);
+    if (!found) {
+      found = new Queue(name, this.host);
+      this.queues.set(name, found);
+    }
+    return found as Queue<P>;
+  }
+
+  /**
+   * The names of the queues that hold records, in name order: what to resume after a restart. It
+   * costs one index lookup per queue, however many records they hold.
+   */
+  async queueNames(): Promise<string[]> {
+    this.requireQueues();
+    return (await this.read(queueNamesStatement())).map((row) => String(row.name));
+  }
+
+  /**
+   * Every queue that holds records, by name, with its size and the seqs of its oldest and newest
+   * records. Counting reads each record's index entry, so it takes longer the more records there
+   * are (about 30 ms for a million on a laptop): call it when starting up, not in a loop. For the
+   * names alone, `queueNames` is instant.
+   */
+  async queueStats(): Promise<Record<string, QueueStats>> {
+    this.requireQueues();
+    const stats: Record<string, QueueStats> = {};
+    for (const row of await this.read(queueStatsStatement())) {
+      stats[String(row.name)] = {
+        size: Number(row.size),
+        oldestSeq: Number(row.oldest),
+        newestSeq: Number(row.newest),
+      };
+    }
+    return stats;
+  }
+
+  private requireQueues() {
+    if (!this.options.queues) throw new SqliveError('queues are off: open the database with queues: true');
+  }
+
+  /**
    * Commits every write issued inside `fn` in one transaction: all of them, or none. The writes
    * may span collections.
    *
@@ -271,20 +339,21 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         return new Promise<T>((resolve, reject) => settlers.push({ resolve, reject }));
       },
     };
+    const bind = (bound: any, methods: readonly string[]) => {
+      const call =
+        (method: string) =>
+        (...args: unknown[]) => {
+          const before = ops.length;
+          const result: Promise<unknown> = bound[method](...args);
+          if (ops.length === before) checks.push(result);
+          // The batch's own promise reports a failure.
+          result.catch(() => undefined);
+        };
+      return Object.fromEntries(methods.map((method) => [method, call(method)])) as any;
+    };
     const scope: BatchScope<C> = {
-      collection: (name) => {
-        const bound: any = this.collection(name).withHost(host);
-        const call =
-          (method: string) =>
-          (...args: unknown[]) => {
-            const before = ops.length;
-            const result: Promise<unknown> = bound[method](...args);
-            if (ops.length === before) checks.push(result);
-            // The batch's own promise reports a failure.
-            result.catch(() => undefined);
-          };
-        return Object.fromEntries(BATCH_METHODS.map((method) => [method, call(method)])) as any;
-      },
+      collection: (name) => bind(this.collection(name).withHost(host), BATCH_METHODS),
+      queue: (name) => bind(this.queue(name).withHost(host), QUEUE_BATCH_METHODS),
     };
     const fail = (error: unknown) => {
       settlers.forEach((s) => s.reject(error));
@@ -302,7 +371,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     const send = () => {
       if (!ops.length) return Promise.resolve();
       return new Promise<void>((resolve, reject) => {
-        this.queue.push({
+        this.pending.push({
           ops,
           resolve: (values) => {
             settlers.forEach((s, i) => s.resolve(values[i]));
@@ -392,7 +461,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
 
   private write<T>(op: WriteOp): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      this.queue.push({ ops: [op], resolve: (values) => resolve(values[0]), reject });
+      this.pending.push({ ops: [op], resolve: (values) => resolve(values[0]), reject });
       this.scheduleFlush();
     });
   }
@@ -411,7 +480,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     if (this.flushing) return;
     this.flushing = true;
     try {
-      while (this.queue.length) await this.runBatch(this.takeBatch());
+      while (this.pending.length) await this.runBatch(this.takeBatch());
     } finally {
       this.flushing = false;
     }
@@ -426,8 +495,8 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     const batch: Unit[] = [];
     const touched = new Map<string, Set<string> | 'any'>();
     let count = 0;
-    while (this.queue.length && count < this.maxOps) {
-      const unit = this.queue[0];
+    while (this.pending.length && count < this.maxOps) {
+      const unit = this.pending[0];
       const conflicts = unit.ops.some((op) => {
         const seen = op.prepare && touched.get(op.collection);
         return !!seen && (seen === 'any' || !op.keys || op.keys.some((key) => seen.has(key)));
@@ -440,7 +509,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         else if (seen) op.keys.forEach((key) => seen.add(key));
         else touched.set(op.collection, new Set(op.keys));
       }
-      batch.push(this.queue.shift()!);
+      batch.push(this.pending.shift()!);
       count += unit.ops.length;
     }
     return batch;
@@ -448,9 +517,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
 
   /** Resolves once every queued write has been attempted. */
   private async drain() {
-    while (this.queue.length || this.flushing) {
+    while (this.pending.length || this.flushing) {
       await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!this.flushing && this.queue.length) this.scheduleFlush();
+      if (!this.flushing && this.pending.length) this.scheduleFlush();
     }
   }
 
@@ -493,7 +562,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       units.forEach((unit) => unit.ops.forEach((op) => statements.push(...byOp.get(op)!)));
       // Inside the try: a plugin that refuses a write is isolated like a failing statement would be.
       if (this.beforeCommit.length) {
-        const writes = units.flatMap((unit) => unit.ops.map((op) => op.request));
+        const writes = units.flatMap((unit) => unit.ops.flatMap((op) => (op.request ? [op.request] : [])));
         this.beforeCommit.forEach((hook) => hook(writes));
       }
       results = statements.length ? await this.driver.execute(statements, { transaction: true }) : [];

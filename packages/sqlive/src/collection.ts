@@ -51,8 +51,8 @@ export type WriteOp = {
    */
   tracked?: boolean;
   keys?: string[];
-  /** What the call asked for, for plugins. */
-  request: PendingWrite;
+  /** What the call asked for, for plugins. A queue's writes have none: they write no documents. */
+  request?: PendingWrite;
   /** Turns the rows its statements returned into the changes it made and the value it resolves to. */
   finish: (results: SqlRow[][]) => { changes?: ChangeMap; value: any };
 };
