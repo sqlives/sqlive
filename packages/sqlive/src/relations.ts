@@ -1,0 +1,302 @@
+import type { TableDef } from './table';
+import type { ChangeMap } from './types';
+
+/**
+ * Told about every commit that changes a collection, around its live queries: `before` runs ahead
+ * of every live query of the commit, `after` once they all have been told. `null` means the
+ * changes are not known (another connection changed many rows): anything may have changed.
+ */
+export type CollectionWatcher = {
+  before(changes: ChangeMap | null): void;
+  after(changes: ChangeMap | null): void;
+};
+
+/** What relations need from the collection their documents come from. */
+export interface RelationSource {
+  readonly def: TableDef;
+  /** Its documents held in memory (`cache: 'memory'`), or `undefined`. */
+  memoryDoc(key: string): any | null | undefined;
+  readonly inMemory: boolean;
+  /** The stored documents with these keys, by key. Missing ones are left out. */
+  readByKeys(keys: string[]): Promise<Map<string, any>>;
+  watch(watcher: CollectionWatcher): () => void;
+}
+
+/** A relation of a schema, joined to the collection its documents come from. */
+export type ResolvedRelation = {
+  name: string;
+  many: boolean;
+  source: RelationSource;
+  /** The keys a document refers to, as the source stores them. */
+  keysOf(doc: any): string[];
+  /** The relation's `where`, when it has one. */
+  match?: (doc: any) => boolean;
+};
+
+export const relationKeys = (
+  doc: any,
+  read: (doc: any) => unknown,
+  many: boolean,
+  source: { keyParam(key: string | number): string | number }
+): string[] => {
+  const value = read(doc);
+  const values = many ? (Array.isArray(value) ? value : []) : [value];
+  const keys: string[] = [];
+  for (const item of values) {
+    if (item === null || item === undefined || (typeof item !== 'string' && typeof item !== 'number')) continue;
+    try {
+      keys.push(String(source.keyParam(item)));
+    } catch {
+      // Not a key the source can hold (a float for an integer key): it refers to nothing.
+    }
+  }
+  return keys;
+};
+
+/** The value of a relation, given how to find a document by key: `undefined` / `null` is missing. */
+const attach = (relation: ResolvedRelation, keys: string[], find: (key: string) => any) => {
+  const keep = (doc: any) => doc !== null && doc !== undefined && (!relation.match || relation.match(doc));
+  if (relation.many) {
+    const docs: any[] = [];
+    for (const key of keys) {
+      const doc = find(key);
+      if (keep(doc)) docs.push(doc);
+    }
+    return docs;
+  }
+  const doc = keys.length ? find(keys[0]) : null;
+  return keep(doc) ? doc : null;
+};
+
+/**
+ * Attaches the relations to documents read once (`find`, `get`): one read per relation whose
+ * source is not in memory, for all the documents at once. The documents are changed in place.
+ */
+export async function populateDocs(docs: any[], relations: ResolvedRelation[]): Promise<void> {
+  if (!docs.length || !relations.length) return;
+  const keysByDoc = docs.map((doc) => relations.map((relation) => relation.keysOf(doc)));
+  const found = await Promise.all(
+    relations.map((relation, r) => {
+      if (relation.source.inMemory) return undefined;
+      const keys = new Set<string>();
+      keysByDoc.forEach((perRelation) => perRelation[r].forEach((key) => keys.add(key)));
+      return keys.size ? relation.source.readByKeys([...keys]) : new Map<string, any>();
+    })
+  );
+  docs.forEach((doc, i) => {
+    relations.forEach((relation, r) => {
+      const byKey = found[r];
+      doc[relation.name] = attach(relation, keysByDoc[i][r], (key) =>
+        byKey ? byKey.get(key) : relation.source.memoryDoc(key)
+      );
+    });
+  });
+}
+
+type Entry = { doc: any; refs: any[] };
+
+/**
+ * Keeps the relations of a live query's result attached as either side changes.
+ *
+ * It sits between the live query and its listeners. A document of the result keeps its populated
+ * object while it and the documents it refers to stay the same objects, so only the rows a change
+ * reaches are new: a renamed label makes new objects of the rows that show it, and no others.
+ *
+ * A source held in memory is read from there. Any other source has a cache here, of the documents
+ * the result refers to and nothing else: a result that refers to keys not in it reads those keys
+ * (one read per relation) and is delivered once they are in. Commits to the source update the
+ * cache directly from their changes, so it never reads a key twice while the result refers to it.
+ * A read in flight never overwrites what a commit wrote meanwhile.
+ *
+ * The database tells sources' watchers about a commit before any live query hears of it, so a
+ * commit that changes the result and the documents it refers to is delivered once, already right.
+ */
+export class LivePopulator {
+  private base: any[] | undefined;
+  private emitted: any[] | undefined;
+  private entries = new Map<any, Entry>();
+  /** Per relation whose source is not in memory: the documents read, `null` for a key with none. */
+  private readonly caches = new Map<ResolvedRelation, Map<string, any>>();
+  /** Keys being read, per relation. A commit to one of them is kept: it is newer than the read. */
+  private readonly reading = new Map<ResolvedRelation, Set<string>>();
+  /** Bumped when a cache is dropped, so a read that started before is not kept. */
+  private epoch = 0;
+  private fetching = false;
+  private again = false;
+  /** Keys the delivered result refers to, per relation. */
+  private referenced = new Map<ResolvedRelation, Set<string>>();
+  private readonly unwatch: (() => void)[] = [];
+  private stopped = false;
+
+  constructor(
+    private readonly relations: ResolvedRelation[],
+    private readonly deliver: (docs: any[]) => void,
+    private readonly onError: (err: unknown) => void
+  ) {
+    for (const relation of relations) {
+      if (!relation.source.inMemory) {
+        this.caches.set(relation, new Map());
+        this.reading.set(relation, new Set());
+      }
+    }
+    for (const source of new Set(relations.map((relation) => relation.source))) {
+      this.unwatch.push(
+        source.watch({
+          before: (changes) => this.sourceChanging(source, changes),
+          after: (changes) => this.sourceChanged(source, changes),
+        })
+      );
+    }
+  }
+
+  /** A new result from the live query. */
+  onResult(docs: any[]) {
+    if (this.stopped) return;
+    this.base = docs;
+    this.resolve();
+  }
+
+  stop() {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.unwatch.forEach((unwatch) => unwatch());
+  }
+
+  private sourceChanging(source: RelationSource, changes: ChangeMap | null) {
+    for (const [relation, cache] of this.caches) {
+      if (relation.source !== source) continue;
+      if (!changes) {
+        cache.clear();
+        this.epoch++;
+        continue;
+      }
+      const reading = this.reading.get(relation)!;
+      changes.forEach((change, key) => {
+        if (cache.has(key) || reading.has(key)) cache.set(key, change ? change.doc : null);
+      });
+    }
+  }
+
+  private sourceChanged(source: RelationSource, changes: ChangeMap | null) {
+    if (this.stopped || !this.base) return;
+    const reaches = this.relations.some((relation) => {
+      if (relation.source !== source) return false;
+      if (!changes) return true;
+      const keys = this.referenced.get(relation);
+      if (!keys || !keys.size) return false;
+      for (const key of changes.keys()) if (keys.has(key)) return true;
+      return false;
+    });
+    if (reaches) this.resolve();
+  }
+
+  private lookup(relation: ResolvedRelation, key: string): any {
+    return relation.source.inMemory ? relation.source.memoryDoc(key) : this.caches.get(relation)!.get(key);
+  }
+
+  /** Keys the current result refers to that are not read yet, per relation. */
+  private missing(): Map<ResolvedRelation, string[]> {
+    const missing = new Map<ResolvedRelation, string[]>();
+    for (const [relation, cache] of this.caches) {
+      const keys = new Set<string>();
+      for (const doc of this.base!) {
+        for (const key of relation.keysOf(doc)) if (!cache.has(key)) keys.add(key);
+      }
+      if (keys.size) missing.set(relation, [...keys]);
+    }
+    return missing;
+  }
+
+  private resolve() {
+    if (this.stopped || !this.base) return;
+    if (this.fetching) {
+      this.again = true;
+      return;
+    }
+    const missing = this.missing();
+    if (!missing.size) {
+      this.render();
+      return;
+    }
+    this.fetching = true;
+    const epoch = this.epoch;
+    missing.forEach((keys, relation) => keys.forEach((key) => this.reading.get(relation)!.add(key)));
+    Promise.all([...missing].map(([relation, keys]) => relation.source.readByKeys(keys))).then(
+      (results) => {
+        let i = 0;
+        missing.forEach((keys, relation) => {
+          const found = results[i++];
+          const cache = this.caches.get(relation)!;
+          for (const key of keys) {
+            this.reading.get(relation)!.delete(key);
+            // A commit to the key since the read started wrote a newer state than the read saw.
+            if (epoch === this.epoch && !cache.has(key)) cache.set(key, found.get(key) ?? null);
+          }
+        });
+        this.fetching = false;
+        this.again = false;
+        this.resolve();
+      },
+      (err) => {
+        missing.forEach((keys, relation) => keys.forEach((key) => this.reading.get(relation)!.delete(key)));
+        this.fetching = false;
+        if (this.stopped) return;
+        this.onError(err);
+        if (this.again) {
+          this.again = false;
+          this.resolve();
+        }
+      }
+    );
+  }
+
+  private render() {
+    const base = this.base!;
+    const relations = this.relations;
+    const entries = new Map<any, Entry>();
+    const referenced = new Map<ResolvedRelation, Set<string>>(relations.map((relation) => [relation, new Set()]));
+    const docs = new Array(base.length);
+    const previous = this.emitted;
+    let changed = !previous || previous.length !== base.length;
+    base.forEach((doc, i) => {
+      const keys = relations.map((relation) => relation.keysOf(doc));
+      const refs: any[] = [];
+      relations.forEach((relation, r) => {
+        const seen = referenced.get(relation)!;
+        for (const key of keys[r]) {
+          seen.add(key);
+          refs.push(this.lookup(relation, key));
+        }
+      });
+      const before = this.entries.get(doc);
+      let entry: Entry;
+      if (before && before.refs.length === refs.length && before.refs.every((ref, j) => ref === refs[j])) {
+        entry = before;
+      } else {
+        const populated = { ...doc };
+        relations.forEach((relation, r) => {
+          populated[relation.name] = attach(relation, keys[r], (key) => this.lookup(relation, key));
+        });
+        entry = { doc: populated, refs };
+      }
+      entries.set(doc, entry);
+      docs[i] = entry.doc;
+      if (!changed && previous![i] !== entry.doc) changed = true;
+    });
+    this.entries = entries;
+    this.referenced = referenced;
+    // The caches hold what the result refers to, and the keys being read: nothing else.
+    for (const [relation, cache] of this.caches) {
+      const keep = referenced.get(relation)!;
+      const reading = this.reading.get(relation)!;
+      for (const key of cache.keys()) if (!keep.has(key) && !reading.has(key)) cache.delete(key);
+    }
+    if (!changed) return;
+    this.emitted = docs;
+    try {
+      this.deliver(docs);
+    } catch (err) {
+      this.onError(err);
+    }
+  }
+}

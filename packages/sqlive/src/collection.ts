@@ -12,7 +12,9 @@ import { compileSearch, searchHits } from './searchQuery';
 import type { SearchHit, SearchOptions } from './searchQuery';
 import { WindowQuery } from './window';
 import type { WindowOptions } from './window';
-import type { ChangedDoc, ChangeMap, Query, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
+import { LivePopulator, populateDocs, relationKeys } from './relations';
+import type { CollectionWatcher, RelationSource, ResolvedRelation } from './relations';
+import type { ChangedDoc, ChangeMap, Query, Selector, SqlRow, SqlStatement, SqlValue, UpdateQuery } from './types';
 
 /** Keeps `IN (...)` lists well under SQLite's variable limit. */
 const IDS_PER_STATEMENT = 500;
@@ -73,7 +75,18 @@ export type CollectionHost = LiveQueryHost & {
   onQuery?: (event: QueryEvent) => void;
 };
 
-export type LiveOptions = LiveQueryOptions;
+export type LiveOptions = LiveQueryOptions & PopulateOptions;
+
+/**
+ * The relations to attach to each document read, by name: see `relations` in `defineCollection`.
+ * Relations of the attached documents are not attached in turn.
+ */
+export type PopulateOptions<P extends string = string> = { populate?: readonly P[] };
+
+/** A document with the relations `P` attached. */
+export type Populated<Doc, Rel, P extends PropertyKey> = [P] extends [never]
+  ? Doc
+  : Doc & { readonly [K in P & keyof Rel]: Rel[K] };
 
 export type LiveState<Doc> = {
   docs: Doc[];
@@ -107,12 +120,10 @@ const LOADING: LiveState<any> = { docs: EMPTY, status: 'loading' };
 class LiveHandle<Doc> implements Live<Doc> {
   private readonly listeners = new Set<{ next: (docs: Doc[]) => void; error?: (err: unknown) => void }>();
   private state: LiveState<Doc> = LOADING;
-  private query?: LiveQuery;
+  /** Stops what `start` started, while someone is subscribed. */
+  private stop?: () => void;
 
-  constructor(
-    private readonly start: (onDocs: (docs: any[]) => void, onError: (err: unknown) => void) => LiveQuery,
-    private readonly stop: (query: LiveQuery) => void
-  ) {
+  constructor(private readonly start: (onDocs: (docs: any[]) => void, onError: (err: unknown) => void) => () => void) {
     // Bound, so they can be handed over alone: `useSyncExternalStore(live.subscribe, live.getSnapshot)`.
     this.subscribe = this.subscribe.bind(this);
     this.getSnapshot = this.getSnapshot.bind(this);
@@ -122,8 +133,8 @@ class LiveHandle<Doc> implements Live<Doc> {
   subscribe(listener: (docs: Doc[]) => void, onError?: (err: unknown) => void): () => void {
     const entry = { next: listener, error: onError };
     this.listeners.add(entry);
-    if (!this.query) {
-      this.query = this.start(
+    if (!this.stop) {
+      this.stop = this.start(
         (docs) => {
           this.state = { docs, status: 'ready' };
           this.listeners.forEach((l) => l.next(docs));
@@ -137,10 +148,11 @@ class LiveHandle<Doc> implements Live<Doc> {
       listener(this.state.docs);
     }
     return () => {
-      if (!this.listeners.delete(entry) || this.listeners.size || !this.query) return;
-      this.stop(this.query);
-      this.query = undefined;
+      if (!this.listeners.delete(entry) || this.listeners.size || !this.stop) return;
+      const stop = this.stop;
+      this.stop = undefined;
       this.state = LOADING;
+      stop();
     };
   }
 
@@ -160,6 +172,9 @@ const chunk = <T>(items: T[], size: number): T[][] => {
 };
 
 const placeholders = (count: number) => new Array(count).fill('?').join(', ');
+
+/** Compiles a relation's `where` against the collection it reads from. */
+export type CompileWhere = (def: TableDef, where: Selector) => (doc: any) => boolean;
 
 /** `$set` / `$inc` / `$unset` applied in JavaScript, with the meaning the SQL path gives them. */
 const applyUpdate = (doc: any, update: UpdateQuery): any => {
@@ -204,8 +219,14 @@ const applyUpdate = (doc: any, update: UpdateQuery): any => {
  * declare its `deps`): SQL cannot run its function, so such a patch or update reads the document,
  * applies the change in JavaScript and writes it back, inside the same commit window.
  */
-export class Collection<Doc = any> {
+export class Collection<Doc = any, Rel = Record<string, any>> implements RelationSource {
   private readonly liveQueries = new Set<LiveQuery>();
+  /** Told about every commit around the live queries: the relations of other collections' reads. */
+  private readonly watchers = new Set<CollectionWatcher>();
+  /** Every document, with `cache: 'memory'`, from when the database opens. */
+  private memory?: Map<string, Doc>;
+  /** The schema's relations, once the database has joined them to their collections. */
+  private relations = new Map<string, ResolvedRelation>();
   private readonly table: string;
   private readonly pk: string;
   private readonly data = quoteIdent(DATA_COLUMN);
@@ -226,15 +247,122 @@ export class Collection<Doc = any> {
   }
 
   /** The same collection, writing through another host. Live queries stay shared. */
-  withHost(host: CollectionHost): Collection<Doc> {
-    const bound: Collection<Doc> = Object.create(this);
+  withHost(host: CollectionHost): Collection<Doc, Rel> {
+    const bound: Collection<Doc, Rel> = Object.create(this);
     bound.host = host;
     return bound;
+  }
+
+  /**
+   * A commit changed this collection, in three steps the database runs for every collection of the
+   * commit in turn: `changing` for all of them, then `notify`, then `changed`. So the memory copy
+   * and the caches of relations are current before any live query delivers a result.
+   */
+  changing(changes: ChangeMap | null) {
+    if (this.memory && changes) {
+      const memory = this.memory;
+      changes.forEach((change, key) => (change ? memory.set(key, change.doc) : memory.delete(key)));
+    }
+    this.watchers.forEach((watcher) => watcher.before(changes));
   }
 
   /** Called by the database after a transaction that touched this collection commits. */
   notify(changes: ChangeMap) {
     this.liveQueries.forEach((query) => query.onChanges(changes));
+  }
+
+  changed(changes: ChangeMap | null) {
+    this.watchers.forEach((watcher) => watcher.after(changes));
+  }
+
+  // ------------------------------------------------------------------ relations
+
+  /** Loads every document into memory, for a collection with `cache: 'memory'`. The database calls it. */
+  async loadMemory(): Promise<void> {
+    const rows = await this.host.read({ sql: `SELECT ${this.pk} AS k, ${this.doc} FROM ${this.table}` });
+    this.memory = new Map(rows.map((row) => [String(row.k), this.def.parse(row)]));
+  }
+
+  get inMemory(): boolean {
+    return this.memory !== undefined;
+  }
+
+  /**
+   * The document with this key, from memory, synchronously: `null` when there is none. Only for a
+   * collection with `cache: 'memory'`. The object is shared with every read: treat it as read-only.
+   */
+  cached(key: Key): Doc | null {
+    if (!this.memory) throw new SqliveError(`collection ${this.def.name}: cached() needs cache: 'memory'`);
+    return this.memory.get(String(this.def.keyParam(key))) ?? null;
+  }
+
+  /** Every document, from memory, in no particular order. Only for a collection with `cache: 'memory'`. */
+  cachedAll(): Doc[] {
+    if (!this.memory) throw new SqliveError(`collection ${this.def.name}: cachedAll() needs cache: 'memory'`);
+    return [...this.memory.values()];
+  }
+
+  /** @internal For relations into this collection. */
+  memoryDoc(key: string): Doc | null | undefined {
+    return this.memory?.get(key) ?? null;
+  }
+
+  /** @internal For relations into this collection: the stored documents with these keys, by key. */
+  async readByKeys(keys: string[]): Promise<Map<string, Doc>> {
+    const found = new Map<string, Doc>();
+    for (const part of chunk(
+      keys.map((key) => this.def.keyParam(key)),
+      IDS_PER_STATEMENT
+    )) {
+      const rows = await this.host.read({
+        sql: `SELECT ${this.pk} AS k, ${this.doc} FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
+        params: part,
+      });
+      rows.forEach((row) => found.set(String(row.k), this.def.parse(row)));
+    }
+    return found;
+  }
+
+  /** @internal Watches commits to this collection, for relations into it. Returns the unwatch. */
+  watch(watcher: CollectionWatcher): () => void {
+    this.watchers.add(watcher);
+    return () => this.watchers.delete(watcher);
+  }
+
+  /** @internal Joins the schema's relations to their collections. The database calls it once it has them all. */
+  linkRelations(collectionOf: (name: string) => Collection<any, any> | undefined, compileWhere: CompileWhere) {
+    const relations = this.def.schema.relations || {};
+    this.relations = new Map(
+      Object.keys(relations).map((name) => {
+        const { from, many = false, where } = relations[name];
+        const source = collectionOf(from);
+        if (!source) throw new SqliveError(`collection ${this.def.name}: relation ${name}: unknown collection ${from}`);
+        const read = this.def.relationKeyReaders.get(name)!;
+        const resolved: ResolvedRelation = {
+          name,
+          many,
+          source,
+          keysOf: (doc) => relationKeys(doc, read, many, source.def),
+          match: where ? compileWhere(source.def, where) : undefined,
+        };
+        return [name, resolved];
+      })
+    );
+  }
+
+  private relationsOf(names: readonly string[] | undefined): ResolvedRelation[] {
+    if (!names || !names.length) return [];
+    return [...new Set(names)].map((name) => {
+      const relation = this.relations.get(name);
+      if (!relation) throw new SqliveQueryError(`collection ${this.def.name} has no relation ${name}`);
+      return relation;
+    });
+  }
+
+  private async populated<T>(docs: T[], options: PopulateOptions | undefined): Promise<T[]> {
+    const relations = this.relationsOf(options?.populate);
+    if (relations.length) await populateDocs(docs, relations);
+    return docs;
   }
 
   /**
@@ -243,9 +371,12 @@ export class Collection<Doc = any> {
    * a local commit (removed when gone); without them, or with many, re-runs every live query.
    */
   async refresh(keys?: Key[] | null): Promise<void> {
-    if (!this.liveQueries.size) return;
+    if (!this.liveQueries.size && !this.watchers.size && !this.memory) return;
     if (!keys || keys.length > REFRESH_KEYS_MAX) {
+      if (this.memory) await this.loadMemory();
+      this.changing(null);
       this.liveQueries.forEach((query) => query.refresh());
+      this.changed(null);
       return;
     }
     if (!keys.length) return;
@@ -260,16 +391,18 @@ export class Collection<Doc = any> {
       });
       rows.forEach((row) => changes.set(String(row.k), { raw: row.d, doc: this.def.parse(row) }));
     }
+    this.changing(changes);
     this.notify(changes);
+    this.changed(changes);
   }
 
   private get watched(): boolean {
-    return this.liveQueries.size > 0 || !!this.host.observed || !!this.host.shared;
+    return this.readsDocs || !!this.host.shared;
   }
 
   /** Whether a change's document will be read: otherwise it is parsed only if someone asks. */
   private get readsDocs(): boolean {
-    return this.liveQueries.size > 0 || !!this.host.observed;
+    return this.liveQueries.size > 0 || this.watchers.size > 0 || !!this.memory || !!this.host.observed;
   }
 
   /** The change a row read back makes: `d` and the `inResult` columns. */
@@ -309,19 +442,26 @@ export class Collection<Doc = any> {
 
   // ------------------------------------------------------------------ reads
 
-  async get(key: Key): Promise<Doc | null> {
+  async get<const P extends keyof Rel & string = never>(
+    key: Key,
+    options?: PopulateOptions<P>
+  ): Promise<Populated<Doc, Rel, P> | null> {
     const rows = await this.host.read({
       sql: `SELECT ${this.doc} FROM ${this.table} WHERE ${this.pk} = ?`,
       params: [this.def.keyParam(key)],
     });
-    return rows.length ? this.def.parse(rows[0]) : null;
+    if (!rows.length) return null;
+    return (await this.populated([this.def.parse(rows[0])], options))[0];
   }
 
-  async find(query?: Query<Doc>): Promise<Doc[]> {
+  async find<const P extends keyof Rel & string = never>(
+    query?: Query<Doc>,
+    options?: PopulateOptions<P>
+  ): Promise<Populated<Doc, Rel, P>[]> {
     const compiled = this.compile(query);
     const statement = selectStatement(this.def, compiled);
     if (this.host.onQuery) this.report('find', statement, compiled);
-    return this.parseRows(await this.host.read(statement));
+    return this.populated(this.parseRows(await this.host.read(statement)) as any[], options);
   }
 
   /**
@@ -342,13 +482,19 @@ export class Collection<Doc = any> {
     };
   }
 
-  async findOne(query?: Query<Doc>): Promise<Doc | null> {
-    return (await this.find({ ...query, limit: 1 }))[0] ?? null;
+  async findOne<const P extends keyof Rel & string = never>(
+    query?: Query<Doc>,
+    options?: PopulateOptions<P>
+  ): Promise<Populated<Doc, Rel, P> | null> {
+    return (await this.find<P>({ ...query, limit: 1 }, options))[0] ?? null;
   }
 
   /** Order follows the keys' storage order, not `keys`. */
-  async findByIds(keys: Key[]): Promise<Doc[]> {
-    const docs: Doc[] = [];
+  async findByIds<const P extends keyof Rel & string = never>(
+    keys: Key[],
+    options?: PopulateOptions<P>
+  ): Promise<Populated<Doc, Rel, P>[]> {
+    const docs: any[] = [];
     for (const part of chunk(
       keys.map((key) => this.def.keyParam(key)),
       IDS_PER_STATEMENT
@@ -359,7 +505,7 @@ export class Collection<Doc = any> {
       });
       for (const doc of this.parseRows(rows)) docs.push(doc);
     }
-    return docs;
+    return this.populated(docs, options);
   }
 
   /** Counts every match. `limit`, `skip` and cursors are ignored. */
@@ -379,36 +525,43 @@ export class Collection<Doc = any> {
     return this.compile({ sort }).cursorOf(doc);
   }
 
-  /** A live query. Nothing runs until it is subscribed to. */
-  live(query?: Query<Doc>, options?: LiveOptions): Live<Doc> {
+  /**
+   * A live query. Nothing runs until it is subscribed to. With `populate`, the relations stay
+   * current too: a change to a document the result refers to delivers new objects for the rows
+   * that show it, and only those.
+   */
+  live<const P extends keyof Rel & string = never>(
+    query?: Query<Doc>,
+    options?: LiveQueryOptions & PopulateOptions<P>
+  ): Live<Populated<Doc, Rel, P>> {
+    const relations = this.relationsOf(options?.populate);
     const visible = query?.limit ?? undefined;
     // Rows held beyond the page, so a row leaving it rarely needs a query. Not with an offset:
     // there every change re-runs the query anyway.
     const held = visible === undefined || query?.skip ? visible : visible + liveBufferSize(visible, options);
     const compiled = this.compile({ ...query, limit: held });
     const select = selectStatement(this.def, compiled);
-    return new LiveHandle<Doc>(
-      (onDocs, onError) => {
-        if (this.host.onQuery) this.report('live', select, compiled);
-        const liveQuery = new LiveQuery(
-          this.host,
-          compiled,
-          select,
-          this.def.primaryPath,
-          onDocs,
-          onError,
-          options,
-          visible
-        );
-        this.liveQueries.add(liveQuery);
-        liveQuery.start();
-        return liveQuery;
-      },
-      (liveQuery) => {
+    return new LiveHandle<Populated<Doc, Rel, P>>((onDocs, onError) => {
+      if (this.host.onQuery) this.report('live', select, compiled);
+      const populator = relations.length ? new LivePopulator(relations, onDocs, onError) : undefined;
+      const liveQuery = new LiveQuery(
+        this.host,
+        compiled,
+        select,
+        this.def.primaryPath,
+        populator ? (docs) => populator.onResult(docs) : onDocs,
+        onError,
+        options,
+        visible
+      );
+      this.liveQueries.add(liveQuery);
+      liveQuery.start();
+      return () => {
         liveQuery.stop();
+        populator?.stop();
         this.liveQueries.delete(liveQuery);
-      }
-    );
+      };
+    });
   }
 
   /**
@@ -433,8 +586,11 @@ export class Collection<Doc = any> {
    * A live window over a sorted query, for a virtualised list: it pages by cursor and keeps only
    * the pages on screen live. See `WindowQuery`.
    */
-  window(query: Query<Doc>, options: WindowOptions): WindowQuery<Doc> {
-    return new WindowQuery<Doc>(this, query, options);
+  window<const P extends keyof Rel & string = never>(
+    query: Query<Doc>,
+    options: WindowOptions<P>
+  ): WindowQuery<Populated<Doc, Rel, P>> {
+    return new WindowQuery<any>(this, query, options);
   }
 
   // ------------------------------------------------------------------ writes
@@ -688,7 +844,9 @@ export class Collection<Doc = any> {
         const root = path.split('.')[0];
         if (this.def.isResultField(root)) {
           throw new SqliveQueryError(
-            `cannot update ${root}: it is ${this.def.isDerived(root) ? 'derived' : 'computed'}`
+            `cannot update ${root}: it is ${
+              this.def.isRelation(root) ? 'a relation' : this.def.isDerived(root) ? 'derived' : 'computed'
+            }`
           );
         }
       });

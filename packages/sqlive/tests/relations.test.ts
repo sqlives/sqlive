@@ -1,0 +1,448 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import { createDatabase, defineCollection, t } from '../src';
+import type { DocOf, ExecuteOptions, SharedChanges, SqlDriver, SqlRow, SqlStatement, TableChange } from '../src';
+import { NodeSqliteDriver } from '../src/node';
+
+/** Records the statements that read a table, and can hold their answers back. */
+class RecordingDriver extends NodeSqliteDriver {
+  sql: string[] = [];
+  /** While set, a read of `label_docs` answers only once this resolves, with what it read before. */
+  gate?: Promise<void>;
+  override async execute(statements: SqlStatement[], options?: ExecuteOptions): Promise<SqlRow[][]> {
+    this.sql.push(...statements.map((s) => s.sql));
+    const result = await super.execute(statements, options);
+    if (this.gate && statements.some((s) => /FROM "label_docs" WHERE/.test(s.sql))) await this.gate;
+    return result;
+  }
+  readsOf(table: string) {
+    return this.sql.filter((sql) => sql.startsWith('SELECT') && sql.includes(`FROM "${table}" WHERE`)).length;
+  }
+}
+
+const labelFields = { id: t.int(), name: t.string(), archived: t.boolean() };
+
+/** Labels read from SQLite on demand. */
+const label_docs = defineCollection({ fields: labelFields, primaryKey: 'id' });
+/** The same, held in memory. */
+const label_mem = defineCollection({ fields: labelFields, primaryKey: 'id', cache: 'memory' });
+const users = defineCollection({
+  fields: { id: t.string(), name: t.string() },
+  primaryKey: 'id',
+  cache: 'memory',
+});
+
+const taskFields = {
+  id: t.int(),
+  at: t.int(),
+  title: t.string(),
+  label_ids: t.array(t.int()),
+  owner_id: t.string().nullable(),
+};
+
+const tasks = defineCollection({
+  fields: {
+    ...taskFields,
+    // Keys a function works out, stored in a column only: reads compute them again.
+    first_label: t.computed(t.int(), (doc: { label_ids?: number[] }) => doc.label_ids?.[0] ?? 0),
+  },
+  primaryKey: 'id',
+  indexes: [['at'], { path: 'label_ids', multi: true, orderBy: ['at'] }],
+  relations: {
+    labels: { from: 'label_docs', by: 'label_ids', many: true, where: { archived: false } },
+    labelsInMemory: { from: 'label_mem', by: 'label_ids', many: true, where: { archived: false } },
+    allLabels: { from: 'label_docs', by: 'label_ids', many: true },
+    firstLabel: { from: 'label_docs', by: 'first_label' },
+    owner: { from: 'users', by: 'owner_id' },
+  },
+});
+
+const collections = { tasks, label_docs, label_mem, users };
+
+const LABELS = [
+  { id: 1, name: 'bug', archived: false },
+  { id: 2, name: 'docs', archived: false },
+  { id: 3, name: 'old', archived: true },
+];
+
+const open = async () => {
+  const driver = new RecordingDriver();
+  const db = await createDatabase({ driver, collections });
+  await db.batch((tx) => {
+    tx.collection('label_docs').bulkUpsert(LABELS);
+    tx.collection('label_mem').bulkUpsert(LABELS);
+    tx.collection('users').bulkUpsert([
+      { id: 'u1', name: 'Ann' },
+      { id: 'u2', name: 'Bo' },
+    ]);
+    tx.collection('tasks').bulkUpsert([
+      { id: 1, at: 1, title: 'one', label_ids: [2, 1], owner_id: 'u1' },
+      { id: 2, at: 2, title: 'two', label_ids: [1, 3, 9], owner_id: null },
+      { id: 3, at: 3, title: 'three', label_ids: [], owner_id: 'u9' },
+    ]);
+  });
+  driver.sql = [];
+  return { db, driver, tasks: db.collection('tasks') };
+};
+
+const names = (docs: { name: string }[]) => docs.map((d) => d.name);
+
+/** Collects what a live query delivers. */
+const watch = <T>(live: { subscribe: (fn: (docs: T[]) => void, onError?: (e: unknown) => void) => () => void }) => {
+  const seen: T[][] = [];
+  const errors: unknown[] = [];
+  const stop = live.subscribe(
+    (docs) => seen.push(docs),
+    (err) => errors.push(err)
+  );
+  return { seen, errors, stop, last: () => seen.at(-1)! };
+};
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+describe('populate on reads', () => {
+  it('attaches each relation, in the order of the keys, leaving out what is missing or filtered', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find(
+      { sort: [{ at: 'asc' }] },
+      { populate: ['labels', 'allLabels', 'owner', 'labelsInMemory'] }
+    );
+    expect(docs.map((d) => names(d.labels))).toEqual([['docs', 'bug'], ['bug'], []]);
+    expect(docs.map((d) => names(d.labelsInMemory))).toEqual([['docs', 'bug'], ['bug'], []]);
+    // No `where`: the archived label stays; key 9 has no document.
+    expect(names(docs[1].allLabels)).toEqual(['bug', 'old']);
+    expect(docs.map((d) => d.owner?.name ?? null)).toEqual(['Ann', null, null]);
+  });
+
+  it('reads each relation once for all the documents, and not at all from memory', async () => {
+    const { tasks, driver } = await open();
+    await tasks.find({}, { populate: ['labels', 'owner', 'labelsInMemory'] });
+    expect(driver.readsOf('label_docs')).toBe(1);
+    expect(driver.readsOf('label_mem')).toBe(0);
+    expect(driver.readsOf('users')).toBe(0);
+  });
+
+  it('works for get, findOne and findByIds, and attaches nothing without populate', async () => {
+    const { tasks } = await open();
+    expect(names((await tasks.get(1, { populate: ['labels'] }))!.labels)).toEqual(['docs', 'bug']);
+    expect((await tasks.findOne({ selector: { id: 2 } }, { populate: ['owner'] }))!.owner).toBeNull();
+    const byIds = await tasks.findByIds([1, 3], { populate: ['owner'] });
+    expect(byIds.map((d) => d.owner?.name ?? null)).toEqual(['Ann', null]);
+    expect(await tasks.get(1)).not.toHaveProperty('labels');
+  });
+
+  it('follows a computed key that is not stored in the document', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find({ sort: [{ at: 'asc' }] }, { populate: ['firstLabel'] });
+    expect(docs.map((d) => d.firstLabel?.name ?? null)).toEqual(['docs', 'bug', null]);
+  });
+
+  it('rejects a relation the schema does not declare', async () => {
+    const { tasks } = await open();
+    await expect(tasks.find({}, { populate: ['nope' as any] })).rejects.toThrow(/has no relation nope/);
+  });
+});
+
+describe('writes and relations', () => {
+  it('stores a populated document without its relations', async () => {
+    const { tasks, driver } = await open();
+    const doc = (await tasks.get(1, { populate: ['labels', 'owner'] }))!;
+    await tasks.upsert({ ...doc, title: 'edited' });
+    const [[row]] = await driver.execute([{ sql: 'SELECT _data FROM tasks WHERE id = 1' }]);
+    expect(Object.keys(JSON.parse(row._data)).sort()).toEqual(['at', 'id', 'label_ids', 'owner_id', 'title']);
+  });
+
+  it('ignores a relation in a patch and refuses it in an update', async () => {
+    const { tasks } = await open();
+    await tasks.patch(1, { title: 'x', labels: [] } as any);
+    expect(await tasks.get(1)).not.toHaveProperty('labels');
+    await expect(tasks.update({ selector: { id: 1 } }, { $set: { labels: [] } as any })).rejects.toThrow(
+      /it is a relation/
+    );
+  });
+});
+
+describe('memory cache', () => {
+  it('reads synchronously and follows every commit', async () => {
+    const { db } = await open();
+    const users = db.collection('users');
+    expect(users.cached('u1')?.name).toBe('Ann');
+    expect(users.cached('nobody')).toBeNull();
+    await users.upsert({ id: 'u3', name: 'Cy' });
+    await users.patch('u1', { name: 'Anna' });
+    await users.remove('u2');
+    expect(users.cached('u1')?.name).toBe('Anna');
+    expect(users.cached('u2')).toBeNull();
+    expect(names(users.cachedAll()).sort()).toEqual(['Anna', 'Cy']);
+    expect(() => db.collection('tasks').cached(1)).toThrow(/cache: 'memory'/);
+  });
+
+  it('loads what is stored when the database opens', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sqlive-relations-'));
+    try {
+      const filename = join(dir, 'db.sqlite');
+      const first = await createDatabase({ driver: new NodeSqliteDriver({ filename }), collections });
+      await first.collection('users').upsert({ id: 'u1', name: 'Ann' });
+      await first.close();
+      const again = await createDatabase({ driver: new NodeSqliteDriver({ filename }), collections });
+      expect(again.collection('users').cached('u1')?.name).toBe('Ann');
+      await again.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.each([
+  ['read from SQLite', 'labels', 'label_docs'],
+  ['held in memory', 'labelsInMemory', 'label_mem'],
+] as const)('live populate, labels %s', (_, relation, source) => {
+  const openLive = async () => {
+    const opened = await open();
+    const live = watch<any>(opened.tasks.live({ sort: [{ at: 'asc' }] }, { populate: [relation, 'owner'] }));
+    await settle();
+    return { ...opened, live, labelsOf: (docs: any[]) => docs.map((d) => names(d[relation])) };
+  };
+
+  it('gives new objects only to the rows a changed label reaches', async () => {
+    const { db, live, labelsOf } = await openLive();
+    const before = live.last();
+    expect(labelsOf(before)).toEqual([['docs', 'bug'], ['bug'], []]);
+    await db.collection(source).patch(2, { name: 'guide' });
+    await settle();
+    expect(live.seen).toHaveLength(2);
+    const after = live.last();
+    expect(labelsOf(after)).toEqual([['guide', 'bug'], ['bug'], []]);
+    expect(after[0]).not.toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(after[2]).toBe(before[2]);
+  });
+
+  it('delivers nothing for a change to a label no row shows', async () => {
+    const { db, live } = await openLive();
+    await db.collection(source).upsert({ id: 50, name: 'unused', archived: false });
+    await settle();
+    expect(live.seen).toHaveLength(1);
+  });
+
+  it('attaches a label that arrives after the row referring to it', async () => {
+    const { db, live, labelsOf } = await openLive();
+    await db.collection(source).upsert({ id: 9, name: 'late', archived: false });
+    await settle();
+    expect(labelsOf(live.last())[1]).toEqual(['bug', 'late']);
+  });
+
+  it('drops a label that stops matching where, or is removed', async () => {
+    const { db, live, labelsOf } = await openLive();
+    await db.collection(source).patch(1, { archived: true });
+    await settle();
+    expect(labelsOf(live.last())).toEqual([['docs'], [], []]);
+    await db.collection(source).remove(2);
+    await settle();
+    expect(labelsOf(live.last())).toEqual([[], [], []]);
+  });
+
+  it('delivers a commit that changes rows and labels once, already right', async () => {
+    const { db, live, labelsOf } = await openLive();
+    await db.batch((tx) => {
+      // Listed first, so its live queries hear of the commit before the labels' watchers do.
+      tx.collection('tasks').patch(1, { label_ids: [2] });
+      tx.collection(source).patch(2, { name: 'guide' });
+    });
+    await settle();
+    expect(live.seen).toHaveLength(2);
+    expect(labelsOf(live.last())[0]).toEqual(['guide']);
+  });
+
+  it('follows rows that come and go', async () => {
+    const { tasks, live, labelsOf } = await openLive();
+    await tasks.upsert({ id: 4, at: 4, title: 'four', label_ids: [3, 2], owner_id: 'u2' });
+    await settle();
+    expect(labelsOf(live.last())[3]).toEqual(['docs']);
+    expect(live.last()[3].owner.name).toBe('Bo');
+    await tasks.remove(1);
+    await settle();
+    expect(live.last().map((d: any) => d.id)).toEqual([2, 3, 4]);
+  });
+
+  it('stops watching the labels once unsubscribed', async () => {
+    const { db, live } = await openLive();
+    live.stop();
+    await db.collection(source).patch(2, { name: 'guide' });
+    await settle();
+    expect(live.seen).toHaveLength(1);
+  });
+});
+
+describe('live populate from SQLite', () => {
+  it('reads only the keys it has not read yet, and forgets keys no row refers to', async () => {
+    const { tasks, driver } = await open();
+    const live = watch<any>(tasks.live({ sort: [{ at: 'asc' }] }, { populate: ['labels'] }));
+    await settle();
+    expect(driver.readsOf('label_docs')).toBe(1);
+    // Labels 1 and 2 are known: nothing to read.
+    await tasks.upsert({ id: 4, at: 4, title: 'four', label_ids: [1, 2], owner_id: null });
+    await settle();
+    expect(driver.readsOf('label_docs')).toBe(1);
+    await tasks.patch(4, { label_ids: [1, 2, 7] });
+    await settle();
+    expect(driver.readsOf('label_docs')).toBe(2);
+    const read = driver.sql.filter((sql) => sql.includes('FROM "label_docs" WHERE'));
+    expect(read.at(-1)).toMatch(/IN \(\?\)$/);
+    // Every row that showed label 9 or 7 is gone: once they come back, they are read again.
+    await tasks.removeByIds([2, 4]);
+    await settle();
+    await tasks.upsert({ id: 5, at: 5, title: 'five', label_ids: [9], owner_id: null });
+    await settle();
+    expect(driver.readsOf('label_docs')).toBe(3);
+    live.stop();
+  });
+
+  it('keeps a commit made while a read is in flight over what the read saw', async () => {
+    const { db, tasks, driver } = await open();
+    let release!: () => void;
+    driver.gate = new Promise<void>((resolve) => (release = resolve));
+    const live = watch<any>(tasks.live({ sort: [{ at: 'asc' }] }, { populate: ['labels'] }));
+    await settle();
+    expect(live.seen).toHaveLength(0);
+    driver.gate = undefined;
+    await db.collection('label_docs').patch(2, { name: 'guide' });
+    release();
+    await settle();
+    expect(names(live.last()[0].labels)).toEqual(['guide', 'bug']);
+  });
+
+  it('pages with a window', async () => {
+    const { tasks } = await open();
+    const window = tasks.window({ sort: [{ at: 'asc' }] }, { pageSize: 2, populate: ['owner'] });
+    const states: any[] = [];
+    const stop = window.subscribe((state) => states.push(state));
+    await settle();
+    expect(states.at(-1).rows.map((d: any) => d.owner?.name ?? null)).toEqual(['Ann', null]);
+    stop();
+  });
+});
+
+describe('schema checks', () => {
+  const task = (relations: any, fields: any = taskFields) =>
+    defineCollection({ fields, primaryKey: 'id' as never, relations });
+
+  it('refuses a relation to an unknown collection', async () => {
+    await expect(
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { tasks: task({ labels: { from: 'nope', by: 'label_ids', many: true } }) },
+      })
+    ).rejects.toThrow(/unknown collection nope/);
+  });
+
+  it('refuses a by that is not a field, and a relation named like a field', async () => {
+    await expect(
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { label_docs, tasks: task({ labels: { from: 'label_docs', by: 'nope' } }) },
+      })
+    ).rejects.toThrow(/nope is not a field/);
+    await expect(
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { label_docs, tasks: task({ title: { from: 'label_docs', by: 'label_ids' } }) },
+      })
+    ).rejects.toThrow(/has the name of a field/);
+  });
+});
+
+/** Connections to one file, each told what the others commit: tabs, without a browser. */
+class Bus {
+  private readonly listeners = new Set<{ from: SharedNode; listener: (changes: TableChange[]) => void }>();
+  send(from: SharedNode, changes: TableChange[]) {
+    setTimeout(() => this.listeners.forEach((l) => l.from !== from && l.listener(changes)), 0);
+  }
+  add(from: SharedNode, listener: (changes: TableChange[]) => void) {
+    const entry = { from, listener };
+    this.listeners.add(entry);
+    return () => void this.listeners.delete(entry);
+  }
+}
+
+class SharedNode implements SqlDriver {
+  readonly name = 'node:sqlite (shared)';
+  private readonly inner: NodeSqliteDriver;
+  readonly shared: SharedChanges;
+  constructor(filename: string, bus: Bus) {
+    this.inner = new NodeSqliteDriver({ filename });
+    this.shared = {
+      publish: (changes) =>
+        // Like a tab that changed too many rows to list them.
+        bus.send(this, this.manyKeys ? changes.map((c) => ({ ...c, keys: null })) : changes),
+      subscribe: (listener) => bus.add(this, listener),
+    };
+  }
+  manyKeys = false;
+  execute(statements: SqlStatement[], options?: ExecuteOptions) {
+    return this.inner.execute(statements, options);
+  }
+  close() {
+    return this.inner.close();
+  }
+  destroy() {
+    return this.inner.close();
+  }
+}
+
+describe('relations across connections', () => {
+  it.each([false, true])('follows labels another connection changes (keys unknown: %s)', async (manyKeys) => {
+    const dir = mkdtempSync(join(tmpdir(), 'sqlive-relations-'));
+    try {
+      const filename = join(dir, 'db.sqlite');
+      const bus = new Bus();
+      const drivers = [new SharedNode(filename, bus), new SharedNode(filename, bus)];
+      const a = await createDatabase({ driver: drivers[0], collections });
+      const b = await createDatabase({ driver: drivers[1], collections });
+      await a.batch((tx) => {
+        tx.collection('label_docs').bulkUpsert(LABELS);
+        tx.collection('label_mem').bulkUpsert(LABELS);
+        tx.collection('tasks').upsert({ id: 1, at: 1, title: 'one', label_ids: [1, 2], owner_id: null });
+      });
+      await settle();
+      const live = watch<any>(b.collection('tasks').live({}, { populate: ['labels', 'labelsInMemory'] }));
+      await settle();
+      expect(names(live.last()[0].labelsInMemory)).toEqual(['bug', 'docs']);
+      drivers[0].manyKeys = manyKeys;
+      await a.batch((tx) => {
+        tx.collection('label_docs').patch(1, { name: 'defect' });
+        tx.collection('label_mem').patch(1, { name: 'defect' });
+      });
+      await settle();
+      await settle();
+      expect(names(live.last()[0].labels)).toEqual(['defect', 'docs']);
+      expect(names(live.last()[0].labelsInMemory)).toEqual(['defect', 'docs']);
+      expect(b.collection('label_mem').cached(1)?.name).toBe('defect');
+      live.stop();
+      await a.close();
+      await b.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('types', () => {
+  it('types populated documents from the schemas', async () => {
+    const { tasks } = await open();
+    type Label = DocOf<typeof label_docs>;
+    type User = DocOf<typeof users>;
+    const docs = await tasks.find({}, { populate: ['labels', 'owner'] });
+    expectTypeOf(docs[0].labels).toEqualTypeOf<Label[]>();
+    expectTypeOf(docs[0].owner).toEqualTypeOf<User | null>();
+    expectTypeOf(docs[0].title).toEqualTypeOf<string>();
+    const plain = await tasks.find({});
+    expectTypeOf(plain[0]).not.toHaveProperty('labels');
+    const _live = tasks.live({}, { populate: ['firstLabel'] });
+    expectTypeOf<ReturnType<typeof _live.getSnapshot>[number]['firstLabel']>().toEqualTypeOf<Label | null>();
+    // @ts-expect-error not a relation of tasks
+    await tasks.find({}, { populate: ['nope'] }).catch(() => undefined);
+  });
+});

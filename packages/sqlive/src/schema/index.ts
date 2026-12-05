@@ -8,6 +8,9 @@ export type {
   FieldRole,
   IndexDef,
   InferDoc,
+  NoRelations,
+  RelationDef,
+  RelationsOf,
   ScalarKind,
 } from './fields';
 export { fromJsonSchema } from './jsonSchema';

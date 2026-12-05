@@ -1,6 +1,7 @@
 import { Collection } from './collection';
 import type { CollectionHost, WriteOp } from './collection';
-import type { CollectionSchema, DocOf } from './schema';
+import type { CollectionSchema, DocOf, RelationsOf } from './schema';
+import { compileQuery } from './query';
 import type { Plugin } from './plugin';
 import { Queue, queueCreateStatements, queueNamesStatement, queueStatsStatement } from './queue';
 import type { BatchQueue, QueuePayload, QueueStats } from './queue';
@@ -29,6 +30,25 @@ export type DatabaseOptions<C extends Record<string, CollectionSchema>> = {
    */
   queues?: boolean;
 };
+
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+/**
+ * The documents each relation of schema `S` attaches, by relation name: the document of its `from`
+ * collection, or with `many` an array of them.
+ */
+export type RelatedDocs<C extends Record<string, CollectionSchema>, S> =
+  IsAny<RelationsOf<S>> extends true
+    ? Record<string, any>
+    : {
+        [N in keyof RelationsOf<S>]: RelationsOf<S>[N] extends { from: infer F }
+          ? (F extends keyof C ? DocOf<C[F]> : any) extends infer Related
+            ? RelationsOf<S>[N] extends { many: true }
+              ? Related[]
+              : Related | null
+            : never
+          : never;
+      };
 
 /** Writes that commit together or not at all. A single write call is a unit of one. */
 type Unit = { ops: WriteOp[]; resolve: (values: any[]) => void; reject: (err: unknown) => void };
@@ -219,6 +239,13 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     this.sqlDriver = driver;
     if (driver.shared) this.host.shared = true;
     defs.forEach((def) => this.collections.set(def.name, new Collection(this.host, def)));
+    const compileWhere = (def: TableDef, where: any) => compileQuery(def, { selector: where }).match;
+    this.collections.forEach((collection) =>
+      collection.linkRelations((name) => this.collections.get(name), compileWhere)
+    );
+    for (const def of defs) {
+      if (def.schema.cache === 'memory') await this.collections.get(def.name)!.loadMemory();
+    }
     this.unsubscribe = driver.shared?.subscribe((changes) => {
       for (const { table, keys } of changes) {
         this.collections
@@ -248,7 +275,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     return this.collections.has(name);
   }
 
-  collection<K extends keyof C & string>(name: K): Collection<DocOf<C[K]>> {
+  collection<K extends keyof C & string>(name: K): Collection<DocOf<C[K]>, RelatedDocs<C, C[K]>> {
     const found = this.collections.get(name);
     if (!found) throw new SqliveError(`unknown collection ${name}`);
     return found;
@@ -615,7 +642,11 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       });
       settle.push(() => (failure ? unit.reject(failure.err) : unit.resolve(values)));
     });
+    // Memory copies and the caches of relations first, so no live query delivers a result that
+    // refers to a document the same commit changed and still sees its old state.
+    changesByCollection.forEach((changes, name) => this.collections.get(name)?.changing(changes));
     changesByCollection.forEach((changes, name) => this.collections.get(name)?.notify(changes));
+    changesByCollection.forEach((changes, name) => this.collections.get(name)?.changed(changes));
     if (changesByCollection.size) {
       this.afterCommit.forEach((hook) => hook(changesByCollection));
       this.sqlDriver?.shared?.publish(

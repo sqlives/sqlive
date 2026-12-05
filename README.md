@@ -111,6 +111,52 @@ const stop = win.subscribe(({ rows, offset, rowCount, hasMore, status }) => rend
 win.moveTo(firstVisibleIndex, lastVisibleIndex); // when scrolling settles
 ```
 
+## Relations
+
+A document can refer to documents of another collection by key, and reads can attach them. The
+keys are the only thing stored; the documents they refer to are looked up by primary key as the
+read runs, so renaming a label changes every task that shows it.
+
+```ts
+const labels = defineCollection({
+  fields: { id: t.int(), name: t.string(), archived: t.boolean() },
+  primaryKey: 'id',
+  cache: 'memory',
+});
+
+const tasks = defineCollection({
+  fields: { id: t.int(), updated_at: t.int(), label_ids: t.array(t.int()), owner_id: t.string() },
+  primaryKey: 'id',
+  relations: {
+    labels: { from: 'labels', by: 'label_ids', many: true, where: { archived: false } },
+    owner: { from: 'users', by: 'owner_id' },
+  },
+});
+
+const live = db
+  .collection('tasks')
+  .live({ sort: [{ updated_at: 'desc' }], limit: 50 }, { populate: ['labels', 'owner'] });
+// live.getSnapshot()[0].labels: Label[], .owner: User | null
+```
+
+- `many` relations read as an array in the order of the keys; single ones as the document or
+  `null`. A key whose document is missing, or does not match `where`, is left out (or reads as
+  `null`).
+- `find`, `findOne`, `get`, `findByIds`, `live` and `window` take `populate`. Relations of the
+  attached documents are not attached in turn.
+- A live query keeps its relations current. A commit to a document the result refers to delivers
+  new objects for the rows that show it, and only those; the query itself does not run again. A
+  commit that changes both the rows and the documents they refer to is delivered once.
+- `cache: 'memory'` holds every document of a collection in memory, loaded when the database opens
+  and kept current by every commit, including other tabs'. Relations into it cost no read, and
+  `collection.cached(key)` / `cachedAll()` read it synchronously. For small collections.
+- Without it, a read looks the keys up with one `SELECT ... WHERE pk IN (...)` per relation. A live
+  query keeps the documents its result refers to, follows commits to them, and reads only keys it
+  does not hold yet.
+- Relations are never stored: writing a populated document stores it without them. Queries filter
+  and sort on the stored keys (`label_ids`), not on fields of the related documents.
+- Rows changed with raw SQL through `db.driver` bypass live queries, and the memory copy too.
+
 ## Queues
 
 `queues: true` adds durable FIFO queues: an outbox of writes to send, events to apply after a

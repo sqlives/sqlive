@@ -12,6 +12,7 @@
  */
 
 import type { SearchField, SearchSync } from '../search';
+import type { Selector } from '../types';
 
 export type ScalarKind = 'string' | 'int' | 'float' | 'boolean';
 export type FieldKind = ScalarKind | 'json' | 'array' | 'object';
@@ -233,8 +234,27 @@ export type IndexDef =
   | { fields: string[]; virtual?: boolean }
   | { path: string; multi?: boolean; orderBy?: string[]; virtual?: boolean };
 
-/** A collection schema in its plain form. `Doc` is carried in the type only. */
-export type CollectionSchema<Doc = any> = {
+/**
+ * Documents of another collection attached to each document as it is read, looked up by their
+ * primary key: see `populate`. Nothing is stored: the field holding the keys is the link.
+ */
+export type RelationDef<Field extends string = string> = {
+  /** The collection the documents are looked up in, by its primary key. */
+  from: string;
+  /** The field holding the key, or with `many` the array of keys. */
+  by: Field;
+  /** `by` holds an array of keys: the relation reads as an array, in the order of the keys. */
+  many?: boolean;
+  /**
+   * Only documents of `from` that match are attached, as if the others were missing: a key whose
+   * document is missing or does not match is left out of a `many` relation, and reads as `null`
+   * in a single one.
+   */
+  where?: Selector;
+};
+
+/** A collection schema in its plain form. `Doc` and `Rel` are carried in the type only. */
+export type CollectionSchema<Doc = any, Rel extends Record<string, RelationDef> = any> = {
   /** Bump when stored data must be rebuilt for a reason the layout does not show. */
   version: number;
   primaryKey: string;
@@ -246,13 +266,31 @@ export type CollectionSchema<Doc = any> = {
   search?: Record<string, SearchField>;
   /** How the search tables follow the documents. Default `hash`. See {@link SearchSync}. */
   searchSync?: SearchSync;
+  /** Documents of other collections a read can attach, by name. See {@link RelationDef}. */
+  relations?: Rel;
+  /** `memory`: every document is also held in memory. See `defineCollection`. */
+  cache?: 'memory';
   /** Type-level only; never set. */
   readonly _doc?: Doc;
 };
 
-export type DocOf<S> = S extends CollectionSchema<infer Doc> ? Doc : never;
+export type DocOf<S> = S extends CollectionSchema<infer Doc, any> ? Doc : never;
 
-export function defineCollection<F extends Fields>(input: {
+/** A schema without relations. */
+export type NoRelations = Record<never, RelationDef>;
+
+/** The relations a schema declares, by name. */
+export type RelationsOf<S> =
+  S extends CollectionSchema<any, infer Rel>
+    ? Rel extends Record<string, RelationDef>
+      ? Rel
+      : NoRelations
+    : NoRelations;
+
+export function defineCollection<
+  F extends Fields,
+  const R extends Record<string, RelationDef<keyof F & string>> = NoRelations,
+>(input: {
   version?: number;
   fields: F;
   primaryKey: Exclude<StoredKeys<F>, OptionalKeys<F>> & string;
@@ -271,8 +309,26 @@ export function defineCollection<F extends Fields>(input: {
    * See {@link SearchSync}.
    */
   searchSync?: SearchSync;
-}): CollectionSchema<InferDoc<F>> {
-  const schema: CollectionSchema<InferDoc<F>> = {
+  /**
+   * Documents of other collections that reads can attach, looked up by primary key:
+   *
+   *   relations: {
+   *     labels: { from: 'labels', by: 'label_ids', many: true, where: { archived: false } },
+   *     owner: { from: 'users', by: 'owner_id' },
+   *   }
+   *   await tasks.find(query, { populate: ['labels', 'owner'] });
+   *
+   * A relation is never stored: writing a populated document stores it without them.
+   */
+  relations?: R;
+  /**
+   * `memory`: every document is also kept in memory, loaded when the database opens and kept
+   * current by every commit. Relations into this collection then cost no read, and `cached(key)`
+   * reads a document synchronously. For small collections only (labels, users, settings).
+   */
+  cache?: 'memory';
+}): CollectionSchema<InferDoc<F>, R> {
+  const schema: CollectionSchema<InferDoc<F>, R> = {
     version: input.version ?? 0,
     primaryKey: input.primaryKey,
     fields: Object.fromEntries(Object.entries(input.fields).map(([key, field]) => [key, field.def])),
@@ -286,5 +342,11 @@ export function defineCollection<F extends Fields>(input: {
   };
   if (input.search) schema.search = { ...input.search };
   if (input.searchSync) schema.searchSync = input.searchSync;
+  if (input.relations) {
+    schema.relations = Object.fromEntries(
+      Object.entries(input.relations).map(([name, relation]) => [name, { ...relation }])
+    ) as unknown as R;
+  }
+  if (input.cache) schema.cache = input.cache;
   return schema;
 }

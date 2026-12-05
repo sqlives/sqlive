@@ -238,6 +238,10 @@ export class TableDef {
   }[] = [];
   /** Fields derived from the document as it is read, stored nowhere. */
   private readonly derivedFields: { name: string; derive: (doc: any) => unknown }[] = [];
+  /** Relations a read can attach: never stored, so a write leaves them out. */
+  readonly relationNames: string[];
+  /** Per relation, what its `by` field holds in a document as reads return it. */
+  readonly relationKeyReaders = new Map<string, (doc: any) => unknown>();
   /** Full-text search, when the schema declares any. */
   readonly search?: SearchDef;
   /**
@@ -268,6 +272,16 @@ export class TableDef {
       }
     });
     this.integerKey = key.kind === 'int';
+    this.relationNames = Object.keys(schema.relations || {});
+    this.relationNames.forEach((name) => {
+      if (schema.fields[name]) fail(`relation ${name} has the name of a field`);
+      const field = schema.relations![name].by;
+      const by = schema.fields[field];
+      if (!by) fail(`relation ${name}: ${field} is not a field`);
+      // A computed field without inResult lives in its column only, so reads compute it again.
+      const compute = by.compute && !by.inResult ? by.compute : undefined;
+      this.relationKeyReaders.set(name, compute ? (doc) => compute(doc) : (doc) => doc?.[field]);
+    });
 
     // A computed field's function, given only its `deps` when it declares them.
     const computes = new Map<string, (doc: any) => unknown>();
@@ -1050,19 +1064,29 @@ export class TableDef {
       throw new SqliveError(`collection ${this.name}: document has no primary key ${this.primaryPath}`);
     }
     const strip =
-      this.resultFields.some(({ name }) => name in doc) || this.derivedFields.some(({ name }) => name in doc);
+      this.resultFields.some(({ name }) => name in doc) ||
+      this.derivedFields.some(({ name }) => name in doc) ||
+      this.relationNames.some((name) => name in doc);
     if (doc[this.primaryPath] === pk && !strip) return doc;
     const stored = { ...doc, [this.primaryPath]: pk };
     if (strip) {
       this.resultFields.forEach(({ name }) => delete stored[name]);
       this.derivedFields.forEach(({ name }) => delete stored[name]);
+      this.relationNames.forEach((name) => delete stored[name]);
     }
     return stored;
   }
 
-  /** Whether `field` reads back as part of the document but is never written: `inResult` or derived. */
+  /**
+   * Whether `field` reads back as part of the document but is never written: `inResult`, derived,
+   * or a relation.
+   */
   isResultField(field: string): boolean {
-    return this.resultFields.some(({ name }) => name === field) || this.isDerived(field);
+    return this.resultFields.some(({ name }) => name === field) || this.isDerived(field) || this.isRelation(field);
+  }
+
+  isRelation(field: string): boolean {
+    return this.relationNames.includes(field);
   }
 
   isDerived(field: string): boolean {
