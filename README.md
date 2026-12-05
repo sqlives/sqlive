@@ -146,7 +146,8 @@ const live = db
   attached documents are not attached in turn.
 - A live query keeps its relations current. A commit to a document the result refers to delivers
   new objects for the rows that show it, and only those; the query itself does not run again. A
-  commit that changes both the rows and the documents they refer to is delivered once.
+  commit that changes both the rows and the documents they refer to is delivered once. `throttleMs`
+  holds both kinds of change to the same window.
 - `cache: 'memory'` holds every document of a collection in memory, loaded when the database opens
   and kept current by every commit, including other tabs'. Relations into it cost no read, and
   `collection.cached(key)` / `cachedAll()` read it synchronously. For small collections.

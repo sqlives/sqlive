@@ -1,5 +1,6 @@
 import type { ChangeMap, SqlRow, SqlStatement, Stats } from './types';
 import type { CompiledQuery } from './query';
+import { Throttle } from './throttle';
 
 export type LiveQueryHost = {
   read(statement: SqlStatement): Promise<SqlRow[]>;
@@ -62,9 +63,7 @@ export class LiveQuery {
   /** A refresh came in while a run was in flight. */
   private stale = false;
   private emitted: any[] | undefined;
-  private throttleTimer: any;
-  private lastEmitAt = 0;
-  private trailing = false;
+  private readonly throttle: Throttle;
   /** Bumped whenever the result is replaced, so a verify can tell its answer went stale. */
   private revision = 0;
 
@@ -78,7 +77,9 @@ export class LiveQuery {
     private readonly options: LiveQueryOptions = {},
     /** Rows shown. `compiled.limit` is this plus the buffer. */
     private readonly visible: number | undefined = compiled.limit
-  ) {}
+  ) {
+    this.throttle = new Throttle(options.throttleMs, () => this.deliver());
+  }
 
   start() {
     this.host.stats.liveQueries++;
@@ -89,7 +90,7 @@ export class LiveQuery {
     if (this.destroyed) return;
     this.destroyed = true;
     this.host.stats.liveQueries--;
-    if (this.throttleTimer) clearTimeout(this.throttleTimer);
+    this.throttle.cancel();
   }
 
   /** Re-runs the query: something changed that no ChangeMap describes. */
@@ -244,43 +245,23 @@ export class LiveQuery {
   }
 
   private emit() {
-    const throttleMs = this.options.throttleMs;
-    if (!throttleMs) {
-      this.deliver();
-      return;
-    }
-    const now = Date.now();
-    const wait = this.lastEmitAt + throttleMs - now;
-    if (wait <= 0 && !this.throttleTimer) {
-      this.deliver();
-      return;
-    }
-    this.trailing = true;
-    if (!this.throttleTimer) {
-      this.throttleTimer = setTimeout(
-        () => {
-          this.throttleTimer = undefined;
-          if (this.trailing) this.deliver();
-        },
-        Math.max(wait, 0)
-      );
-    }
+    this.throttle.request();
   }
 
-  private deliver() {
-    this.trailing = false;
-    if (this.destroyed) return;
+  /** Hands the result to the observer, unless it is the one handed last. Returns whether it did. */
+  private deliver(): boolean {
+    if (this.destroyed) return false;
     const held = this.result;
     const result = this.visible !== undefined && held.length > this.visible ? held.slice(0, this.visible) : held;
     const previous = this.emitted;
-    if (previous && previous.length === result.length && previous.every((d, i) => d === result[i])) return;
+    if (previous && previous.length === result.length && previous.every((d, i) => d === result[i])) return false;
     this.emitted = result;
-    this.lastEmitAt = Date.now();
     this.host.stats.emissions++;
     try {
       this.observer(result);
     } catch (err) {
       this.onError?.(err);
     }
+    return true;
   }
 }

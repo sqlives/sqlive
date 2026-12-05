@@ -1,4 +1,5 @@
 import type { TableDef } from './table';
+import { Throttle } from './throttle';
 import type { ChangeMap } from './types';
 
 /**
@@ -110,6 +111,10 @@ type Entry = { doc: any; refs: any[] };
  *
  * The database tells sources' watchers about a commit before any live query hears of it, so a
  * commit that changes the result and the documents it refers to is delivered once, already right.
+ *
+ * With `throttleMs` it is the one place results are throttled (its live query runs without): a
+ * change of the result and a change of a document it refers to wait for the same window, and the
+ * work they need, reads included, runs once when it comes.
  */
 export class LivePopulator {
   private base: any[] | undefined;
@@ -127,12 +132,15 @@ export class LivePopulator {
   private referenced = new Map<ResolvedRelation, Set<string>>();
   private readonly unwatch: (() => void)[] = [];
   private stopped = false;
+  private readonly throttle: Throttle;
 
   constructor(
     private readonly relations: ResolvedRelation[],
     private readonly deliver: (docs: any[]) => void,
-    private readonly onError: (err: unknown) => void
+    private readonly onError: (err: unknown) => void,
+    throttleMs?: number
   ) {
+    this.throttle = new Throttle(throttleMs, () => this.resolve());
     for (const relation of relations) {
       if (!relation.source.inMemory) {
         this.caches.set(relation, new Map());
@@ -153,12 +161,13 @@ export class LivePopulator {
   onResult(docs: any[]) {
     if (this.stopped) return;
     this.base = docs;
-    this.resolve();
+    this.throttle.request();
   }
 
   stop() {
     if (this.stopped) return;
     this.stopped = true;
+    this.throttle.cancel();
     this.unwatch.forEach((unwatch) => unwatch());
   }
 
@@ -187,7 +196,7 @@ export class LivePopulator {
       for (const key of changes.keys()) if (keys.has(key)) return true;
       return false;
     });
-    if (reaches) this.resolve();
+    if (reaches) this.throttle.request();
   }
 
   private lookup(relation: ResolvedRelation, key: string): any {
@@ -207,17 +216,18 @@ export class LivePopulator {
     return missing;
   }
 
-  private resolve() {
-    if (this.stopped || !this.base) return;
+  /**
+   * Brings the delivered result up to date: reads the keys it lacks, then renders. Returns whether
+   * it delivered something or started a read, which is what a throttle window is opened by.
+   */
+  private resolve(): boolean {
+    if (this.stopped || !this.base) return false;
     if (this.fetching) {
       this.again = true;
-      return;
+      return false;
     }
     const missing = this.missing();
-    if (!missing.size) {
-      this.render();
-      return;
-    }
+    if (!missing.size) return this.render();
     this.fetching = true;
     const epoch = this.epoch;
     missing.forEach((keys, relation) => keys.forEach((key) => this.reading.get(relation)!.add(key)));
@@ -248,9 +258,10 @@ export class LivePopulator {
         }
       }
     );
+    return true;
   }
 
-  private render() {
+  private render(): boolean {
     const base = this.base!;
     const relations = this.relations;
     const entries = new Map<any, Entry>();
@@ -291,12 +302,13 @@ export class LivePopulator {
       const reading = this.reading.get(relation)!;
       for (const key of cache.keys()) if (!keep.has(key) && !reading.has(key)) cache.delete(key);
     }
-    if (!changed) return;
+    if (!changed) return false;
     this.emitted = docs;
     try {
       this.deliver(docs);
     } catch (err) {
       this.onError(err);
     }
+    return true;
   }
 }

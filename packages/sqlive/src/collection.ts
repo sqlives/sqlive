@@ -543,7 +543,9 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     const select = selectStatement(this.def, compiled);
     return new LiveHandle<Populated<Doc, Rel, P>>((onDocs, onError) => {
       if (this.host.onQuery) this.report('live', select, compiled);
-      const populator = relations.length ? new LivePopulator(relations, onDocs, onError) : undefined;
+      const populator = relations.length
+        ? new LivePopulator(relations, onDocs, onError, options?.throttleMs)
+        : undefined;
       const liveQuery = new LiveQuery(
         this.host,
         compiled,
@@ -551,7 +553,8 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
         this.def.primaryPath,
         populator ? (docs) => populator.onResult(docs) : onDocs,
         onError,
-        options,
+        // With relations, the populator throttles what reaches the listeners, whichever side changed.
+        populator ? { ...options, throttleMs: undefined } : options,
         visible
       );
       this.liveQueries.add(liveQuery);

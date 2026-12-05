@@ -325,6 +325,63 @@ describe('live populate from SQLite', () => {
   });
 });
 
+describe.each([
+  ['read from SQLite', 'labels', 'label_docs'],
+  ['held in memory', 'labelsInMemory', 'label_mem'],
+] as const)('live populate with throttleMs, labels %s', (_, relation, source) => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const openThrottled = async () => {
+    const opened = await open();
+    const live = watch<any>(opened.tasks.live({ sort: [{ at: 'asc' }] }, { populate: [relation], throttleMs: 150 }));
+    await settle();
+    return { ...opened, live, labelsOf: (docs: any[]) => docs.map((d) => names(d[relation])) };
+  };
+
+  it('holds label changes to the window, then delivers the last state once', async () => {
+    const { db, live, labelsOf } = await openThrottled();
+    for (const name of ['a', 'b', 'c']) await db.collection(source).patch(2, { name });
+    await wait(30);
+    expect(live.seen).toHaveLength(1);
+    await wait(200);
+    expect(live.seen).toHaveLength(2);
+    expect(labelsOf(live.last())[0]).toEqual(['c', 'bug']);
+  });
+
+  it('delivers a row change and a label change of the same window together', async () => {
+    const { db, tasks, live, labelsOf } = await openThrottled();
+    await tasks.patch(1, { label_ids: [2] });
+    await db.collection(source).patch(2, { name: 'guide' });
+    await wait(250);
+    expect(live.seen).toHaveLength(2);
+    expect(labelsOf(live.last())[0]).toEqual(['guide']);
+  });
+
+  it('delivers nothing once stopped, even with a window pending', async () => {
+    const { db, live } = await openThrottled();
+    await db.collection(source).patch(2, { name: 'guide' });
+    live.stop();
+    await wait(250);
+    expect(live.seen).toHaveLength(1);
+  });
+});
+
+describe('live populate from SQLite, throttled', () => {
+  it('reads the keys a burst of rows needs once, when the window ends', async () => {
+    const { tasks, driver } = await open();
+    const live = watch<any>(tasks.live({ sort: [{ at: 'asc' }] }, { populate: ['labels'], throttleMs: 150 }));
+    await settle();
+    const before = driver.readsOf('label_docs');
+    for (let i = 0; i < 5; i++) {
+      await tasks.upsert({ id: 10 + i, at: 10 + i, title: 'new', label_ids: [100 + i], owner_id: null });
+    }
+    expect(driver.readsOf('label_docs')).toBe(before);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(driver.readsOf('label_docs')).toBe(before + 1);
+    expect(live.seen).toHaveLength(2);
+    live.stop();
+  });
+});
+
 describe('schema checks', () => {
   const task = (relations: any, fields: any = taskFields) =>
     defineCollection({ fields, primaryKey: 'id' as never, relations });
