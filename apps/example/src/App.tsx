@@ -2,8 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Query } from 'sqlive';
 import {
   buildTaskSelector,
+  catalogOf,
+  COMMENT_POPULATE,
   COMMENT_SORT,
   DEFAULT_LOAD,
+  DEFAULT_PROJECT_ID,
   LOADS,
   markTaskEmission,
   ME,
@@ -12,7 +15,17 @@ import {
   Simulator,
   simHooks,
 } from '@sqlive/bench';
-import type { Comment, LoadConfig, Task, TaskFilters } from '@sqlive/bench';
+import type {
+  Comment,
+  CommentRow,
+  Label,
+  LoadConfig,
+  Milestone,
+  Project,
+  TaskFilters,
+  TaskRow,
+  User,
+} from '@sqlive/bench';
 import { RANGE_DEBOUNCE_MS, useLiveQuery, useTaskWindow } from '@sqlive/bench/react';
 import type { WindowMode } from '@sqlive/bench/react';
 import type { OpenedDB } from './db';
@@ -33,6 +46,25 @@ const openTimings = ({ driver, openMs }: OpenedDB) => {
     : `opened in ${openMs.toFixed(0)} ms`;
 };
 
+/** The project last open, per browser: a convenience, so a failed read just opens the default. */
+const PROJECT_KEY = 'sqlive-example:project';
+const savedProject = () => {
+  try {
+    return Number(localStorage.getItem(PROJECT_KEY)) || DEFAULT_PROJECT_ID;
+  } catch {
+    return DEFAULT_PROJECT_ID;
+  }
+};
+const saveProject = (id: number) => {
+  try {
+    localStorage.setItem(PROJECT_KEY, String(id));
+  } catch {
+    // Storage blocked: the choice lasts until the page closes.
+  }
+};
+
+const PROJECT_LIST: Query<Project> = { sort: [{ id: 'asc' }] };
+
 const num = (v: string, fallback: number) => {
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
@@ -40,6 +72,7 @@ const num = (v: string, fallback: number) => {
 
 export function App({ opened }: { opened: OpenedDB }) {
   const { db, driver } = opened;
+  const [projectId, setProjectId] = useState(savedProject);
   const [selectedId, setSelectedId] = useState<number>();
   const [filters, setFilters] = useState<TaskFilters>({});
   const [searchText, setSearchText] = useState('');
@@ -78,6 +111,41 @@ export function App({ opened }: { opened: OpenedDB }) {
       ),
     [db]
   );
+  // Before any effect reads it: the loads and the counts are of the open project.
+  sim.projectId = projectId;
+
+  /**
+   * Opening another project is opening another workspace: its own list, filters, members, labels
+   * and search. Nothing of the previous one stays selected.
+   */
+  const openProject = useCallback(
+    (id: number) => {
+      saveProject(id);
+      setProjectId(id);
+      sim.setProject(id);
+      setFilters({});
+      setSelectedId(undefined);
+      setSearchText('');
+    },
+    [sim]
+  );
+
+  // The projects and what the open one is made of. Small collections held in memory, except the
+  // milestones, which a live query reads once and then follows from the writes.
+  const catalog = useMemo(() => catalogOf(projectId), [projectId]);
+  const { docs: projects } = useLiveQuery<Project>(sim.projects, PROJECT_LIST);
+  const ofProject = useMemo(
+    () => ({
+      labels: { selector: { project_id: projectId, archived: false }, sort: [{ id: 'asc' as const }] },
+      milestones: { selector: { project_id: projectId }, sort: [{ id: 'asc' as const }] },
+      members: { selector: { project_ids: { $in: [projectId] } }, sort: [{ id: 'asc' as const }] },
+    }),
+    [projectId]
+  );
+  const { docs: labels } = useLiveQuery<Label>(sim.labels, ofProject.labels);
+  const { docs: milestones } = useLiveQuery<Milestone>(sim.milestones, ofProject.milestones);
+  const { docs: members } = useLiveQuery<User>(sim.users, ofProject.members);
+  const project = projects.find((p) => p.id === projectId);
 
   const addLog = useCallback((line: string) => {
     setLog((prev) => [`${new Date().toLocaleTimeString()}  ${line}`, ...prev].slice(0, 30));
@@ -87,9 +155,10 @@ export function App({ opened }: { opened: OpenedDB }) {
     // Console access for ad-hoc measurements: __bench.db.stats, __bench.sim.tasks.find(...)
     (window as any).__bench = { db, driver, sim, metrics };
     sim.onChange = () => forceRender((n) => n + 1);
-    void sim
-      .restore()
-      .then(() => addLog(`Database open: ${sim.taskCount.toLocaleString()} tasks found · ${openTimings(opened)}`));
+    void sim.restore().then(() => {
+      addLog(`Database open: ${sim.totalTasks.toLocaleString()} tasks found · ${openTimings(opened)}`);
+      forceRender((n) => n + 1);
+    });
     return () => sim.stopAll();
   }, [sim, addLog]);
 
@@ -105,11 +174,16 @@ export function App({ opened }: { opened: OpenedDB }) {
   const refreshCounts = useCallback(async () => {
     setCounts('…');
     const t = performance.now();
-    const [i, m] = await Promise.all([sim.tasks.count(), sim.comments.count()]);
+    const [p, i, m] = await Promise.all([
+      sim.tasks.count({ selector: { project_id: projectId } }),
+      sim.tasks.count(),
+      sim.comments.count(),
+    ]);
     setCounts(
-      `${i.toLocaleString()} tasks · ${m.toLocaleString()} comments (${(performance.now() - t).toFixed(0)} ms)`
+      `${p.toLocaleString()} in this project · ${i.toLocaleString()} tasks · ${m.toLocaleString()} comments ` +
+        `(${(performance.now() - t).toFixed(0)} ms)`
     );
-  }, [sim]);
+  }, [sim, projectId]);
 
   // Deferred: the worker runs one request at a time, and an 0.8 s COUNT queued at mount would hold
   // back the list's first result.
@@ -122,7 +196,7 @@ export function App({ opened }: { opened: OpenedDB }) {
     uiOptions.flash = flash;
   }, [flash]);
 
-  const taskSelector = useMemo(() => buildTaskSelector(filters), [filters]);
+  const taskSelector = useMemo(() => buildTaskSelector(projectId, filters), [projectId, filters]);
   useEffect(() => setCommentPages(1), [selectedId]);
 
   // Matching rows in the whole table, capped, counted once per filter change. Skipped while filters
@@ -146,9 +220,9 @@ export function App({ opened }: { opened: OpenedDB }) {
   // Switches to a random filter combination every 500 ms: subscribe/unsubscribe cost under load.
   useEffect(() => {
     if (!filterChurn) return;
-    const timer = setInterval(() => setFilters(randomFilters()), 500);
+    const timer = setInterval(() => setFilters(randomFilters(catalog)), 500);
     return () => clearInterval(timer);
-  }, [filterChurn]);
+  }, [filterChurn, catalog]);
 
   const taskWindow = useTaskWindow({
     sim,
@@ -166,7 +240,7 @@ export function App({ opened }: { opened: OpenedDB }) {
       },
       onEmit: (docs) => {
         markTaskEmission();
-        visibleIds.current = (docs as Task[]).map((d) => d.id);
+        visibleIds.current = (docs as TaskRow[]).map((d) => d.id);
       },
     },
   });
@@ -185,9 +259,10 @@ export function App({ opened }: { opened: OpenedDB }) {
     docs: comments,
     error: commentError,
     loading: commentLoading,
-  } = useLiveQuery<Comment>(sim.comments, commentQuery, {
+  } = useLiveQuery<CommentRow>(sim.comments, commentQuery, {
     throttleMs,
     verify,
+    populate: COMMENT_POPULATE,
     enabled: selectedId !== undefined && showComments,
     onEmit: () => metrics.emissions.comment++,
     onFirstResult: (ms) => {
@@ -246,6 +321,26 @@ export function App({ opened }: { opened: OpenedDB }) {
             DevTools ↗
           </a>
         </h1>
+        <section>
+          <div className="section-title">Project</div>
+          {projects.length ? (
+            <div className="projects">
+              {projects.map((p) => (
+                <button
+                  key={p.id}
+                  className={`project-btn${p.id === projectId ? ' active' : ''}`}
+                  onClick={() => p.id !== projectId && openProject(p.id)}
+                >
+                  <span className="project-dot" style={{ background: p.color }} />
+                  {p.name}
+                  <span className="count">{sim.taskCountOf(p.id).toLocaleString()} tasks</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="hint">No projects yet: “Clear & seed” creates them.</div>
+          )}
+        </section>
         <section>
           <div className="section-title">Data</div>
           <div className="grid3">
@@ -450,6 +545,10 @@ export function App({ opened }: { opened: OpenedDB }) {
           selector={taskSelector}
           matchCount={matchCount}
           firstResultMs={firstResultMs}
+          catalog={catalog}
+          labels={labels}
+          milestones={milestones}
+          members={members}
         />
         {taskError && <div className="error">{taskError}</div>}
         {searching ? (
@@ -459,6 +558,7 @@ export function App({ opened }: { opened: OpenedDB }) {
             tasks={sim.tasks}
             comments={sim.comments}
             selector={taskSelector}
+            projectId={projectId}
             selectedId={selectedId}
             onSelect={onSelect}
           />
@@ -488,7 +588,8 @@ export function App({ opened }: { opened: OpenedDB }) {
         <div className="chat-header">
           {selected ? (
             <>
-              <b>{selected.title}</b> · #{selected.id} · {comments.length} comments (limit {commentQuery.limit})
+              <b>{selected.title}</b> · {project?.name} #{selected.id} · {comments.length} comments (limit{' '}
+              {commentQuery.limit})
             </>
           ) : selectedId !== undefined ? (
             <>#{selectedId} (no longer in the current page)</>

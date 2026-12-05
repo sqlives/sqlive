@@ -1,8 +1,8 @@
 import React, { memo } from 'react';
 import { Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
-import type { Collection, SearchHit, Selector, TextRange } from 'sqlive';
+import type { SearchHit, Selector, TextRange } from 'sqlive';
 import { markParts } from '@sqlive/bench';
-import type { Comment, Task } from '@sqlive/bench';
+import type { Comment, CommentCollection, Task, TaskCollection, TaskRow } from '@sqlive/bench';
 import { SEARCH_LIMIT, useSearch } from '@sqlive/bench/react';
 import type { SearchOrder } from '@sqlive/bench/react';
 import { colors, mono } from '../ui';
@@ -22,7 +22,7 @@ const Marked = ({ text, ranges, length }: { text: string; ranges?: TextRange[]; 
   </>
 );
 
-type Row = { kind: 'task'; hit: SearchHit<Task> } | { kind: 'group'; hit: SearchHit<Comment>; task?: Task };
+type Row = { kind: 'task'; hit: SearchHit<Task> } | { kind: 'group'; hit: SearchHit<Comment>; task?: TaskRow };
 
 const HitRow = memo(function HitRow({
   row,
@@ -76,18 +76,20 @@ export function SearchResults({
   tasks,
   comments,
   selector,
+  projectId,
   selectedId,
   onSelect,
 }: {
   text: string;
   order: SearchOrder;
-  tasks: Collection<Task>;
-  comments: Collection<Comment>;
+  tasks: TaskCollection;
+  comments: CommentCollection;
   selector: Selector<Task>;
+  projectId: number;
   selectedId?: number;
   onSelect: (id: number) => void;
 }) {
-  const { results, error, stale } = useSearch({ text, order, tasks, comments, selector });
+  const { results, error, stale } = useSearch({ text, order, tasks, comments, selector, projectId });
   if (error) return <Text style={s.error}>{error}</Text>;
   if (!results) return <Text style={s.empty}>Searching…</Text>;
   const sections = [

@@ -1,48 +1,186 @@
 import { defineCollection, t } from 'sqlive';
-import type { DocOf, IndexDef, SearchField } from 'sqlive';
+import type { Collection, DocOf, IndexDef, Populated, RelatedDocs, SearchField } from 'sqlive';
 
 /**
- * The bench dataset: an issue tracker. Tasks are listed by latest activity and filtered every way a
- * real list is — an equality on an indexed column, an IN over several values, a nullable reference,
- * and arrays of ids. A new comment moves its task to the top of the list.
+ * The bench dataset: an issue tracker with several projects. A project is a workspace of its own:
+ * its members, labels, milestones and tasks. Projects, users, labels and milestones are collections
+ * of their own; a task holds their ids only and reads them through relations (`populate`), so a
+ * renamed label shows on every task that has it without a write to those tasks.
+ *
+ * Tasks are listed by latest activity and filtered every way a real list is: an equality on an
+ * indexed column, an IN over several values, a nullable reference, and arrays of ids. A new
+ * comment moves its task to the top of the list.
  */
-export const PROJECT_ID = 1;
-
-export type Named = { id: number; name: string };
+export const DEFAULT_PROJECT_ID = 1;
 
 export const STATUSES = ['open', 'in_progress', 'review', 'done'] as const;
 export type Status = (typeof STATUSES)[number];
 export const PRIORITIES = [0, 1, 2, 3] as const;
 export const PRIORITY_NAMES = ['low', 'normal', 'high', 'urgent'];
 
-export const USERS: Named[] = [
-  { id: 1, name: 'Ada' },
-  { id: 2, name: 'Linus' },
-  { id: 3, name: 'Grace' },
-  { id: 4, name: 'Ken' },
-  { id: 5, name: 'Barbara' },
-  { id: 6, name: 'Dennis' },
+export const COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6', '#64748b'];
+
+/**
+ * The tasks of project `p` have the ids `(p - 1) * TASK_ID_SPAN + 1` onwards, dense: the simulator
+ * finds how many a project has by reading one row by rowid, and picks tasks of the project open in
+ * the app without asking the database.
+ */
+export const TASK_ID_SPAN = 10_000_000;
+export const taskIdOf = (projectId: number, n: number) => (projectId - 1) * TASK_ID_SPAN + n;
+export const projectOfTask = (taskId: number) => Math.floor((taskId - 1) / TASK_ID_SPAN) + 1;
+
+type ProjectSeed = {
+  id: number;
+  name: string;
+  color: string;
+  /** Its part of the seeded tasks. */
+  share: number;
+  /** User ids. The first user ("me") is a member of every project. */
+  members: number[];
+  labels: string[];
+  milestones: string[];
+};
+
+/** What a fresh database starts with. Names can change afterwards: the database has the current ones. */
+export const PROJECT_SEEDS: ProjectSeed[] = [
+  {
+    id: 1,
+    name: 'Atlas',
+    color: '#3b82f6',
+    share: 0.55,
+    members: [1, 2, 3, 4, 5, 6],
+    labels: ['bug', 'feature', 'docs', 'perf', 'security', 'ux', 'infra', 'wontfix'],
+    milestones: ['v1.0', 'v1.1', 'v2.0', 'backlog'],
+  },
+  {
+    id: 2,
+    name: 'Beacon',
+    color: '#10b981',
+    share: 0.25,
+    members: [1, 7, 8, 9, 3],
+    labels: ['bug', 'feature', 'design', 'mobile', 'api'],
+    milestones: ['Sprint 1', 'Sprint 2', 'Sprint 3'],
+  },
+  {
+    id: 3,
+    name: 'Comet',
+    color: '#f59e0b',
+    share: 0.15,
+    members: [1, 10, 11, 12, 2, 4, 5],
+    labels: ['bug', 'feature', 'docs', 'billing', 'i18n', 'analytics', 'onboarding', 'support', 'legal', 'ops'],
+    milestones: ['Q1', 'Q2', 'Q3', 'Q4', 'someday'],
+  },
+  {
+    id: 4,
+    name: 'Delta',
+    color: '#ef4444',
+    share: 0.05,
+    members: [1, 6, 12],
+    labels: ['bug', 'idea', 'blocked'],
+    milestones: ['MVP'],
+  },
 ];
 
-export const MILESTONES: Named[] = [
-  { id: 1, name: 'v1.0' },
-  { id: 2, name: 'v1.1' },
-  { id: 3, name: 'v2.0' },
-  { id: 4, name: 'backlog' },
+export const USER_NAMES = [
+  'Ada',
+  'Linus',
+  'Grace',
+  'Ken',
+  'Barbara',
+  'Dennis',
+  'Margaret',
+  'Alan',
+  'Edsger',
+  'Frances',
+  'Donald',
+  'Radia',
 ];
 
-export const LABELS: Named[] = [
-  { id: 1, name: 'bug' },
-  { id: 2, name: 'feature' },
-  { id: 3, name: 'docs' },
-  { id: 4, name: 'perf' },
-  { id: 5, name: 'security' },
-  { id: 6, name: 'ux' },
-  { id: 7, name: 'infra' },
-  { id: 8, name: 'wontfix' },
-];
+/** "Me" for the `mine` filter and for the comments shown as sent. */
+export const ME = 1;
 
-export const nameOf = (list: Named[], id: number | null | undefined) => list.find((item) => item.id === id)?.name;
+/** Labels and milestones are numbered within their project: project 2's first label is 201. */
+const localId = (projectId: number, index: number) => projectId * 100 + index + 1;
+
+/** The ids of a project's members, labels and milestones, as seeded. Filters and presets pick from them. */
+export type ProjectCatalog = { projectId: number; members: number[]; labels: number[]; milestones: number[] };
+
+const seedOf = (projectId: number) => PROJECT_SEEDS.find((p) => p.id === projectId) ?? PROJECT_SEEDS[0];
+
+export const catalogOf = (projectId: number): ProjectCatalog => {
+  const seed = seedOf(projectId);
+  return {
+    projectId: seed.id,
+    members: seed.members,
+    labels: seed.labels.map((_, i) => localId(seed.id, i)),
+    milestones: seed.milestones.map((_, i) => localId(seed.id, i)),
+  };
+};
+
+const CATALOGS = new Map(PROJECT_SEEDS.map((seed) => [seed.id, catalogOf(seed.id)]));
+const catalogOfTask = (taskId: number) => CATALOGS.get(projectOfTask(taskId)) ?? CATALOGS.get(DEFAULT_PROJECT_ID)!;
+
+/** A label's name as seeded, for the simulator's renames. */
+export const seededLabelName = (labelId: number) =>
+  seedOf(Math.floor(labelId / 100)).labels[(labelId % 100) - 1] ?? `label ${labelId}`;
+export const seededUserName = (userId: number) => USER_NAMES[userId - 1] ?? `user ${userId}`;
+
+/** Everything but tasks and comments, for a fresh database. */
+export const seedCatalog = () => ({
+  projects: PROJECT_SEEDS.map(({ id, name, color }): Project => ({ id, name, color })),
+  users: USER_NAMES.map((name, i): User => ({
+    id: i + 1,
+    name,
+    project_ids: PROJECT_SEEDS.filter((p) => p.members.includes(i + 1)).map((p) => p.id),
+  })),
+  labels: PROJECT_SEEDS.flatMap((p) =>
+    p.labels.map((name, i): Label => ({
+      id: localId(p.id, i),
+      project_id: p.id,
+      name,
+      color: COLORS[i % COLORS.length],
+      archived: false,
+    }))
+  ),
+  milestones: PROJECT_SEEDS.flatMap((p) =>
+    p.milestones.map((name, i): Milestone => ({ id: localId(p.id, i), project_id: p.id, name }))
+  ),
+});
+
+/** Few and small: held in memory (`cache: 'memory'`), so populating them reads nothing. */
+export const projectSchema = defineCollection({
+  fields: { id: t.int(), name: t.string(), color: t.string() },
+  primaryKey: 'id',
+  cache: 'memory',
+});
+export type Project = DocOf<typeof projectSchema>;
+
+export const userSchema = defineCollection({
+  fields: { id: t.int(), name: t.string(), project_ids: t.array(t.int()) },
+  primaryKey: 'id',
+  indexes: [{ path: 'project_ids', multi: true }],
+  cache: 'memory',
+});
+export type User = DocOf<typeof userSchema>;
+
+export const labelSchema = defineCollection({
+  fields: { id: t.int(), project_id: t.int(), name: t.string(), color: t.string(), archived: t.boolean() },
+  primaryKey: 'id',
+  indexes: [['project_id']],
+  cache: 'memory',
+});
+export type Label = DocOf<typeof labelSchema>;
+
+/**
+ * Not in memory, unlike the others: a live task list keeps the milestones its rows refer to and
+ * reads only the ones it has not seen.
+ */
+export const milestoneSchema = defineCollection({
+  fields: { id: t.int(), project_id: t.int(), name: t.string() },
+  primaryKey: 'id',
+  indexes: [['project_id']],
+});
+export type Milestone = DocOf<typeof milestoneSchema>;
 
 const LIST = ['project_id', 'archived', 'updated_at'];
 
@@ -99,26 +237,57 @@ export const taskSchemaWith = (indexes: IndexSet, { search = true }: SchemaOptio
     primaryKey: 'id',
     indexes: TASK_INDEXES[indexes],
     ...(search ? { search: TASK_SEARCH } : {}),
+    relations: {
+      assignee: { from: 'users', by: 'assignee_id' },
+      watchers: { from: 'users', by: 'watcher_ids', many: true },
+      milestone: { from: 'milestones', by: 'milestone_id' },
+      // An archived label is still in `label_ids` (filters keep working), but no longer shown.
+      labels: { from: 'labels', by: 'label_ids', many: true, where: { archived: false } },
+    },
   });
 export const taskSchema = taskSchemaWith('full');
 export type Task = DocOf<typeof taskSchema>;
 
+/** `project_id` is the task's, kept on the comment so a search of comments stays within a project. */
 export const commentSchemaWith = ({ search = true }: SchemaOptions = {}) =>
   defineCollection({
-    fields: { id: t.int(), task_id: t.int(), created_at: t.int(), author_id: t.int(), body: t.string() },
+    fields: {
+      id: t.int(),
+      task_id: t.int(),
+      project_id: t.int(),
+      created_at: t.int(),
+      author_id: t.int(),
+      body: t.string(),
+    },
     primaryKey: 'id',
     indexes: [['task_id', 'created_at']],
     ...(search ? { search: COMMENT_SEARCH } : {}),
+    relations: { author: { from: 'users', by: 'author_id' } },
   });
 export const commentSchema = commentSchemaWith();
 export type Comment = DocOf<typeof commentSchema>;
 
 export const collectionsWith = (indexes: IndexSet, options: SchemaOptions = {}) => ({
+  projects: projectSchema,
+  users: userSchema,
+  labels: labelSchema,
+  milestones: milestoneSchema,
   tasks: taskSchemaWith(indexes, options),
   comments: commentSchemaWith(options),
 });
 export const collections = collectionsWith('full');
 export type Collections = typeof collections;
+
+export type TaskRelations = RelatedDocs<Collections, Collections['tasks']>;
+export type CommentRelations = RelatedDocs<Collections, Collections['comments']>;
+export type TaskCollection = Collection<Task, TaskRelations>;
+export type CommentCollection = Collection<Comment, CommentRelations>;
+
+/** What a task row shows besides the task itself. */
+export const TASK_POPULATE = ['assignee', 'milestone', 'labels'] as const;
+export type TaskRow = Populated<Task, TaskRelations, (typeof TASK_POPULATE)[number]>;
+export const COMMENT_POPULATE = ['author'] as const;
+export type CommentRow = Populated<Comment, CommentRelations, (typeof COMMENT_POPULATE)[number]>;
 
 /** Latest activity first. The primary key breaks ties, so the order is total. */
 export const TASK_SORT = [{ updated_at: 'desc' as const }];
@@ -398,10 +567,12 @@ export class Generator {
     return locale.title(this.pick(locale.verbs), this.pick(locale.nouns));
   }
 
+  /** Task `id` of the project its id belongs to, with members, labels and milestones of that project. */
   task(id: number, updatedAt: number): Task {
+    const catalog = catalogOfTask(id);
     return {
       id,
-      project_id: PROJECT_ID,
+      project_id: catalog.projectId,
       archived: false,
       updated_at: updatedAt,
       title: this.title(id),
@@ -420,10 +591,10 @@ export class Generator {
       ]),
       priority: this.pick([0, 1, 1, 1, 2, 2, 3]),
       unread: this.chance(0.4),
-      assignee_id: this.chance(0.7) ? this.pick(USERS).id : null,
-      milestone_id: this.chance(0.75) ? this.pick(MILESTONES).id : null,
-      label_ids: LABELS.filter(() => this.chance(0.15)).map((label) => label.id),
-      watcher_ids: USERS.filter(() => this.chance(0.1)).map((user) => user.id),
+      assignee_id: this.chance(0.7) ? this.pick(catalog.members) : null,
+      milestone_id: this.chance(0.75) ? this.pick(catalog.milestones) : null,
+      label_ids: catalog.labels.filter(() => this.chance(0.15)),
+      watcher_ids: catalog.members.filter(() => this.chance(0.1)),
       comment_count: 0,
       last_comment: this.remark(id),
     };
@@ -431,11 +602,13 @@ export class Generator {
 
   comment(taskId: number, createdAt: number, body = this.remark(taskId)): Comment {
     const id = this.commentSeq++;
+    const catalog = catalogOfTask(taskId);
     return {
       id,
       task_id: taskId,
+      project_id: catalog.projectId,
       created_at: createdAt,
-      author_id: this.pick(USERS).id,
+      author_id: this.pick(catalog.members),
       body,
     };
   }

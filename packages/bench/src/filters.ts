@@ -1,5 +1,5 @@
-import { LABELS, MILESTONES, PROJECT_ID, STATUSES, USERS } from './data';
-import type { Status } from './data';
+import { ME, STATUSES } from './data';
+import type { ProjectCatalog, Status } from './data';
 
 export type TaskFilters = {
   /** One indexed column, one or several values. */
@@ -18,11 +18,9 @@ export type TaskFilters = {
   me?: number;
 };
 
-/** "Me" for the `mine` filter. */
-export const ME = USERS[0].id;
-
-export const buildTaskSelector = (filters: TaskFilters): any => {
-  const selector: any = { project_id: PROJECT_ID, archived: { $eq: !!filters.archived } };
+/** The tasks of one project that match `filters`. Every list and search is within one project. */
+export const buildTaskSelector = (projectId: number, filters: TaskFilters): any => {
+  const selector: any = { project_id: projectId, archived: { $eq: !!filters.archived } };
   if (filters.statuses?.length) {
     selector.status = filters.statuses.length === 1 ? filters.statuses[0] : { $in: filters.statuses };
   }
@@ -46,43 +44,67 @@ export const buildTaskSelector = (filters: TaskFilters): any => {
   return selector;
 };
 
-export const FILTER_PRESETS: { key: string; label: string; filters: TaskFilters }[] = [
-  { key: 'none', label: 'No filter', filters: {} },
-  { key: 'status', label: 'One value: status = open', filters: { statuses: ['open'] } },
-  { key: 'status-in', label: 'IN: status in review, in_progress', filters: { statuses: ['review', 'in_progress'] } },
-  { key: 'label', label: 'Array: label = bug', filters: { labels: [1] } },
-  { key: 'labels', label: 'Array: any of 3 labels', filters: { labels: [1, 2, 3] } },
+/** The items of `list` at these positions, skipping the ones a small project does not have. */
+const at = (list: number[], ...positions: number[]) => positions.filter((i) => i < list.length).map((i) => list[i]);
+
+export type FilterPreset = { key: string; label: string; filters: (catalog: ProjectCatalog) => TaskFilters };
+
+/**
+ * Presets pick labels, milestones and members by their place in the project (its first label, its
+ * second milestone), so each preset means the same on every project.
+ */
+export const FILTER_PRESETS: FilterPreset[] = [
+  { key: 'none', label: 'No filter', filters: () => ({}) },
+  { key: 'status', label: 'One value: status = open', filters: () => ({ statuses: ['open'] }) },
+  {
+    key: 'status-in',
+    label: 'IN: status in review, in_progress',
+    filters: () => ({ statuses: ['review', 'in_progress'] }),
+  },
+  { key: 'label', label: 'Array: the first label', filters: (c) => ({ labels: at(c.labels, 0) }) },
+  { key: 'labels', label: 'Array: any of 3 labels', filters: (c) => ({ labels: at(c.labels, 0, 1, 2) }) },
   {
     key: 'and',
     label: 'Label + milestone + assignee',
-    filters: { labels: [1], milestones: [2], assignees: [1] },
+    filters: (c) => ({ labels: at(c.labels, 0), milestones: at(c.milestones, 1), assignees: at(c.members, 0) }),
   },
   {
     key: 'and-many',
     label: 'Many labels, milestones, assignees',
-    filters: { labels: [1, 2, 3], milestones: [2, 3], assignees: [1, 2] },
+    filters: (c) => ({
+      labels: at(c.labels, 0, 1, 2),
+      milestones: at(c.milestones, 1, 2),
+      assignees: at(c.members, 0, 1),
+    }),
   },
   {
     key: 'mine',
     label: 'Mine or unassigned, unread',
-    filters: { ownership: ['mine', 'unassigned'], unreadOnly: true, me: ME },
+    filters: () => ({ ownership: ['mine', 'unassigned'], unreadOnly: true, me: ME }),
   },
   {
     key: 'heavy',
     label: 'Everything at once',
-    filters: {
-      labels: [1, 2, 3],
-      milestones: [1, 2, 3],
-      assignees: [1, 2, 3],
-      watchers: [1, 2, 3, 4],
+    filters: (c) => ({
+      labels: at(c.labels, 0, 1, 2),
+      milestones: at(c.milestones, 0, 1, 2),
+      assignees: at(c.members, 0, 1, 2),
+      watchers: at(c.members, 0, 1, 2, 3),
       statuses: ['open', 'in_progress'],
       priorities: [1, 2, 3],
-    },
+    }),
   },
   {
     key: 'rare',
     label: 'Rare: common parts, tiny intersection',
-    filters: { labels: [5], watchers: [6], milestones: [4], assignees: [4], statuses: ['review'], priorities: [3] },
+    filters: (c) => ({
+      labels: at(c.labels, 4),
+      watchers: at(c.members, 5),
+      milestones: at(c.milestones, 3),
+      assignees: at(c.members, 3),
+      statuses: ['review'],
+      priorities: [3],
+    }),
   },
 ];
 
@@ -104,22 +126,13 @@ export const activeFilterCount = (filters: TaskFilters) =>
   (filters.unreadOnly ? 1 : 0) +
   (filters.archived ? 1 : 0);
 
-/** A random combination, for switching filters under load. */
-export const randomFilters = (): TaskFilters => {
+/** A random combination within a project, for switching filters under load. */
+export const randomFilters = (catalog: ProjectCatalog): TaskFilters => {
   const some = <T>(items: readonly T[], p: number) => items.filter(() => Math.random() < p);
   const filters: TaskFilters = {
-    labels: some(
-      LABELS.map((l) => l.id),
-      0.25
-    ),
-    milestones: some(
-      MILESTONES.map((m) => m.id),
-      0.25
-    ),
-    assignees: some(
-      USERS.map((u) => u.id),
-      0.2
-    ),
+    labels: some(catalog.labels, 0.25),
+    milestones: some(catalog.milestones, 0.25),
+    assignees: some(catalog.members, 0.2),
     statuses: some(STATUSES, 0.2),
     unreadOnly: Math.random() < 0.2,
   };

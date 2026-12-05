@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   buildTaskSelector,
+  catalogOf,
   createMetricsSampler,
+  DEFAULT_PROJECT_ID,
   DEFAULT_LOAD,
   markTaskEmission,
   metrics,
@@ -14,8 +16,18 @@ import {
   sizeSummary,
   startFrameMonitor,
 } from '@sqlive/bench';
-import type { LoadConfig, MetricGroup, SizeDetail, Task, TaskFilters } from '@sqlive/bench';
-import { RANGE_DEBOUNCE_MS, useTaskWindow } from '@sqlive/bench/react';
+import type {
+  Label,
+  LoadConfig,
+  MetricGroup,
+  Milestone,
+  Project,
+  SizeDetail,
+  TaskFilters,
+  TaskRow,
+  User,
+} from '@sqlive/bench';
+import { RANGE_DEBOUNCE_MS, useLiveQuery, useTaskWindow } from '@sqlive/bench/react';
 import type { SearchOrder } from '@sqlive/bench/react';
 import type { Mode, PlaygroundDB } from '../device';
 import { colors, mono } from '../ui';
@@ -93,6 +105,34 @@ export function Playground({
       ),
     [db]
   );
+  const [projectId, setProjectId] = useState(DEFAULT_PROJECT_ID);
+  sim.projectId = projectId;
+
+  /** Another project is another workspace: its own list, filters, members and labels. */
+  const openProject = useCallback(
+    (id: number) => {
+      setProjectId(id);
+      sim.setProject(id);
+      setFilters({});
+      setSelectedId(undefined);
+      setSearchText('');
+    },
+    [sim]
+  );
+  const catalog = useMemo(() => catalogOf(projectId), [projectId]);
+  const ofProject = useMemo(
+    () => ({
+      projects: { sort: [{ id: 'asc' as const }] },
+      labels: { selector: { project_id: projectId, archived: false }, sort: [{ id: 'asc' as const }] },
+      milestones: { selector: { project_id: projectId }, sort: [{ id: 'asc' as const }] },
+      members: { selector: { project_ids: { $in: [projectId] } }, sort: [{ id: 'asc' as const }] },
+    }),
+    [projectId]
+  );
+  const { docs: projects } = useLiveQuery<Project>(sim.projects, ofProject.projects);
+  const { docs: labels } = useLiveQuery<Label>(sim.labels, ofProject.labels);
+  const { docs: milestones } = useLiveQuery<Milestone>(sim.milestones, ofProject.milestones);
+  const { docs: members } = useLiveQuery<User>(sim.users, ofProject.members);
 
   const addLog = useCallback((line: string) => {
     setLog((prev) => [`${new Date().toLocaleTimeString()}  ${line}`, ...prev].slice(0, 30));
@@ -104,7 +144,7 @@ export function Playground({
     void sim
       .restore()
       .then(() =>
-        addLog(`Database open (${mode}): ${sim.taskCount.toLocaleString()} tasks found · ${openMs.toFixed(0)} ms`)
+        addLog(`Database open (${mode}): ${sim.totalTasks.toLocaleString()} tasks found · ${openMs.toFixed(0)} ms`)
       );
     return () => sim.stopAll();
   }, [sim, addLog, mode, openMs]);
@@ -120,11 +160,16 @@ export function Playground({
   const refreshCounts = useCallback(async () => {
     setCounts('…');
     const t = performance.now();
-    const [i, m] = await Promise.all([sim.tasks.count(), sim.comments.count()]);
+    const [p, i, m] = await Promise.all([
+      sim.tasks.count({ selector: { project_id: projectId } }),
+      sim.tasks.count(),
+      sim.comments.count(),
+    ]);
     setCounts(
-      `${i.toLocaleString()} tasks · ${m.toLocaleString()} comments (${(performance.now() - t).toFixed(0)} ms)`
+      `${p.toLocaleString()} in project · ${i.toLocaleString()} tasks · ${m.toLocaleString()} comments ` +
+        `(${(performance.now() - t).toFixed(0)} ms)`
     );
-  }, [sim]);
+  }, [sim, projectId]);
 
   useEffect(() => {
     const timer = setTimeout(() => void refreshCounts(), 2000);
@@ -168,7 +213,7 @@ export function Playground({
     uiOptions.flash = view.flash;
   }, [view.flash]);
 
-  const taskSelector = useMemo(() => buildTaskSelector(filters), [filters]);
+  const taskSelector = useMemo(() => buildTaskSelector(projectId, filters), [projectId, filters]);
 
   useEffect(() => {
     if (view.filterChurn) {
@@ -188,9 +233,9 @@ export function Playground({
 
   useEffect(() => {
     if (!view.filterChurn) return;
-    const timer = setInterval(() => setFilters(randomFilters()), 500);
+    const timer = setInterval(() => setFilters(randomFilters(catalog)), 500);
     return () => clearInterval(timer);
-  }, [view.filterChurn]);
+  }, [view.filterChurn, catalog]);
 
   const taskWindow = useTaskWindow({
     sim,
@@ -206,7 +251,7 @@ export function Playground({
       },
       onEmit: (docs) => {
         markTaskEmission();
-        visibleIds.current = (docs as Task[]).map((d) => d.id);
+        visibleIds.current = (docs as TaskRow[]).map((d) => d.id);
       },
     },
   });
@@ -319,6 +364,13 @@ export function Playground({
         selector={taskSelector}
         matchCount={matchCount}
         firstResultMs={firstResultMs}
+        projects={projects}
+        projectId={projectId}
+        onProject={openProject}
+        catalog={catalog}
+        labels={labels}
+        milestones={milestones}
+        members={members}
       />
       {taskError && <Text style={s.error}>{taskError}</Text>}
       {searching ? (
@@ -329,6 +381,7 @@ export function Playground({
             tasks={sim.tasks}
             comments={sim.comments}
             selector={taskSelector}
+            projectId={projectId}
             selectedId={selectedId}
             onSelect={onSelect}
           />

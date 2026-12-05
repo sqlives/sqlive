@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { Animated, FlatList, Modal, StyleSheet, Text, View } from 'react-native';
-import { COMMENT_SORT, ME, metrics, nameOf, USERS } from '@sqlive/bench';
-import type { Comment, Simulator, Task } from '@sqlive/bench';
+import { COMMENT_POPULATE, COMMENT_SORT, ME, metrics } from '@sqlive/bench';
+import type { CommentRow as Comment, Simulator, TaskRow as Task } from '@sqlive/bench';
 import { useLiveQuery } from '@sqlive/bench/react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Button, colors, mono } from '../ui';
@@ -16,7 +16,7 @@ const CommentRow = memo(function CommentRow({ comment, mine }: { comment: Commen
       <View style={[s.bubble, mine ? s.bubbleOut : s.bubbleIn]}>
         <Text style={s.body}>{comment.body}</Text>
         <Text style={s.meta}>
-          {nameOf(USERS, comment.author_id)} · {timeLabel(comment.created_at)} · r{renders}
+          {comment.author?.name ?? `#${comment.author_id}`} · {timeLabel(comment.created_at)} · r{renders}
         </Text>
       </View>
     </Animated.View>
@@ -50,6 +50,7 @@ export function CommentSheet({
   );
   const { docs, error, loading } = useLiveQuery<Comment>(sim.comments, query, {
     ...live,
+    populate: COMMENT_POPULATE,
     enabled: taskId !== undefined && enabled,
     onEmit: () => metrics.emissions.comment++,
     onFirstResult: (ms) => {

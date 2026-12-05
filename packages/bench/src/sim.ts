@@ -1,9 +1,30 @@
 import { compileQuery } from 'sqlive';
 import type { Collection, Database } from 'sqlive';
-import { Generator, PROJECT_ID } from './data';
-import type { Collections, Comment, Task } from './data';
+import {
+  catalogOf,
+  COLORS,
+  DEFAULT_PROJECT_ID,
+  Generator,
+  PROJECT_SEEDS,
+  seedCatalog,
+  seededLabelName,
+  seededUserName,
+  TASK_ID_SPAN,
+  taskIdOf,
+} from './data';
+import type {
+  CommentCollection,
+  Collections,
+  Comment,
+  Label,
+  Milestone,
+  Project,
+  Task,
+  TaskCollection,
+  User,
+} from './data';
 
-export type LoadKind = 'comments' | 'openTask' | 'patch' | 'archive' | 'remove';
+export type LoadKind = 'comments' | 'openTask' | 'patch' | 'archive' | 'remove' | 'relations';
 
 /** The sustained loads, as the control panels list them. */
 export const LOADS: { kind: LoadKind; label: string; hint: string }[] = [
@@ -12,6 +33,11 @@ export const LOADS: { kind: LoadKind; label: string; hint: string }[] = [
   { kind: 'patch', label: 'Patch tasks', hint: 'unread / priority, order unchanged: fast path' },
   { kind: 'archive', label: 'Archive / unarchive', hint: 'a row leaves the page and comes back: requery' },
   { kind: 'remove', label: 'Remove + recreate tasks', hint: 'remove + insert' },
+  {
+    kind: 'relations',
+    label: 'Edit labels & members',
+    hint: 'rename / recolor / archive a label, rename a member: rows that show it change, no task is written',
+  },
 ];
 
 export const DEFAULT_LOAD: LoadConfig = { rate: 100, seconds: 10, awaitWrites: false, hotTasks: 300, openShare: 0.1 };
@@ -42,12 +68,22 @@ export type SimHooks = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Drives the database the way an app would: seeding, single events, and sustained load. */
+/**
+ * Drives the database the way an app would: seeding, single events, and sustained load. Events go
+ * to the project open in the app (`projectId`), as a user's own actions and the updates they get
+ * pushed would.
+ */
 export class Simulator {
-  readonly tasks: Collection<Task>;
-  readonly comments: Collection<Comment>;
-  /** Highest task id that exists. Ids are dense from 1. */
-  taskCount = 0;
+  readonly projects: Collection<Project>;
+  readonly users: Collection<User>;
+  readonly labels: Collection<Label>;
+  readonly milestones: Collection<Milestone>;
+  readonly tasks: TaskCollection;
+  readonly comments: CommentCollection;
+  /** The project open in the app. */
+  projectId = DEFAULT_PROJECT_ID;
+  /** Tasks per project. Their ids are dense from the project's first one (see `taskIdOf`). */
+  private taskCounts = new Map<number, number>();
   private loads = new Map<LoadKind, { stop: () => void; state: LoadState }>();
   onChange?: () => void;
 
@@ -57,25 +93,63 @@ export class Simulator {
     private readonly hooks: SimHooks = {},
     readonly gen = new Generator()
   ) {
+    this.projects = db.collection('projects');
+    this.users = db.collection('users');
+    this.labels = db.collection('labels');
+    this.milestones = db.collection('milestones');
     this.tasks = db.collection('tasks');
     this.comments = db.collection('comments');
   }
 
+  /** Tasks of the open project. */
+  get taskCount() {
+    return this.taskCounts.get(this.projectId) ?? 0;
+  }
+
+  /** Tasks of one project, as of the last restore or seed. */
+  taskCountOf(projectId: number) {
+    return this.taskCounts.get(projectId) ?? 0;
+  }
+
+  /** Tasks of every project. */
+  get totalTasks() {
+    let total = 0;
+    this.taskCounts.forEach((count) => (total += count));
+    return total;
+  }
+
+  /** Opens another project. The loads running go on, on that project. */
+  setProject(projectId: number) {
+    this.projectId = projectId;
+    this.onChange?.();
+  }
+
+  /** A task of the open project, among its `within` newest-created ones. */
+  private randomTask(within = Infinity) {
+    return taskIdOf(this.projectId, 1 + this.gen.rand(Math.max(1, Math.min(within, this.taskCount))));
+  }
+
   /**
    * Picks up where a persistent database left off: the fake data uses dense ids, so the simulator
-   * needs the highest task id to pick existing tasks and the highest comment id to mint new ones.
+   * needs the highest task id of each project to pick existing tasks and the highest comment id to
+   * mint new ones.
    */
   async restore(): Promise<void> {
-    // The id is the rowid, so this reads one row from the end of the table.
-    const lastIdOf = async (table: string) => {
-      const [rows] = await this.db.driver.execute([{ sql: `SELECT id FROM "${table}" ORDER BY id DESC LIMIT 1` }]);
+    // The id is the rowid, so each of these reads one row.
+    const lastId = async (table: string, below = Number.MAX_SAFE_INTEGER) => {
+      const [rows] = await this.db.driver.execute([
+        { sql: `SELECT id FROM "${table}" WHERE id < ? ORDER BY id DESC LIMIT 1`, params: [below] },
+      ]);
       return Number(rows[0]?.id || 0);
     };
-    this.taskCount = await lastIdOf('tasks');
+    for (const project of PROJECT_SEEDS) {
+      const first = taskIdOf(project.id, 0);
+      this.taskCounts.set(project.id, Math.max(0, (await lastId('tasks', first + TASK_ID_SPAN)) - first));
+    }
     // With other tabs writing too, each starts its comment ids at a random distance past the last
     // one, so two tabs adding comments do not overwrite each other's.
     const gap = this.db.driver.shared ? 1 + Math.floor(Math.random() * 2 ** 24) : 1;
-    this.gen.bumpCommentSeq((await lastIdOf('comments')) + gap);
+    this.gen.bumpCommentSeq((await lastId('comments')) + gap);
   }
 
   /**
@@ -137,10 +211,7 @@ export class Simulator {
 
   randomCommentEvent(config: LoadConfig) {
     const open = this.ctx.getOpenTask();
-    const id =
-      open !== undefined && Math.random() < config.openShare
-        ? open
-        : 1 + this.gen.rand(Math.max(1, Math.min(config.hotTasks, this.taskCount)));
+    const id = open !== undefined && Math.random() < config.openShare ? open : this.randomTask(config.hotTasks);
     return this.commentEvent(id);
   }
 
@@ -153,12 +224,33 @@ export class Simulator {
   /** Changes fields shown in the row but not the sort position: the live query fast path. */
   patchEvent() {
     const visible = this.ctx.getVisibleTaskIds();
-    const id =
-      visible.length && Math.random() < 0.8
-        ? visible[this.gen.rand(visible.length)]
-        : 1 + this.gen.rand(Math.max(1, this.taskCount));
+    const id = visible.length && Math.random() < 0.8 ? visible[this.gen.rand(visible.length)] : this.randomTask();
     const t = this.begin();
     return this.track(this.tasks.patch(id, { unread: Math.random() < 0.5, priority: this.gen.rand(4) }), t);
+  }
+
+  /**
+   * Changes a label or a member of the open project. No task is written: the rows that show it
+   * change because their relations follow it. An archived label comes back a second later.
+   */
+  relationEvent() {
+    const catalog = catalogOf(this.projectId);
+    const t = this.begin();
+    const roll = this.gen.rand(4);
+    if (roll === 3) {
+      const id = this.gen.pick(catalog.members);
+      return this.track(this.users.patch(id, { name: `${seededUserName(id)} ${1 + this.gen.rand(99)}` }), t);
+    }
+    const id = this.gen.pick(catalog.labels);
+    if (roll === 0) {
+      return this.track(this.labels.patch(id, { name: `${seededLabelName(id)}·${1 + this.gen.rand(99)}` }), t);
+    }
+    if (roll === 1) return this.track(this.labels.patch(id, { color: this.gen.pick(COLORS) }), t);
+    setTimeout(() => {
+      const t2 = this.begin();
+      void this.track(this.labels.patch(id, { archived: false }), t2);
+    }, 1000);
+    return this.track(this.labels.patch(id, { archived: true }), t);
   }
 
   /** Archives a visible task and restores it a second later: rows leave and re-enter the page. */
@@ -189,8 +281,11 @@ export class Simulator {
   // ------------------------------------------------------------------ one-shot actions
 
   /**
-   * Generates and writes in chunks, so a million tasks never sit in memory at once. Task 1 is the
-   * most recently updated. `onProgress` gets the number of tasks written so far.
+   * Replaces every collection: the projects with their members, labels and milestones, then
+   * `taskCount` tasks shared out between the projects, each project's first task the most recently
+   * updated. Each project's first tasks get comments, as many tasks as its share of
+   * `tasksWithComments`. Writes in chunks, so a million tasks never sit in memory at once.
+   * `onProgress` gets the number of tasks written so far.
    */
   async seed(
     taskCount: number,
@@ -199,42 +294,65 @@ export class Simulator {
     onProgress?: (done: number) => void
   ) {
     const started = performance.now();
-    await this.comments.removeWhere();
-    await this.tasks.removeWhere();
+    await Promise.all([
+      this.comments.removeWhere(),
+      this.tasks.removeWhere(),
+      this.milestones.removeWhere(),
+      this.labels.removeWhere(),
+      this.users.removeWhere(),
+      this.projects.removeWhere(),
+    ]);
+    const catalog = seedCatalog();
+    await Promise.all([
+      this.projects.bulkUpsert(catalog.projects),
+      this.users.bulkUpsert(catalog.users),
+      this.labels.bulkUpsert(catalog.labels),
+      this.milestones.bulkUpsert(catalog.milestones),
+    ]);
+    // Each project gets its share, rounded; the first takes what rounding leaves over.
+    const counts = PROJECT_SEEDS.map((p) => Math.floor(taskCount * p.share));
+    counts[0] += taskCount - counts.reduce((sum, n) => sum + n, 0);
     const CHUNK = 5000;
-    const base = Date.now() - taskCount * 60_000;
-    const updatedAtOf = (id: number) => base + (taskCount - id) * 60_000;
-    for (let start = 1; start <= taskCount; start += CHUNK) {
-      const docs: Task[] = [];
-      for (let id = start; id < Math.min(start + CHUNK, taskCount + 1); id++) {
-        docs.push(this.gen.task(id, updatedAtOf(id)));
-      }
-      await this.tasks.bulkUpsert(docs);
-      onProgress?.(start + docs.length - 1);
-    }
-    this.taskCount = taskCount;
+    const now = Date.now();
+    const updatedAtOf = (n: number) => now - n * 60_000;
+    let done = 0;
     let commentCount = 0;
-    let batch: Comment[] = [];
-    for (let id = 1; id <= Math.min(tasksWithComments, taskCount); id++) {
-      const last = updatedAtOf(id);
-      for (let i = commentsPerTask - 1; i >= 0; i--) batch.push(this.gen.comment(id, last - i * 30_000));
-      if (batch.length >= CHUNK) {
-        await this.comments.bulkUpsert(batch);
-        commentCount += batch.length;
-        batch = [];
+    this.taskCounts.clear();
+    for (const [i, project] of PROJECT_SEEDS.entries()) {
+      const count = counts[i];
+      for (let start = 1; start <= count; start += CHUNK) {
+        const docs: Task[] = [];
+        for (let n = start; n < Math.min(start + CHUNK, count + 1); n++) {
+          docs.push(this.gen.task(taskIdOf(project.id, n), updatedAtOf(n)));
+        }
+        await this.tasks.bulkUpsert(docs);
+        done += docs.length;
+        onProgress?.(done);
       }
+      this.taskCounts.set(project.id, count);
+      let batch: Comment[] = [];
+      for (let n = 1; n <= Math.min(Math.round(tasksWithComments * project.share), count); n++) {
+        const last = updatedAtOf(n);
+        const id = taskIdOf(project.id, n);
+        for (let c = commentsPerTask - 1; c >= 0; c--) batch.push(this.gen.comment(id, last - c * 30_000));
+        if (batch.length >= CHUNK) {
+          await this.comments.bulkUpsert(batch);
+          commentCount += batch.length;
+          batch = [];
+        }
+      }
+      if (batch.length) await this.comments.bulkUpsert(batch);
+      commentCount += batch.length;
     }
-    if (batch.length) await this.comments.bulkUpsert(batch);
-    commentCount += batch.length;
     return { ms: performance.now() - started, tasks: taskCount, comments: commentCount };
   }
 
-  /** Re-upserts N random tasks with fresh data in one call, like a sync replay after a reconnect. */
+  /** Re-upserts N random tasks of the open project in one call, like a sync replay after a reconnect. */
   async replay(count: number) {
     const t = this.begin();
     const docs: Task[] = [];
     for (let i = 0; i < Math.min(count, this.taskCount); i++) {
-      docs.push(this.gen.task(1 + this.gen.rand(this.taskCount), this.gen.nextTimestamp()));
+      docs.push(this.gen.task(this.randomTask(), this.gen.nextTimestamp()));
     }
     await this.track(this.tasks.bulkUpsert(docs), t);
     return performance.now() - t;
@@ -243,7 +361,7 @@ export class Simulator {
   async markAllRead() {
     const t = this.begin();
     const changed = await this.track(
-      this.tasks.update({ selector: { project_id: PROJECT_ID, unread: true } }, { $set: { unread: false } }),
+      this.tasks.update({ selector: { project_id: this.projectId, unread: true } }, { $set: { unread: false } }),
       t
     );
     return { ms: performance.now() - t, changed: changed?.length || 0 };
@@ -284,6 +402,8 @@ export class Simulator {
         return this.archiveEvent();
       case 'remove':
         return this.removeEvent();
+      case 'relations':
+        return this.relationEvent();
     }
   }
 

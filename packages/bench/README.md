@@ -2,7 +2,8 @@
 
 Private, never published. What the bench apps share, read from its sources (no build step):
 
-- `@sqlive/bench`: the issue tracker dataset (`tasks`, `comments`) and its generator, the filter
+- `@sqlive/bench`: the issue tracker dataset (`projects`, `users`, `labels`, `milestones`, `tasks`,
+  `comments`, with the relations between them) and its generator, the filter
   presets, the load simulator, the metrics counters and panel rows, and `runDriverBench`, one
   fixed run over any driver.
 - `@sqlive/bench/react`: `useTaskWindow` and `useLiveQuery`, the hooks an app writes for itself on

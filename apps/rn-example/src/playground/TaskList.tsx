@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Animated, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { LABELS, markTaskCommit, metrics, MILESTONES, nameOf, PRIORITY_NAMES, USERS } from '@sqlive/bench';
-import type { Task } from '@sqlive/bench';
+import { markTaskCommit, metrics, PRIORITY_NAMES } from '@sqlive/bench';
+import type { TaskRow as Task } from '@sqlive/bench';
 import { colors, mono } from '../ui';
 
 /** Read by every row: a toggle that does not re-render the list. */
@@ -50,7 +50,8 @@ const TaskRow = memo(function TaskRow({
   onSelect: (id: number) => void;
 }) {
   const { renders, backgroundColor } = useRowRender('task', task, colors.card);
-  const assignee = nameOf(USERS, task.assignee_id);
+  // Attached by the live query (`populate`): a renamed member or label re-renders this row.
+  const assignee = task.assignee?.name;
   return (
     <Pressable onPress={() => onSelect(task.id)}>
       <Animated.View style={[s.row, { backgroundColor: selected ? colors.accentSoft : backgroundColor }]}>
@@ -73,10 +74,10 @@ const TaskRow = memo(function TaskRow({
           <View style={s.chips}>
             <Text style={[s.chip, { color: STATUS_COLORS[task.status] }]}>{task.status}</Text>
             <Text style={s.chip}>{PRIORITY_NAMES[task.priority]}</Text>
-            {task.milestone_id !== null && <Text style={s.chip}>{nameOf(MILESTONES, task.milestone_id)}</Text>}
-            {task.label_ids.slice(0, 3).map((id) => (
-              <Text key={id} style={[s.chip, s.label]}>
-                {nameOf(LABELS, id)}
+            {task.milestone && <Text style={s.chip}>{task.milestone.name}</Text>}
+            {task.labels.slice(0, 3).map((label) => (
+              <Text key={label.id} style={[s.chip, s.label, { backgroundColor: label.color }]}>
+                {label.name}
               </Text>
             ))}
             <Text style={s.renders}>
@@ -211,6 +212,6 @@ const s = StyleSheet.create({
     borderRadius: 4,
     overflow: 'hidden',
   },
-  label: { color: '#7c3aed' },
+  label: { color: '#fff', borderColor: 'transparent', overflow: 'hidden' },
   renders: { marginLeft: 'auto', fontSize: 11, color: colors.muted, fontFamily: mono },
 });

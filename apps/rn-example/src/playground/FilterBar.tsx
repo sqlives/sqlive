@@ -1,19 +1,8 @@
 import React, { useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import {
-  activeFilterCount,
-  FILTER_PRESETS,
-  LABELS,
-  ME,
-  MILESTONES,
-  PRIORITIES,
-  PRIORITY_NAMES,
-  STATUSES,
-  toggle,
-  USERS,
-} from '@sqlive/bench';
-import type { TaskFilters } from '@sqlive/bench';
+import { activeFilterCount, FILTER_PRESETS, ME, PRIORITIES, PRIORITY_NAMES, STATUSES, toggle } from '@sqlive/bench';
+import type { Label, Milestone, Project, ProjectCatalog, TaskFilters, User } from '@sqlive/bench';
 import { Button, Chip, colors, mono, Select } from '../ui';
 
 const PRESET_OPTIONS = FILTER_PRESETS.map((p) => ({ value: p.key, label: p.label }));
@@ -48,20 +37,38 @@ function ChipGroup<T extends string | number>({
 
 const named = (items: { id: number; name: string }[]) => items.map((item) => ({ value: item.id, label: item.name }));
 
-/** A preset dropdown, every filter behind "Filters", and what the current one matches. */
+/**
+ * The project, a preset dropdown, every filter behind "Filters", and what the current one matches.
+ * The project's labels, milestones and members come from live queries of their collections.
+ */
 export function FilterBar({
   filters,
   onChange,
   selector,
   matchCount,
   firstResultMs,
+  projects,
+  projectId,
+  onProject,
+  catalog,
+  labels,
+  milestones,
+  members,
 }: {
   filters: TaskFilters;
   onChange: Dispatch<SetStateAction<TaskFilters>>;
   selector: unknown;
   matchCount?: { count: number; capped: boolean };
   firstResultMs?: number;
+  projects: Project[];
+  projectId: number;
+  onProject: (id: number) => void;
+  catalog: ProjectCatalog;
+  labels: Label[];
+  milestones: Milestone[];
+  members: User[];
 }) {
+  const me = members.find((user) => user.id === ME);
   const [open, setOpen] = useState(false);
   const [showSelector, setShowSelector] = useState(false);
   const active = activeFilterCount(filters);
@@ -72,12 +79,19 @@ export function FilterBar({
     <View style={s.bar}>
       <View style={s.presets}>
         <Select
+          options={projects.map((p) => ({ value: p.id, label: p.name }))}
+          value={projectId}
+          placeholder="Project…"
+          onChange={(id) => id !== projectId && onProject(id)}
+          style={s.select}
+        />
+        <Select
           options={PRESET_OPTIONS}
-          value={FILTER_PRESETS.find((p) => JSON.stringify(p.filters) === JSON.stringify(filters))?.key}
+          value={FILTER_PRESETS.find((p) => JSON.stringify(p.filters(catalog)) === JSON.stringify(filters))?.key}
           placeholder="Preset…"
           onChange={(key) => {
             const preset = FILTER_PRESETS.find((p) => p.key === key);
-            if (preset) onChange(preset.filters);
+            if (preset) onChange(preset.filters(catalog));
           }}
           style={s.select}
         />
@@ -110,32 +124,32 @@ export function FilterBar({
           />
           <ChipGroup
             label="Assignee"
-            options={named(USERS)}
+            options={named(members)}
             selected={filters.assignees || []}
             onToggle={(v) => set((f) => ({ assignees: toggle(f.assignees, v) }))}
           />
           <ChipGroup
             label="Milestone"
-            options={named(MILESTONES)}
+            options={named(milestones)}
             selected={filters.milestones || []}
             onToggle={(v) => set((f) => ({ milestones: toggle(f.milestones, v) }))}
           />
           <ChipGroup
             label="Label"
-            options={named(LABELS)}
+            options={named(labels)}
             selected={filters.labels || []}
             onToggle={(v) => set((f) => ({ labels: toggle(f.labels, v) }))}
           />
           <ChipGroup
             label="Watcher"
-            options={named(USERS)}
+            options={named(members)}
             selected={filters.watchers || []}
             onToggle={(v) => set((f) => ({ watchers: toggle(f.watchers, v) }))}
           />
           <ChipGroup
             label="Owner"
             options={[
-              { value: 'mine' as const, label: `Mine (${USERS[0].name})` },
+              { value: 'mine' as const, label: `Mine (${me?.name ?? 'me'})` },
               { value: 'unassigned' as const, label: 'Unassigned' },
             ]}
             selected={filters.ownership || []}

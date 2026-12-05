@@ -3,6 +3,15 @@
 An issue tracker on fake data, used to measure SQLive and to try changes by hand. Tasks and comments
 stand in for any list with a child list: a new comment moves its task to the top of the list.
 
+The data is split the way an app's would be. `projects`, `users`, `labels` and `milestones` are
+collections of their own. A task holds only their ids, and the list attaches them through
+relations (`populate`). Renaming a label changes every row that shows it, and no task is written.
+Users, labels and projects are kept in memory (`cache: 'memory'`). Milestones are read by key, as
+the rows need them.
+
+Opening another project opens another workspace, not a filter. The list, the filters, the members,
+labels and milestones, the search and the loads all become those of that project.
+
 The dataset, filters, load simulator, metrics and hooks live in
 [`packages/bench`](../../packages/bench), shared with the React Native app
 [`apps/rn-example`](../rn-example). This app keeps its driver (the sqlite-wasm worker) and its DOM UI.
@@ -20,7 +29,10 @@ worker instead, and a second tab then falls back to memory.
 Seed some data, then:
 
 - scroll the task list: it is virtualized, and its live query covers only the pages on screen
+- switch projects: each has its own members, labels and milestones, and a share of the tasks
 - pick a filter preset, or let filters change at random under load
+- start "Edit labels & members": labels are renamed, recolored and archived, and members renamed.
+  Only the rows that show them render again
 - start a sustained load and watch the metrics panel: write latency, fast path against requery,
   write-to-render latency, frame rate
 

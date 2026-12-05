@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { Query, WindowMode } from 'sqlive';
-import { TASK_SORT } from '../data';
-import type { Task } from '../data';
+import { TASK_POPULATE, TASK_SORT } from '../data';
+import type { TaskRow } from '../data';
 import { metrics } from '../metrics';
 import type { Simulator } from '../sim';
 import type { LiveQueryOptions } from './useLiveQuery';
@@ -12,8 +12,9 @@ export type { WindowMode };
 export const RANGE_DEBOUNCE_MS = 200;
 
 /**
- * The task list's window: `collection.window` behind `useSyncExternalStore`. This is the hook an
- * app writes for itself; everything else here is the bench measuring it.
+ * The task list's window: `collection.window` behind `useSyncExternalStore`, its rows with their
+ * assignee, milestone and labels attached. This is the hook an app writes for itself; everything
+ * else here is the bench measuring it.
  */
 export function useTaskWindow({
   sim,
@@ -32,7 +33,10 @@ export function useTaskWindow({
   const { throttleMs, verify } = live;
   const win = useMemo(
     () =>
-      sim.tasks.window({ selector: JSON.parse(resetKey)[0], sort: TASK_SORT }, { pageSize, mode, throttleMs, verify }),
+      sim.tasks.window(
+        { selector: JSON.parse(resetKey)[0], sort: TASK_SORT },
+        { pageSize, mode, throttleMs, verify, populate: TASK_POPULATE }
+      ),
     [sim, resetKey, pageSize, mode, throttleMs, verify]
   );
   const state = useSyncExternalStore(win.subscribe, win.getSnapshot);
@@ -63,7 +67,7 @@ export function useTaskWindow({
     },
     [win]
   );
-  const getTask = useCallback((index: number) => state.rows[index - state.offset] as Task | undefined, [state]);
+  const getTask = useCallback((index: number): TaskRow | undefined => state.rows[index - state.offset], [state]);
 
   return {
     query: state.query,
@@ -73,7 +77,7 @@ export function useTaskWindow({
     hasMore: state.hasMore,
     rowCount: state.rowCount,
     getTask,
-    tasks: state.rows as Task[],
+    tasks: state.rows,
     moveTo,
     resetKey,
   };

@@ -1,6 +1,6 @@
 import { createDatabase } from 'sqlive';
 import type { SqlDriver } from 'sqlive';
-import { collections, createRandom, Generator, PROJECT_ID, TASK_SORT } from './data';
+import { collections, createRandom, Generator, DEFAULT_PROJECT_ID, TASK_SORT } from './data';
 import type { Comment, Task } from './data';
 
 /**
@@ -10,7 +10,7 @@ import type { Comment, Task } from './data';
  */
 export type DriverBenchResult = Record<string, number | string>;
 
-const LIST = { selector: { project_id: PROJECT_ID, archived: false }, sort: TASK_SORT, limit: 50 };
+const LIST = { selector: { project_id: DEFAULT_PROJECT_ID, archived: false }, sort: TASK_SORT, limit: 50 };
 const FILTERED = {
   ...LIST,
   selector: { ...LIST.selector, status: { $in: ['open' as const, 'review' as const] } },

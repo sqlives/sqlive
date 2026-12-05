@@ -1,7 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { memo, Profiler, ReactNode, useEffect, useLayoutEffect, useRef } from 'react';
-import { LABELS, markTaskCommit, metrics, MILESTONES, nameOf, PRIORITY_NAMES, USERS } from '@sqlive/bench';
-import type { Comment, Task } from '@sqlive/bench';
+import { markTaskCommit, metrics, PRIORITY_NAMES } from '@sqlive/bench';
+import type { CommentRow as Comment, TaskRow as Task } from '@sqlive/bench';
 
 export const uiOptions = { flash: true };
 
@@ -37,7 +37,8 @@ const TaskRow = memo(function TaskRow({
   onSelect: (id: number) => void;
 }) {
   const { ref, renders } = useRowRender('task', task);
-  const assignee = nameOf(USERS, task.assignee_id);
+  // Attached by the live query (`populate`): a renamed member or label re-renders this row.
+  const assignee = task.assignee?.name;
   return (
     <div
       ref={ref}
@@ -58,12 +59,10 @@ const TaskRow = memo(function TaskRow({
           <span className="chip status">{task.status}</span>
           <span className="chip">{PRIORITY_NAMES[task.priority]}</span>
           {assignee && <span className="chip">{assignee}</span>}
-          {task.milestone_id !== null && (
-            <span className="chip milestone">{nameOf(MILESTONES, task.milestone_id)}</span>
-          )}
-          {task.label_ids.map((id) => (
-            <span key={id} className="chip label">
-              {nameOf(LABELS, id)}
+          {task.milestone && <span className="chip milestone">{task.milestone.name}</span>}
+          {task.labels.map((label) => (
+            <span key={label.id} className="chip label" style={{ background: label.color }}>
+              {label.name}
             </span>
           ))}
           <span className="renders" title="Times this row rendered">
@@ -164,7 +163,7 @@ const CommentRow = memo(function CommentRow({ comment, mine }: { comment: Commen
       <div className="bubble">
         {comment.body}
         <span className="msg-meta">
-          {nameOf(USERS, comment.author_id)} · {timeLabel(comment.created_at)} · r{renders}
+          {comment.author?.name ?? `#${comment.author_id}`} · {timeLabel(comment.created_at)} · r{renders}
         </span>
       </div>
     </div>

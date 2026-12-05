@@ -1,7 +1,7 @@
 import { memo } from 'react';
-import type { Collection, Selector, SearchHit, TextRange } from 'sqlive';
-import { markParts, nameOf, USERS } from '@sqlive/bench';
-import type { Comment, Task } from '@sqlive/bench';
+import type { Selector, SearchHit, TextRange } from 'sqlive';
+import { markParts } from '@sqlive/bench';
+import type { Comment, CommentCollection, Task, TaskCollection, TaskRow, User } from '@sqlive/bench';
 import { SEARCH_LIMIT, useSearch } from '@sqlive/bench/react';
 import type { SearchOrder } from '@sqlive/bench/react';
 
@@ -44,11 +44,13 @@ const TaskHitRow = memo(function TaskHitRow({
 const GroupRow = memo(function GroupRow({
   hit,
   task,
+  author,
   selected,
   onSelect,
 }: {
   hit: SearchHit<Comment>;
-  task?: Task;
+  task?: TaskRow;
+  author?: User | null;
   selected: boolean;
   onSelect: (id: number) => void;
 }) {
@@ -65,7 +67,7 @@ const GroupRow = memo(function GroupRow({
         <Marked text={comment.body} ranges={hit.ranges.body} length={70} />
       </div>
       <div className="hit-meta">
-        #{comment.task_id} · {nameOf(USERS, comment.author_id)} · comment #{comment.id}
+        #{comment.task_id} · {author?.name ?? `#${comment.author_id}`} · comment #{comment.id}
       </div>
     </div>
   );
@@ -80,18 +82,20 @@ export function SearchResults({
   tasks,
   comments,
   selector,
+  projectId,
   selectedId,
   onSelect,
 }: {
   text: string;
   order: SearchOrder;
-  tasks: Collection<Task>;
-  comments: Collection<Comment>;
+  tasks: TaskCollection;
+  comments: CommentCollection;
   selector: Selector<Task>;
+  projectId: number;
   selectedId?: number;
   onSelect: (id: number) => void;
 }) {
-  const { results, error, stale } = useSearch({ text, order, tasks, comments, selector });
+  const { results, error, stale } = useSearch({ text, order, tasks, comments, selector, projectId });
   return (
     <div className={`search-results${stale ? ' stale' : ''}`}>
       {error && <div className="error">{error}</div>}
@@ -116,6 +120,7 @@ export function SearchResults({
               key={hit.key}
               hit={hit}
               task={results.groupTasks.get(hit.group as number)}
+              author={results.groupAuthors.get(hit.doc.id)}
               selected={hit.group === selectedId}
               onSelect={onSelect}
             />

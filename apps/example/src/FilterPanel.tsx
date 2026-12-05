@@ -1,17 +1,6 @@
 import { Dispatch, SetStateAction, useState } from 'react';
-import {
-  activeFilterCount,
-  FILTER_PRESETS,
-  LABELS,
-  ME,
-  MILESTONES,
-  PRIORITIES,
-  PRIORITY_NAMES,
-  STATUSES,
-  toggle,
-  USERS,
-} from '@sqlive/bench';
-import type { TaskFilters } from '@sqlive/bench';
+import { activeFilterCount, FILTER_PRESETS, ME, PRIORITIES, PRIORITY_NAMES, STATUSES, toggle } from '@sqlive/bench';
+import type { Label, Milestone, ProjectCatalog, TaskFilters, User } from '@sqlive/bench';
 
 function ChipGroup<T extends string | number>({
   label,
@@ -20,7 +9,7 @@ function ChipGroup<T extends string | number>({
   onToggle,
 }: {
   label: string;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; color?: string }[];
   selected: T[];
   onToggle: (value: T) => void;
 }) {
@@ -31,6 +20,7 @@ function ChipGroup<T extends string | number>({
         <button
           key={String(o.value)}
           className={`chip-btn${selected.includes(o.value) ? ' active' : ''}`}
+          style={o.color ? { borderColor: o.color } : undefined}
           onClick={() => onToggle(o.value)}
         >
           {o.label}
@@ -40,24 +30,38 @@ function ChipGroup<T extends string | number>({
   );
 }
 
-const named = (items: { id: number; name: string }[]) => items.map((item) => ({ value: item.id, label: item.name }));
+const named = (items: { id: number; name: string; color?: string }[]) =>
+  items.map((item) => ({ value: item.id, label: item.name, color: item.color }));
 
+/**
+ * The filters of the open project. Its labels, milestones and members come from live queries of
+ * their collections, so a renamed label shows here as well as on the rows.
+ */
 export function FilterPanel({
   filters,
   onChange,
   selector,
   matchCount,
   firstResultMs,
+  catalog,
+  labels,
+  milestones,
+  members,
 }: {
   filters: TaskFilters;
   onChange: Dispatch<SetStateAction<TaskFilters>>;
   selector: unknown;
   matchCount?: { count: number; capped: boolean };
   firstResultMs?: number;
+  catalog: ProjectCatalog;
+  labels: Label[];
+  milestones: Milestone[];
+  members: User[];
 }) {
   const [open, setOpen] = useState(false);
   const [showSelector, setShowSelector] = useState(false);
   const activeCount = activeFilterCount(filters);
+  const me = members.find((user) => user.id === ME);
 
   // Functional update: two clicks before a re-render must not build on the same stale filters.
   const set = (patch: (prev: TaskFilters) => Partial<TaskFilters>) => onChange((prev) => ({ ...prev, ...patch(prev) }));
@@ -69,7 +73,7 @@ export function FilterPanel({
           value=""
           onChange={(e) => {
             const preset = FILTER_PRESETS[Number(e.target.value)];
-            if (preset) onChange(preset.filters);
+            if (preset) onChange(preset.filters(catalog));
           }}
         >
           <option value="">Preset…</option>
@@ -112,32 +116,32 @@ export function FilterPanel({
           />
           <ChipGroup
             label="Assignee"
-            options={named(USERS)}
+            options={named(members)}
             selected={filters.assignees || []}
             onToggle={(v) => set((f) => ({ assignees: toggle(f.assignees, v) }))}
           />
           <ChipGroup
             label="Milestone"
-            options={named(MILESTONES)}
+            options={named(milestones)}
             selected={filters.milestones || []}
             onToggle={(v) => set((f) => ({ milestones: toggle(f.milestones, v) }))}
           />
           <ChipGroup
             label="Label"
-            options={named(LABELS)}
+            options={named(labels)}
             selected={filters.labels || []}
             onToggle={(v) => set((f) => ({ labels: toggle(f.labels, v) }))}
           />
           <ChipGroup
             label="Watcher"
-            options={named(USERS)}
+            options={named(members)}
             selected={filters.watchers || []}
             onToggle={(v) => set((f) => ({ watchers: toggle(f.watchers, v) }))}
           />
           <ChipGroup
             label="Ownership"
             options={[
-              { value: 'mine' as const, label: `Mine (${USERS[0].name})` },
+              { value: 'mine' as const, label: `Mine (${me?.name ?? 'me'})` },
               { value: 'unassigned' as const, label: 'Unassigned' },
             ]}
             selected={filters.ownership || []}

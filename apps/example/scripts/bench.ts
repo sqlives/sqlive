@@ -19,12 +19,14 @@ import type { Query } from 'sqlive';
 import { NodeSqliteDriver } from 'sqlive/node';
 import {
   buildTaskSelector,
+  catalogOf,
   collectionsWith,
   COMMENT_SORT,
   createRandom,
   FILTER_PRESETS,
   Generator,
   Simulator,
+  TASK_POPULATE,
   TASK_SORT,
 } from '@sqlive/bench';
 import type { IndexSet, Task } from '@sqlive/bench';
@@ -50,6 +52,10 @@ const OPTIMIZER = flag('optimizer');
 /** Leave out the full-text search fields, to see what keeping their indexes costs each write. */
 const SEARCH = !flag('no-search');
 const PAGE = 20;
+/** Every list and search runs on the first project, the biggest: the others share the file. */
+const PROJECT = 1;
+const catalog = catalogOf(PROJECT);
+const selectorOf = (filters: Parameters<typeof buildTaskSelector>[1]) => buildTaskSelector(PROJECT, filters);
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const file = MEMORY ? ':memory:' : join(tmpdir(), `sqlive-bench-${process.pid}.sqlite3`);
@@ -143,7 +149,7 @@ if (optimizerPlugin) {
 log('reads…');
 const filters: Record<string, unknown> = {};
 for (const preset of FILTER_PRESETS) {
-  const selector = buildTaskSelector(preset.filters);
+  const selector = selectorOf(preset.filters(catalog));
   const first = await sim.tasks.find(listQuery(selector));
   // A slow filter is sampled a few times only, or the run takes minutes on a million rows.
   const probe = performance.now();
@@ -160,7 +166,7 @@ for (const preset of FILTER_PRESETS) {
 }
 
 // Moving the window: page N starts after the cursor of the last row of page N - 1.
-const base = buildTaskSelector({});
+const base = selectorOf({});
 const deep = await sim.tasks.find(listQuery(base, Math.min(TASKS, 2000)));
 const last = deep.at(-1);
 const windowMove = last
@@ -174,6 +180,12 @@ const reads = {
   findByIds100: await time(50, () => sim.tasks.findByIds(ids)),
   windowMove,
   comments: await time(100, () => sim.comments.find({ selector: { task_id: 1 }, sort: COMMENT_SORT, limit: 30 })),
+  // The list's first page with its assignee, milestone and labels: users and labels are in memory,
+  // milestones are read by key, once per page.
+  firstPagePopulated: await time(30, () => sim.tasks.find(listQuery(base), { populate: TASK_POPULATE })),
+  commentsPopulated: await time(100, () =>
+    sim.comments.find({ selector: { task_id: 1 }, sort: COMMENT_SORT, limit: 30 }, { populate: ['author'] })
+  ),
   countAll: await time(3, () => sim.tasks.count()),
 };
 
@@ -204,7 +216,7 @@ if (SEARCH) {
     spaceless: await tasks('登录'),
     spacelessThai: await tasks('เข้าสู่ระบบ'),
     newest: await tasks('cache', { order: TASK_SORT }),
-    filtered: await tasks('cache', { selector: buildTaskSelector({ statuses: ['open', 'review'] }) }),
+    filtered: await tasks('cache', { selector: selectorOf({ statuses: ['open', 'review'] }) }),
     commentsWord: await comments('release'),
     // One row per task, by best match, then by how many match: every match is counted.
     commentsByTask: await comments('release', { groupBy: 'task_id' }),
@@ -251,12 +263,13 @@ const writes = {
 
 // ---------------------------------------------------------------- live query
 log('live query…');
-const live = async (key: string, step: () => Promise<unknown>) => {
+const live = async (key: string, step: () => Promise<unknown>, populate = false) => {
   const preset = FILTER_PRESETS.find((p) => p.key === key)!;
   let emissions = 0;
   let pending: number | undefined;
   const latency: number[] = [];
-  const stop = sim.tasks.live(listQuery(buildTaskSelector(preset.filters))).subscribe((docs) => {
+  const query = listQuery(selectorOf(preset.filters(catalog)));
+  const stop = sim.tasks.live(query, populate ? { populate: TASK_POPULATE } : {}).subscribe((docs) => {
     emissions++;
     visible = docs.map((d) => d.id);
     if (pending !== undefined) latency.push(performance.now() - pending);
@@ -292,6 +305,9 @@ const liveQuery = {
   commentsNoFilter: await live('none', comment),
   commentsLabelFilter: await live('label', comment),
   patchNoFilter: await live('none', () => sim.patchEvent()),
+  commentsPopulated: await live('none', comment, true),
+  // Labels and members change, no task does: only the rows that show them are new objects.
+  relationsPopulated: await live('none', () => sim.relationEvent(), true),
   archiveNoFilter: await live('none', async () => {
     const id = visible[sim.gen.rand(visible.length)] ?? 1;
     await sim.tasks.patch(id, { archived: true });
