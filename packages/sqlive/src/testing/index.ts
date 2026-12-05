@@ -152,7 +152,7 @@ export const driverChecks: DriverCheck[] = [
     expectEqual(rows, [{ n: 0 }], 'rows after a rollback sent in a later call');
   }),
 
-  check('has the SQLite features sqlive uses', async (driver) => {
+  check('has the SQLite features SQLive uses', async (driver) => {
     const [[version], [json], each, [rowValue]] = await driver.execute([
       { sql: 'SELECT sqlite_version() AS v' },
       { sql: `SELECT json_extract('{"a":{"b":2}}', '$.a.b') AS v` },
@@ -161,7 +161,7 @@ export const driverChecks: DriverCheck[] = [
     ]);
     const [major, minor] = String(version.v).split('.').map(Number);
     if (major < 3 || (major === 3 && minor < 38)) {
-      throw new CheckFailure(`SQLite ${version.v} is too old: sqlive needs 3.38 or newer`);
+      throw new CheckFailure(`SQLite ${version.v} is too old: SQLive needs 3.38 or newer`);
     }
     expectEqual(json.v, 2, 'json_extract');
     expectEqual(values(each), [1, 2, 3], 'json_each');

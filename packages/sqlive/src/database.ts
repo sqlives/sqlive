@@ -251,7 +251,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         this.collections
           .get(table)
           ?.refresh(keys)
-          .catch((err) => console.warn(`[sqlive] could not apply another connection's changes to ${table}`, err));
+          .catch((err) => console.warn(`[SQLive] could not apply another connection's changes to ${table}`, err));
       }
     });
     // Collections a past schema had and this one does not: their tables stay unless a plugin drops them.

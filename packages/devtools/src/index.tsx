@@ -20,7 +20,7 @@ export type WebDatabaseOptions = {
 };
 
 export type MountOptions = (WebDatabaseOptions | { driver: SqlDriver }) & {
-  /** Shown at the top. Default: the file name, or `sqlive`. */
+  /** Shown at the top. Default: the file name, or `SQLive`. */
   title?: string;
 };
 
@@ -33,7 +33,7 @@ export type Devtools = {
 const STYLE_ID = 'sqlive-devtools-style';
 
 /**
- * Shows the devtools in `element`: the collections of a sqlive database, their documents,
+ * Shows the devtools in `element`: the collections of a SQLive database, their documents,
  * queries and their plans, read-only SQL, structure and sizes.
  *
  * On the web, give it the app's file name and worker. The page then joins the app's tabs on the
@@ -57,7 +57,7 @@ export async function mount(element: HTMLElement, options: MountOptions): Promis
     style.textContent = css;
     document.head.append(style);
   }
-  const title = options.title || ('fileName' in options ? options.fileName : 'sqlive');
+  const title = options.title || ('fileName' in options ? options.fileName : 'SQLive');
   // React draws into a box of its own, not into `element` (which may be <body>).
   const host = document.createElement('div');
   host.className = 'sqd';

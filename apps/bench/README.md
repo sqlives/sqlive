@@ -1,6 +1,6 @@
-# sqlive bench
+# SQLive bench
 
-An issue tracker on fake data, used to measure sqlive and to try changes by hand. Tasks and comments
+An issue tracker on fake data, used to measure SQLive and to try changes by hand. Tasks and comments
 stand in for any list with a child list: a new comment moves its task to the top of the list.
 
 The dataset, filters, load simulator, metrics and hooks live in

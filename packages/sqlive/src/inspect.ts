@@ -116,7 +116,7 @@ const oneStatement = (sql: string): string => {
 const CHANGING_OPCODES = new Set(['Vacuum', 'JournalMode', 'VUpdate', 'VCreate', 'VDestroy']);
 
 /**
- * Read-only access to a database file that sqlive wrote, without the app's schema: the
+ * Read-only access to a database file that SQLive wrote, without the app's schema: the
  * collections recorded in the file, queries and searches on them, raw SQL, and sizes. Devtools
  * open one on a connection of their own (a tab of a multi-tab web app, for example).
  *

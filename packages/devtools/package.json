@@ -1,7 +1,7 @@
 {
   "name": "@sqlive/devtools",
   "version": "0.0.0",
-  "description": "A page to look into a sqlive database while developing: collections, documents, queries, SQL, sizes",
+  "description": "A page to look into a SQLive database while developing: collections, documents, queries, SQL, sizes",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,

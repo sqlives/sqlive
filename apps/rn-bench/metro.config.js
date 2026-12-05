@@ -2,7 +2,7 @@ const path = require('node:path');
 const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
 
 /**
- * The app is outside the pnpm workspace (React Native stays out of it) and runs sqlive, the driver
+ * The app is outside the pnpm workspace (React Native stays out of it) and runs SQLive, the driver
  * and the shared bench code from their sources: no build step, and edits to them show up on reload.
  */
 const packages = path.resolve(__dirname, '../../packages');

@@ -111,7 +111,7 @@ export const createEmptyStats = (): Stats => ({
 
 export class SqliveError extends Error {
   constructor(message: string) {
-    super(`sqlive: ${message}`);
+    super(`SQLive: ${message}`);
     this.name = 'SqliveError';
   }
 }

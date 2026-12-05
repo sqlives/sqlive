@@ -42,7 +42,7 @@ export type SearchNormalize = 'fold' | 'accents' | 'none';
  * - `column`: a column of the main table holds each field's normalised text, and the index reads
  *   it from there. The text is stored twice; writes cost about what they cost with `hash`.
  *
- * With `js` and `hash`, a write that does not go through sqlive (raw SQL) leaves the index as it
+ * With `js` and `hash`, a write that does not go through SQLive (raw SQL) leaves the index as it
  * was. The tables have no copy of the text to rebuild from: an index the document changed under
  * is put right by writing the document again.
  */

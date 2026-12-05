@@ -1,6 +1,6 @@
 # Writing a driver
 
-A driver connects sqlive to one SQLite: a native module, a remote database, a test double. It
+A driver connects SQLive to one SQLite: a native module, a remote database, a test double. It
 implements `SqlDriver`:
 
 ```ts
@@ -123,5 +123,5 @@ const results = await checkDriver(() => openMyDriver());
 
 ## Naming
 
-A driver with dependencies of its own is published as `@sqlive/driver-<name>` inside the sqlive
+A driver with dependencies of its own is published as `@sqlive/driver-<name>` inside the SQLive
 scope, or `sqlive-driver-<name>` outside it.

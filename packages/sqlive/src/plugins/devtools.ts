@@ -62,7 +62,7 @@ export const devtools = (options: DevtoolsOptions = {}): Plugin => {
     options.onWarning ||
     ((report: QueryReport) =>
       console.warn(
-        `[sqlive] ${report.collection} ${report.kind}: ${report.warnings.join('; ')}\n  ${report.statement.sql}`
+        `[SQLive] ${report.collection} ${report.kind}: ${report.warnings.join('; ')}\n  ${report.statement.sql}`
       ));
   const seen = new Set<string>();
   let driver: SqlDriver | undefined;

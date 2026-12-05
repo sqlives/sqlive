@@ -9,7 +9,7 @@ const base = process.env.DOCS_BASE || '/sqlive/';
 
 export default defineConfig({
   base,
-  title: 'sqlive',
+  title: 'SQLive',
   description: 'Live queries for SQLite, in the browser, on Node and on React Native',
   cleanUrls: true,
   lastUpdated: true,
@@ -31,7 +31,7 @@ export default defineConfig({
         {
           text: 'Introduction',
           items: [
-            { text: 'What is sqlive?', link: '/guide/' },
+            { text: 'What is SQLive?', link: '/guide/' },
             { text: 'Getting started', link: '/guide/getting-started' },
           ],
         },

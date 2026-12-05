@@ -96,7 +96,7 @@ describe.each(drivers)('db.size() on %s', (_, makeDriver) => {
     ]);
     expect(taskSize.bytes).toBe(Number(owned[0].bytes));
 
-    // What is left over is SQLite's own: the schema, sqlive's meta table, pointer-map pages.
+    // What is left over is SQLite's own: the schema, SQLive's meta table, pointer-map pages.
     const counted = taskSize.bytes + noteSize.bytes;
     expect(counted).toBeLessThanOrEqual(size.bytes - size.freeBytes);
     expect(counted).toBeGreaterThan((size.bytes - size.freeBytes) * 0.8);

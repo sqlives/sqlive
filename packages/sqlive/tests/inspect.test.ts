@@ -179,7 +179,7 @@ describe.each(drivers)('inspect() on %s', (_, makeDriver) => {
     });
   });
 
-  it('sees nothing in a file sqlive has not written to', async () => {
+  it('sees nothing in a file SQLive has not written to', async () => {
     const inspector = await inspect(await makeDriver());
     expect(inspector.collectionList).toEqual([]);
     expect(() => inspector.collection('tasks')).toThrow('unknown collection');

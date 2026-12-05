@@ -1,4 +1,4 @@
-# sqlive
+# SQLive
 
 Live queries for SQLite: a document store on top of SQLite whose query results stay current as
 writes commit. Runs on sqlite-wasm (OPFS) in the browser, on Node, and on React Native.
@@ -188,7 +188,7 @@ the [queues guide](apps/docs/guide/queues.md).
 
 ## Using it from a UI framework
 
-sqlive ships no framework bindings: a live query and a window both have `subscribe` and
+SQLive ships no framework bindings: a live query and a window both have `subscribe` and
 `getSnapshot`, which is all a binding needs. In React:
 
 ```ts

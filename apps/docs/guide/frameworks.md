@@ -1,6 +1,6 @@
 # UI frameworks
 
-sqlive ships no framework bindings. A live query and a window both have `subscribe` and
+SQLive ships no framework bindings. A live query and a window both have `subscribe` and
 `getSnapshot`, which is all a binding needs, so a hook is a few lines in your app.
 
 ## React

@@ -83,7 +83,7 @@ Changing a weight takes effect at once. Adding a field, removing one, or changin
 `digits` or `normalize`, or the collection's `searchSync`, changes how the collection is stored:
 with the [`migration` plugin](./plugins#migration) only the search tables are rebuilt from the
 stored documents (which stay as they are); without it, the collection starts empty. The same
-happens once when a version of sqlive changes how search text is normalised.
+happens once when a version of SQLive changes how search text is normalised.
 
 ## How a query matches
 
@@ -227,9 +227,9 @@ A `patch` or `update` that changes a search field reads the document first with 
 (as with computed fields), since JavaScript makes the text; one that changes other fields does not
 touch the index in any mode.
 
-With `hash` and `js`, the index holds no copy of the text: a write that bypasses sqlive (raw SQL
+With `hash` and `js`, the index holds no copy of the text: a write that bypasses SQLive (raw SQL
 on the table) leaves it as it was, and the way to put such a row right is to write it again
-through sqlive. Its index entries are keyed by rowid; sqlive never runs a full `VACUUM`, which may
+through SQLive. Its index entries are keyed by rowid; SQLive never runs a full `VACUUM`, which may
 renumber the rows of a collection with a string primary key, and neither should the app.
 
 ## search
@@ -425,7 +425,7 @@ When each is made:
   already has documents changes how it is stored: the [`migration` plugin](./plugins#migration)
   indexes each stored document without rewriting it; without it, the collection starts empty.
 - **The index entries** are written with the document, in the same transaction: by the statements
-  sqlive adds after the write (`hash`, `js`) or by triggers (`sql`, `column`).
+  SQLive adds after the write (`hash`, `js`) or by triggers (`sql`, `column`).
 
 The columns do not show in documents returned by `find`, `live` or `search`, only to plain SQL,
 such as `SELECT *` in the [DevTools](./devtools) Query tab. Names starting with `_sq` are
@@ -435,7 +435,7 @@ reserved, so they never clash with a field.
 
 ### By searchSync
 
-Measured with `node:sqlite`, through sqlive. Writes are the time per document: inserts in batches
+Measured with `node:sqlite`, through SQLive. Writes are the time per document: inserts in batches
 of 1,000, upserts of documents already stored in batches of 500, patches one call each.
 
 200,000 comments, `body` searched by words (60% of 20–120 characters, 30% of 120–600, 10% of

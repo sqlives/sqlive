@@ -238,7 +238,7 @@ export class LiveQuery {
     const want = this.complete ? all : all.slice(0, got.length);
     if (got.length !== want.length || got.some((k, i) => k !== want[i])) {
       this.host.stats.verifyMismatches++;
-      console.warn('[sqlive] live query fast path disagreed with the database', { got, want });
+      console.warn('[SQLive] live query fast path disagreed with the database', { got, want });
       this.adoptRows(expected);
       this.emit();
     }

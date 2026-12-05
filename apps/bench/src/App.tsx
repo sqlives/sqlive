@@ -241,7 +241,7 @@ export function App({ opened }: { opened: OpenedDB }) {
     <div className="app">
       <aside className="sidebar">
         <h1>
-          sqlive bench{' '}
+          SQLive bench{' '}
           <a className="devtools-link" href="devtools.html" target="sqlive-devtools" title="Open the devtools page">
             DevTools ↗
           </a>

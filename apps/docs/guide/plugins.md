@@ -80,7 +80,7 @@ database three versions behind runs three steps per document.
 ### dropRemoved
 
 A collection taken out of the schema keeps its table in the file until this is set. It is off by
-default, because a collection left out by mistake would lose its data. Only tables sqlive created
+default, because a collection left out by mistake would lose its data. Only tables SQLive created
 are dropped.
 
 ```ts

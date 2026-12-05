@@ -3,7 +3,7 @@ import { defineConfig } from 'tsup';
 
 export default defineConfig([
   {
-    // For apps with a bundler: sqlive is the app's own copy, React and TanStack come from the
+    // For apps with a bundler: SQLive is the app's own copy, React and TanStack come from the
     // package's dependencies (shared with the app's when the versions fit).
     entry: { index: 'src/index.tsx' },
     format: ['esm'],

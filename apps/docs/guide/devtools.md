@@ -61,7 +61,7 @@ Add a second page next to the app's `index.html`:
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>sqlive devtools</title>
+    <title>SQLive devtools</title>
   </head>
   <body>
     <script type="module" src="/src/devtools.ts"></script>
@@ -96,7 +96,7 @@ the versions fit (18 or 19), and brings its own otherwise.
 ### Without a bundler
 
 The package also ships a page that needs nothing else: `dist/devtools.html` and
-`dist/standalone.js` (about 100 KB gzipped), which holds sqlive and React. Copy both into the app's static files, then set
+`dist/standalone.js` (about 100 KB gzipped), which holds SQLive and React. Copy both into the app's static files, then set
 the file name and the worker's URL at the bottom of `devtools.html`:
 
 ```html
@@ -132,7 +132,7 @@ A query returns at most 1000 rows; a `SELECT` is cut in SQL, so a large table is
 
 ## Without the app's schema
 
-The page does not import the app's schemas. sqlive records each collection's layout in the file
+The page does not import the app's schemas. SQLive records each collection's layout in the file
 (the `_sqlive_meta` table), and the page rebuilds the collections from it: queries, `explain` and
 search compile to the same SQL the app runs. Two things differ from the app:
 

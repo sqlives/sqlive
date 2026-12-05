@@ -1,6 +1,6 @@
-# What is sqlive?
+# What is SQLive?
 
-sqlive is a document store on top of SQLite. You describe collections of JSON documents, write to
+SQLive is a document store on top of SQLite. You describe collections of JSON documents, write to
 them, and subscribe to queries whose results stay current as writes commit. It runs on
 sqlite-wasm with OPFS in the browser, on `node:sqlite` in Node, and on op-sqlite in React Native.
 
@@ -9,10 +9,10 @@ catalogue) and show it in long, sorted, filtered lists that change all the time.
 
 ## How a live query stays cheap
 
-Most reactive databases re-run a query after every write that touches its table. sqlive does that
+Most reactive databases re-run a query after every write that touches its table. SQLive does that
 only when it has to:
 
-1. A write commits. sqlive knows which documents changed, and has them in memory already.
+1. A write commits. SQLive knows which documents changed, and has them in memory already.
 2. Each live query checks those documents against its own selector and sort, with a JavaScript
    matcher compiled from the same query as the SQL.
 3. A document that matches is placed in, moved within, or removed from the result in memory.
@@ -25,8 +25,8 @@ write did not touch keep their object identity, so a memoised list row does not 
 
 ## What it is not
 
-- **Not a sync engine.** sqlive stores and queries data on the device. Getting data from and to a
-  server is the app's job; sqlive makes applying what arrives cheap (`bulkUpsert`, `batch`).
+- **Not a sync engine.** SQLive stores and queries data on the device. Getting data from and to a
+  server is the app's job; SQLive makes applying what arrives cheap (`bulkUpsert`, `batch`).
 - **Not an ORM over arbitrary SQL.** Queries are Mango-style selectors (plain JSON), which is what
   lets the same query run as SQL and as the in-memory matcher.
 - **Not a framework binding.** Live queries expose `subscribe` and `getSnapshot`; a hook is a few

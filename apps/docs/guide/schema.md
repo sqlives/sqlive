@@ -281,7 +281,7 @@ await col.find({ selector: { tag_ids: 3 } });
 
 ### deps
 
-By default the function gets the whole document, so sqlive cannot tell what it depends on: every
+By default the function gets the whole document, so SQLive cannot tell what it depends on: every
 `patch` and `update` of the collection reads the document first and writes it back from JavaScript.
 Declare `deps`, the top-level fields the function reads, and it gets only those:
 

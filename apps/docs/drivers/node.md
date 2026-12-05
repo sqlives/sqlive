@@ -55,5 +55,5 @@ it('archives a task', async () => {
 });
 ```
 
-The same code runs against the browser and React Native drivers, so logic built on sqlive can be
+The same code runs against the browser and React Native drivers, so logic built on SQLive can be
 tested in Node.

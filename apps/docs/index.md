@@ -2,7 +2,7 @@
 layout: home
 
 hero:
-  name: sqlive
+  name: SQLive
   text: Live queries for SQLite
   tagline: A document store on SQLite whose query results stay current as writes commit. In the browser, on Node and on React Native.
   actions:
@@ -10,7 +10,7 @@ hero:
       text: Get started
       link: /guide/getting-started
     - theme: alt
-      text: What is sqlive?
+      text: What is SQLive?
       link: /guide/
     - theme: alt
       text: Try the bench

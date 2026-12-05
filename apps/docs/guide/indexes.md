@@ -1,6 +1,6 @@
 # Indexes and storage
 
-sqlive stores each collection as a SQLite table: the primary key, the document as JSON, and a
+SQLive stores each collection as a SQLite table: the primary key, the document as JSON, and a
 column for each field an index needs. Queries compile to SQL over those columns, so they use real
 SQLite indexes. How to declare them is on the [Schema](./schema#indexes) page; this page is about
 which ones a list needs, and what they cost.
@@ -67,7 +67,7 @@ Past 16 values, a single walk is cheaper than the branches, and the query uses o
 
 ## Array fields
 
-SQLite has no index over the elements of an array. sqlive builds one: a `multi` index is a side
+SQLite has no index over the elements of an array. SQLive builds one: a `multi` index is a side
 table with one row per element, kept in the same transaction as the document.
 
 ```ts
@@ -88,7 +88,7 @@ fine when a label has few tasks.
 ## Several conditions
 
 When a query has several conditions that could each drive the page, such as a label and a set of
-statuses that each have an index ending in the sort, sqlive picks one to walk in order and checks
+statuses that each have an index ending in the sort, SQLive picks one to walk in order and checks
 the others row by row. By default it takes the one listed first in the selector; the
 [`optimizer` plugin](./plugins#optimizer) picks the most selective one from SQLite's statistics.
 

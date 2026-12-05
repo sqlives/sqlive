@@ -211,7 +211,7 @@ export class OpSqliteDriver implements SqlDriver {
 }
 
 /**
- * op-sqlite hands a blob back as an `ArrayBuffer` (or, in its Node build, a `Buffer`); sqlive's
+ * op-sqlite hands a blob back as an `ArrayBuffer` (or, in its Node build, a `Buffer`); SQLive's
  * contract is a plain `Uint8Array`. Rows are op-sqlite's own objects, so they are fixed in place.
  */
 function appendRows(into: SqlRow[], rows: Record<string, unknown>[]) {

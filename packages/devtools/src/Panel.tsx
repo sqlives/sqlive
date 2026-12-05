@@ -163,7 +163,7 @@ export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
             </button>
           ))
         ) : (
-          <p className="sqd-note">No collections yet: sqlive records them the first time the app opens the file.</p>
+          <p className="sqd-note">No collections yet: SQLive records them the first time the app opens the file.</p>
         )}
         {statsChannel && <AppStats channel={statsChannel} />}
       </nav>

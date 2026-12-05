@@ -110,7 +110,7 @@ db.driver.name; // 'wasm:opfs-sahpool', or 'wasm:memory' when it fell back
 
 ## Several tabs
 
-The OPFS pool allows one connection per origin. With `worker` given as a function, sqlive shares
+The OPFS pool allows one connection per origin. With `worker` given as a function, SQLive shares
 that connection between the tabs of the app:
 
 - One tab, picked with a Web Lock, starts the worker and holds the database: the **leader**.

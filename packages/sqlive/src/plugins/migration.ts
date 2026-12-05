@@ -31,7 +31,7 @@ export type MigrationOptions = {
   /**
    * Drop the tables of collections the schema no longer declares, so their data stops taking
    * room in the file. Off by default: a collection left out of the schema by mistake would lose
-   * its data. Only tables sqlive itself created are dropped.
+   * its data. Only tables SQLive itself created are dropped.
    */
   dropRemoved?: boolean;
 };

@@ -2,7 +2,7 @@
   "name": "@sqlive/bench-web",
   "version": "0.0.0",
   "private": true,
-  "description": "Playground and benchmarks for sqlive: an issue tracker on fake data",
+  "description": "Playground and benchmarks for SQLive: an issue tracker on fake data",
   "type": "module",
   "scripts": {
     "dev": "vite",

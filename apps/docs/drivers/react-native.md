@@ -1,6 +1,6 @@
 # React Native
 
-`@sqlive/driver-op-sqlite` runs sqlive on [op-sqlite](https://github.com/OP-Engineering/op-sqlite)
+`@sqlive/driver-op-sqlite` runs SQLive on [op-sqlite](https://github.com/OP-Engineering/op-sqlite)
 (19 or newer).
 
 ```bash
@@ -108,7 +108,7 @@ Without it, a database whose schema has search fields fails to open with `no suc
 
 ## Checking on a device
 
-The package is checked against sqlive's driver contract in both modes. To run the same checks on a
+The package is checked against SQLive's driver contract in both modes. To run the same checks on a
 device, put them on a screen of the app:
 
 ```ts

@@ -45,7 +45,7 @@ export default function App() {
       <StatusBar barStyle="dark-content" />
       <SafeAreaView style={s.screen} edges={['top', 'left', 'right', 'bottom']}>
         <View style={s.header}>
-          <Text style={s.title}>sqlive · op-sqlite</Text>
+          <Text style={s.title}>SQLive · op-sqlite</Text>
           <Segmented options={['playground', 'bench'] as const} value={tab} onChange={setTab} />
         </View>
         {tab === 'bench' && <BenchScreen />}
