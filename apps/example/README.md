@@ -33,6 +33,10 @@ Seed some data, then:
 - pick a filter preset, or let filters change at random under load
 - start "Edit labels & members": labels are renamed, recolored and archived, and members renamed.
   Only the rows that show them render again
+- open Settings (next to the project list): add, rename, recolor and delete projects, users,
+  labels and milestones, archive labels, and change who is in which project. Deleting a project
+  deletes its tasks, comments, labels and milestones in one `db.batch`; deleting a user or a
+  milestone takes it off its tasks in the same transaction
 - start a sustained load and watch the metrics panel: write latency, fast path against requery,
   write-to-render latency, frame rate
 

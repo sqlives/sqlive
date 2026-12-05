@@ -34,6 +34,7 @@ import { CommentList, TaskList, uiOptions } from './lists';
 import { MetricsPanel } from './MetricsPanel';
 import { SearchExamples } from './SearchExamples';
 import { SearchResults } from './SearchPanel';
+import { SettingsButton } from './SettingsDialog';
 import type { SearchOrder } from '@sqlive/bench/react';
 
 const MATCH_COUNT_CAP = 10_000;
@@ -146,6 +147,10 @@ export function App({ opened }: { opened: OpenedDB }) {
   const { docs: milestones } = useLiveQuery<Milestone>(sim.milestones, ofProject.milestones);
   const { docs: members } = useLiveQuery<User>(sim.users, ofProject.members);
   const project = projects.find((p) => p.id === projectId);
+  // The open project was deleted (in settings, or by another tab): open the first one left.
+  useEffect(() => {
+    if (projects.length && !project) openProject(projects[0].id);
+  }, [projects, project, openProject]);
 
   const addLog = useCallback((line: string) => {
     setLog((prev) => [`${new Date().toLocaleTimeString()}  ${line}`, ...prev].slice(0, 30));
@@ -322,7 +327,10 @@ export function App({ opened }: { opened: OpenedDB }) {
           </a>
         </h1>
         <section>
-          <div className="section-title">Project</div>
+          <div className="section-title section-title-row">
+            Project
+            <SettingsButton sim={sim} projectId={projectId} projects={projects} />
+          </div>
           {projects.length ? (
             <div className="projects">
               {projects.map((p) => (

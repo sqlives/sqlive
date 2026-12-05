@@ -123,6 +123,18 @@ const catalogOfTask = (taskId: number) => CATALOGS.get(projectOfTask(taskId)) ??
 /** A label's name as seeded, for the simulator's renames. */
 export const seededLabelName = (labelId: number) =>
   seedOf(Math.floor(labelId / 100)).labels[(labelId % 100) - 1] ?? `label ${labelId}`;
+/**
+ * The highest id the seed gives each collection. The generated tasks and comments refer to seeded
+ * records only, so a record added later takes an id above these and can never be taken for one that
+ * was deleted while a task or comment still holds its id.
+ */
+export const SEEDED_MAX_ID = {
+  projects: Math.max(...PROJECT_SEEDS.map((p) => p.id)),
+  users: USER_NAMES.length,
+  labels: Math.max(...PROJECT_SEEDS.map((p) => localId(p.id, p.labels.length - 1))),
+  milestones: Math.max(...PROJECT_SEEDS.map((p) => localId(p.id, p.milestones.length - 1))),
+};
+
 export const seededUserName = (userId: number) => USER_NAMES[userId - 1] ?? `user ${userId}`;
 
 /** Everything but tasks and comments, for a fresh database. */

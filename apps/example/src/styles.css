@@ -781,6 +781,142 @@ dialog.size-detail {
   color: var(--warn);
 }
 
+.section-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settings-btn {
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  padding: 2px 8px;
+}
+
+dialog.settings {
+  width: min(860px, calc(100vw - 32px));
+  height: min(80vh, 720px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  /* The dialog sits inside the sidebar's section title: back to plain text. */
+  font-size: 13px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+dialog.settings[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.settings::backdrop {
+  background: rgb(0 0 0 / 0.35);
+}
+
+/* The records on the left, the menu on the right. */
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 160px;
+}
+
+.settings-content {
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+
+.settings-content .hint {
+  margin: 0 0 10px;
+}
+
+.settings-menu {
+  border-left: 1px solid var(--line);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg);
+}
+
+.records {
+  display: flex;
+  flex-direction: column;
+}
+
+.record {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.add-form {
+  margin-bottom: 10px;
+}
+
+.record.archived .record-name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.record-main {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.record-main > button {
+  flex: none;
+}
+
+.record-id {
+  width: 44px;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.record-name {
+  flex: 1;
+  min-width: 0;
+}
+
+input.record-color {
+  width: 28px;
+  height: 26px;
+  flex: none;
+  padding: 1px;
+}
+
+.memberships {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding-left: 50px;
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  .settings-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+
+  .settings-menu {
+    order: -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-left: none;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
 .devtools-link {
   font-size: 12px;
   font-weight: 400;
