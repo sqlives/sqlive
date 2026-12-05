@@ -8,6 +8,6 @@ Private, never published. What the bench apps share, read from its sources (no b
 - `@sqlive/bench/react`: `useTaskWindow` and `useLiveQuery`, the hooks an app writes for itself on
   top of `collection.window()` and `collection.live()`.
 
-Used by [`apps/bench`](../../apps/bench) (browser, and the node script) and
-[`apps/rn-bench`](../../apps/rn-bench) (React Native). Nothing here touches the DOM: the apps keep
+Used by [`apps/example`](../../apps/example) (browser, and the node script) and
+[`apps/rn-example`](../../apps/rn-example) (React Native). Nothing here touches the DOM: the apps keep
 their own drivers and UI.

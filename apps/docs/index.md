@@ -13,8 +13,8 @@ hero:
       text: What is SQLive?
       link: /guide/
     - theme: alt
-      text: Try the bench
-      link: /bench/
+      text: Try the example
+      link: /example/
       target: _self
 
 features:

@@ -2,8 +2,8 @@ dist
 coverage
 pnpm-lock.yaml
 .bench_results
-apps/rn-bench/ios
-apps/rn-bench/android
-apps/rn-bench/node_modules
-apps/rn-bench/vendor
+apps/rn-example/ios
+apps/rn-example/android
+apps/rn-example/node_modules
+apps/rn-example/vendor
 apps/docs/.vitepress/cache

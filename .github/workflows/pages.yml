@@ -1,6 +1,6 @@
 name: Pages
 
-# The docs at /sqlive/ and the browser bench at /sqlive/bench/, as one GitHub Pages site.
+# The docs at /sqlive/ and the browser example at /sqlive/example/, as one GitHub Pages site.
 # Needs Settings → Pages → Source: GitHub Actions.
 
 on:

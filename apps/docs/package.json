@@ -8,7 +8,7 @@
     "dev": "vitepress dev",
     "build": "vitepress build",
     "preview": "vitepress preview",
-    "build:site": "vitepress build && BENCH_BASE=/sqlive/bench/ pnpm --filter @sqlive/bench-web build && rm -rf .vitepress/dist/bench && cp -R ../bench/dist .vitepress/dist/bench"
+    "build:site": "vitepress build && EXAMPLE_BASE=/sqlive/example/ pnpm --filter @sqlive/example build && rm -rf .vitepress/dist/example && cp -R ../example/dist .vitepress/dist/example"
   },
   "devDependencies": {
     "vitepress": "1.6.4"

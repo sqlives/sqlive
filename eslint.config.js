@@ -6,14 +6,14 @@ export default tseslint.config(
       '**/dist/**',
       '**/coverage/**',
       '**/node_modules/**',
-      'apps/rn-bench/{ios,android,vendor}/**',
+      'apps/rn-example/{ios,android,vendor}/**',
       '**/.vitepress/cache/**',
     ],
   },
   ...tseslint.configs.recommended,
   {
     // React Native's own config files are CommonJS.
-    files: ['apps/rn-bench/*.js'],
+    files: ['apps/rn-example/*.js'],
     rules: { '@typescript-eslint/no-require-imports': 'off' },
     languageOptions: { globals: { require: 'readonly', module: 'writable', __dirname: 'readonly' } },
   },

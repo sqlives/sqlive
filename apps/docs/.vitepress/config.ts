@@ -18,9 +18,9 @@ export default defineConfig({
     nav: [
       { text: 'Guide', link: '/guide/', activeMatch: '/guide/' },
       { text: 'Drivers', link: '/drivers/web', activeMatch: '/drivers/' },
-      // Not a VitePress page: a separate app built into `bench/` of the site (`pnpm build:site`).
+      // Not a VitePress page: a separate app built into `example/` of the site (`pnpm build:site`).
       // `_self` keeps the router from handling it; the base is added like any other link.
-      { text: 'Bench', link: '/bench/', target: '_self' },
+      { text: 'Example', link: '/example/', target: '_self' },
       {
         text: `v${version}`,
         items: [{ text: 'Changelog', link: `${repo}/releases` }],
