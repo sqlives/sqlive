@@ -6,18 +6,18 @@ The examples on this page use the `tasks` collection from [Schema](./schema):
 const tasks = db.collection('tasks');
 ```
 
-| Method                               | Does                                            | Resolves to                 |
-| ------------------------------------ | ----------------------------------------------- | --------------------------- |
-| [`upsert(doc)`](#upsert)             | Inserts a document, or replaces it whole        | whether it was written      |
-| [`bulkUpsert(docs)`](#bulkupsert)    | `upsert` for many documents, in one statement   | how many were written       |
-| [`insert(doc)`](#insert)             | Inserts a document unless its key is stored     | whether it was inserted     |
-| [`bulkInsert(docs)`](#insert)        | `insert` for many documents, in one statement   | the keys inserted           |
-| [`patch(key, fields)`](#patch)       | Replaces some top-level fields of one document  | whether the document exists |
-| [`update(query, ops)`](#update)      | `$set`, `$unset`, `$inc` on every match         | the changed documents       |
-| [`modify(key, fn)`](#modify)         | Reads one document, changes it in JS, writes it | the stored document         |
-| [`remove(key)`](#remove)             | Removes one document                            | nothing                     |
-| [`removeByIds(keys)`](#removebyids)  | Removes several documents                       | nothing                     |
-| [`removeWhere(query)`](#removewhere) | Removes every match                             | nothing                     |
+| Method                               | Does                                             | Resolves to                 |
+| ------------------------------------ | ------------------------------------------------ | --------------------------- |
+| [`upsert(doc)`](#upsert)             | Inserts a document, or replaces it whole         | whether it was written      |
+| [`bulkUpsert(docs)`](#bulkupsert)    | `upsert` for many documents, in one statement    | how many were written       |
+| [`insert(doc)`](#insert)             | Inserts a document unless its key is stored      | whether it was inserted     |
+| [`bulkInsert(docs)`](#insert)        | `insert` for many documents, in one statement    | the keys inserted           |
+| [`patch(key, fields)`](#patch)       | Replaces some top-level fields of one document   | whether the document exists |
+| [`update(query, ops)`](#update)      | `$set`, `$unset`, `$inc`, `$pull` on every match | the changed documents       |
+| [`modify(key, fn)`](#modify)         | Reads one document, changes it in JS, writes it  | the stored document         |
+| [`remove(key)`](#remove)             | Removes one document                             | nothing                     |
+| [`removeByIds(keys)`](#removebyids)  | Removes several documents                        | nothing                     |
+| [`removeWhere(query)`](#removewhere) | Removes every match                              | nothing                     |
 
 Every write resolves once its transaction has committed and live queries have been told about it.
 
@@ -127,11 +127,12 @@ await tasks.patch(404, { status: 'done' }); // false: there is no task 404, noth
 
 A Mongo-style update of every document that matches a query:
 
-| Operator | Does                                          |
-| -------- | --------------------------------------------- |
-| `$set`   | Sets fields or dotted paths                   |
-| `$unset` | Removes them                                  |
-| `$inc`   | Adds to a number; a missing value counts as 0 |
+| Operator | Does                                                                                |
+| -------- | ----------------------------------------------------------------------------------- |
+| `$set`   | Sets fields or dotted paths                                                         |
+| `$unset` | Removes them                                                                        |
+| `$inc`   | Adds to a number; a missing value counts as 0                                       |
+| `$pull`  | Takes a value, or `{ $in: [...] }` of values, out of an array (numbers and strings) |
 
 ```ts
 // Archive every finished task of project 1.
@@ -143,6 +144,9 @@ await tasks.update({ selector: { 'assignee.id': 7 } }, { $set: { 'assignee.name'
 // Drop a field from every task that has it.
 await tasks.update({ selector: { meta: { $exists: true } } }, { $unset: { meta: '' } });
 
+// Take labels 3 and 4 off every task that has them: one statement, through the multi index.
+await tasks.update({ selector: { label_ids: { $in: [3, 4] } } }, { $pull: { label_ids: { $in: [3, 4] } } });
+
 // Only the 10 oldest open tasks: sort and limit narrow the update like a find.
 await tasks.update(
   { selector: { status: 'open' }, sort: [{ updated_at: 'asc' }], limit: 10 },
@@ -151,8 +155,10 @@ await tasks.update(
 ```
 
 `update` resolves to the documents as they are after the change. Like `patch`, it runs in SQL, so
-`$inc` from two places at once counts both. Updating the primary key, or any other operator, throws
-a `SqliveQueryError`.
+`$inc` from two places at once counts both. `$pull` keeps the order of what stays and takes every
+copy of a value out; a document without the array, or with something else there, is left as it is.
+Updating the primary key, `$pull` with another operator on the same field, or any other operator,
+throws a `SqliveQueryError`.
 
 ## modify
 

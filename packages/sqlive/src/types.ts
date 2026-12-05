@@ -182,4 +182,6 @@ export type UpdateQuery<Doc = any> = {
   $set?: Partial<Doc> & Record<string, any>;
   $unset?: Partial<Record<keyof Doc, any>> & Record<string, any>;
   $inc?: Partial<Record<keyof Doc, number>> & Record<string, number>;
+  /** Takes a value, or `{ $in: [...] }` of values, out of an array: numbers and strings. */
+  $pull?: Record<string, string | number | { $in: (string | number)[] }>;
 };

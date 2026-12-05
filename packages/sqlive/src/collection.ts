@@ -173,10 +173,13 @@ const chunk = <T>(items: T[], size: number): T[][] => {
 
 const placeholders = (count: number) => new Array(count).fill('?').join(', ');
 
+const UPDATE_OPERATORS = ['$set', '$unset', '$inc', '$pull'] as const;
+type UpdateOperator = (typeof UPDATE_OPERATORS)[number];
+
 /** Compiles a relation's `where` against the collection it reads from. */
 export type CompileWhere = (def: TableDef, where: Selector) => (doc: any) => boolean;
 
-/** `$set` / `$inc` / `$unset` applied in JavaScript, with the meaning the SQL path gives them. */
+/** `$set` / `$inc` / `$unset` / `$pull` applied in JavaScript, with the meaning the SQL path gives them. */
 const applyUpdate = (doc: any, update: UpdateQuery): any => {
   const next = { ...doc };
   const walk = (path: string, create: boolean): { parent: any; key: string } | undefined => {
@@ -206,7 +209,26 @@ const applyUpdate = (doc: any, update: UpdateQuery): any => {
     const target = walk(path, false);
     if (target) delete target.parent[target.key];
   });
+  Object.keys(update.$pull || {}).forEach((path) => {
+    const target = walk(path, false);
+    const list = target?.parent[target.key];
+    if (!Array.isArray(list)) return;
+    const values = pullValues(path, (update.$pull as any)[path]);
+    target!.parent[target!.key] = list.filter((item) => !values.includes(item));
+  });
   return next;
+};
+
+/** The values `$pull` takes out of an array: one value, or `{ $in: [...] }`. Numbers and strings only. */
+const pullValues = (path: string, operand: unknown): (string | number)[] => {
+  const values =
+    operand !== null && typeof operand === 'object' && !Array.isArray(operand) && '$in' in operand
+      ? (operand as { $in: unknown }).$in
+      : [operand];
+  if (!Array.isArray(values) || values.some((v) => typeof v !== 'number' && typeof v !== 'string')) {
+    throw new SqliveQueryError(`$pull ${path}: give a number, a string, or { $in: [...] } of them`);
+  }
+  return values as (string | number)[];
 };
 
 /**
@@ -833,11 +855,14 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     );
   }
 
-  /** Mongo-style update of every match: `$set`, `$unset` and `$inc`. Resolves to the updated documents. */
+  /**
+   * Mongo-style update of every match: `$set`, `$unset`, `$inc`, and `$pull` (takes a value, or
+   * `{ $in: [...] }` of values, out of an array). Resolves to the updated documents.
+   */
   async update(query: Query<Doc>, update: UpdateQuery<Doc>): Promise<Doc[]> {
     const ops: any = update || {};
     Object.keys(ops).forEach((op) => {
-      if (op !== '$set' && op !== '$unset' && op !== '$inc') {
+      if (!UPDATE_OPERATORS.includes(op as UpdateOperator)) {
         throw new SqliveQueryError(`update operator ${op} is not supported`);
       }
       if (Object.keys(ops[op] || {}).includes(this.def.primaryPath)) {
@@ -855,15 +880,20 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
       });
     });
     if (!Object.keys(ops).some((op) => Object.keys(ops[op] || {}).length)) return [];
-    const touched = new Set<string>();
-    Object.keys(ops).forEach((op) => Object.keys(ops[op] || {}).forEach((path) => touched.add(path.split('.')[0])));
-    // The top-level fields whose whole new value the update holds: computed columns can follow them.
-    const touchedElsewhere = (field: string) =>
-      ['$inc', '$unset'].some((op) => Object.keys(ops[op] || {}).some((path) => path.split('.')[0] === field));
-    const given = new Set(Object.keys(ops.$set || {}).filter((path) => !path.includes('.') && !touchedElsewhere(path)));
-    // Search text made in JavaScript: an update that reaches it cannot be done in SQL.
-    const reachesSearch = [...touched].some((root) => this.def.searchNeedsJs(root));
-    if (this.def.computedNeedsDoc(touched, given) || reachesSearch) {
+    Object.keys(ops.$pull || {}).forEach((path) => {
+      pullValues(path, ops.$pull[path]);
+      const field = this.def.schema.fields[path];
+      if (!path.includes('.') && field && field.kind !== 'array' && field.kind !== 'json') {
+        throw new SqliveQueryError(`$pull ${path}: not an array`);
+      }
+      const clash = (['$set', '$inc', '$unset'] as const).find((op) =>
+        Object.keys(ops[op] || {}).some(
+          (other) => other === path || other.startsWith(`${path}.`) || path.startsWith(`${other}.`)
+        )
+      );
+      if (clash) throw new SqliveQueryError(`$pull ${path}: ${clash} changes the same field`);
+    });
+    if (this.updateNeedsDoc(ops)) {
       let written: Written[] = [];
       return this.host.write<Doc[]>({
         ...this.op(
@@ -896,6 +926,44 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
         tracked: true,
       });
     }
+    const { sql: where, params: whereParams } = this.matchClause(query);
+    return this.host.write<Doc[]>(
+      this.op(
+        { kind: 'update', query, update: ops },
+        {
+          statements: [this.updateStatement(ops, { sql: where, params: whereParams })],
+          finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: this.parseRows(rows) }),
+        }
+      )
+    );
+  }
+
+  /** The top-level fields an update reaches, and those whose whole new value it holds. */
+  private updateFields(ops: any): { touched: Set<string>; given: Set<string> } {
+    const touched = new Set<string>();
+    Object.keys(ops).forEach((op) => Object.keys(ops[op] || {}).forEach((path) => touched.add(path.split('.')[0])));
+    // The top-level fields whose whole new value the update holds: computed columns can follow them.
+    const touchedElsewhere = (field: string) =>
+      ['$inc', '$unset', '$pull'].some((op) => Object.keys(ops[op] || {}).some((path) => path.split('.')[0] === field));
+    const given = new Set(Object.keys(ops.$set || {}).filter((path) => !path.includes('.') && !touchedElsewhere(path)));
+    return { touched, given };
+  }
+
+  /**
+   * The update reaches a computed field it cannot give the value of, or search text made in
+   * JavaScript: it must read each document and write it back, SQL cannot do it alone.
+   */
+  private updateNeedsDoc(ops: any): boolean {
+    const { touched, given } = this.updateFields(ops);
+    return this.def.computedNeedsDoc(touched, given) || [...touched].some((root) => this.def.searchNeedsJs(root));
+  }
+
+  /**
+   * One `UPDATE` of the rows `where` matches, returning each new document. Only for an update
+   * `updateNeedsDoc` says SQL can do.
+   */
+  private updateStatement(ops: any, where: { sql: string; params: SqlValue[] }): SqlStatement {
+    const { touched, given } = this.updateFields(ops);
     const data = this.data;
     const setPairs: string[] = [];
     const setParams: SqlValue[] = [];
@@ -936,6 +1004,29 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
         }
       });
     });
+    // `$pull`: the array without the values, element order kept. json_replace leaves a document
+    // without the field alone, and anything but an array keeps its value.
+    const pullPairs: string[] = [];
+    const pullParams: SqlValue[] = [];
+    const directPulls: { field: string; path: string }[] = [];
+    Object.keys(ops.$pull || {}).forEach((field) => {
+      const path = jsonPathLiteral(field.split('.'));
+      const values = pullValues(field, ops.$pull[field]);
+      pullPairs.push(
+        `${path}, json(CASE WHEN json_type(${data}, ${path}) = 'array' THEN ` +
+          // A number or a string as its value; anything else (an object, true, null) as its JSON.
+          `(SELECT json_group_array(CASE WHEN j.type IN ('integer', 'real', 'text') THEN j.value ELSE json(${data} -> j.fullkey) END) ` +
+          `FROM (SELECT type, value, fullkey FROM json_each(${data}, ${path}) ORDER BY key) AS j ` +
+          `WHERE NOT (j.type IN ('integer', 'real', 'text') AND j.value IN (${placeholders(values.length)}))) ` +
+          `ELSE ${data} -> ${path} END)`
+      );
+      pullParams.push(...values);
+      this.def.columnsOf(field.split('.')[0]).forEach((column) => {
+        if (column.virtual || column.computed) return;
+        if (column.name === field && !column.path && !column.multi) directPulls.push({ field, path });
+        else recompute.add(column);
+      });
+    });
     const setDoc: Record<string, unknown> = {};
     given.forEach((field) => (setDoc[field] = ops.$set[field] === undefined ? null : ops.$set[field]));
     this.def.computedFromWrite(touched).forEach((column) => {
@@ -944,7 +1035,14 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     });
     let dataExpr = data;
     if (setPairs.length) dataExpr = `json_set(${dataExpr}, ${setPairs.join(', ')})`;
+    if (pullPairs.length) dataExpr = `json_replace(${dataExpr}, ${pullPairs.join(', ')})`;
     if (removePaths.length) dataExpr = `json_remove(${dataExpr}, ${removePaths.join(', ')})`;
+    // The parameters of `dataExpr`, in order: every expression that repeats it repeats them.
+    const dataParams = [...setParams, ...pullParams];
+    directPulls.forEach(({ field, path }) => {
+      columnSets.push(`${quoteIdent(field)} = json_extract(${dataExpr}, ${path})`);
+      columnParams.push(...dataParams);
+    });
     // Every expression of a SET sees the row as it was, so each of these repeats the new document.
     recompute.forEach((column) => {
       const multi = column.multi;
@@ -958,25 +1056,14 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
       } else {
         columnSets.push(`${quoteIdent(column.name)} = json_extract(${dataExpr}, ${jsonPathLiteral(column.path!)})`);
       }
-      columnParams.push(...setParams);
+      columnParams.push(...dataParams);
     });
-    const { sql: where, params: whereParams } = this.matchClause(query);
-    return this.host.write<Doc[]>(
-      this.op(
-        { kind: 'update', query, update: ops },
-        {
-          statements: [
-            {
-              sql:
-                `UPDATE ${this.table} SET ${[`${data} = ${dataExpr}`, ...columnSets].join(', ')} ` +
-                `WHERE ${where} RETURNING ${this.pk} AS k, ${this.doc}`,
-              params: [...setParams, ...columnParams, ...whereParams],
-            },
-          ],
-          finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: this.parseRows(rows) }),
-        }
-      )
-    );
+    return {
+      sql:
+        `UPDATE ${this.table} SET ${[`${data} = ${dataExpr}`, ...columnSets].join(', ')} ` +
+        `WHERE ${where.sql} RETURNING ${this.pk} AS k, ${this.doc}`,
+      params: [...dataParams, ...columnParams, ...where.params],
+    };
   }
 
   async remove(key: Key): Promise<void> {
