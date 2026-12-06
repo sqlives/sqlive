@@ -10,19 +10,23 @@ const SECTIONS: { key: Section; label: string; hint: string }[] = [
   {
     key: 'projects',
     label: 'Projects',
-    hint: 'Deleting a project is one remove: onDelete cascades to its tasks, their comments, its labels and milestones, and takes it out of its members’ lists.',
+    hint: 'Deleting a project is one remove: its labels and milestones go with it, and it leaves its members’ lists. Its tasks and their comments are removed after, in the background (deferred cascade), while the lists keep working.',
   },
   {
     key: 'users',
     label: 'Users',
-    hint: 'Deleting a user (onDelete: setNull) unassigns their tasks and takes them off the watchers. Their comments show no author.',
+    hint: 'Deleting a user unassigns their tasks and takes them off the watchers, in the background (deferred setNull). Their comments show no author.',
   },
   {
     key: 'labels',
     label: 'Labels',
-    hint: 'Archived labels stay on their tasks (filters still match them) but are no longer shown. Deleting a label takes it out of its tasks (onDelete: setNull).',
+    hint: 'Archived labels stay on their tasks (filters still match them) but are no longer shown. Deleting a label takes it out of its tasks in the background (deferred setNull).',
   },
-  { key: 'milestones', label: 'Milestones', hint: 'Deleting a milestone takes it off its tasks (onDelete: setNull).' },
+  {
+    key: 'milestones',
+    label: 'Milestones',
+    hint: 'Deleting a milestone takes it off its tasks in the background (deferred setNull).',
+  },
 ];
 
 const BY_ID = { sort: [{ id: 'asc' as const }] };

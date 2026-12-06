@@ -204,7 +204,8 @@ await tasks.remove(1);
 ```
 
 A removal also does what the relations into the collection ask for in their `onDelete`: see
-[Relations: onDelete](/guide/schema#ondelete). It is part of the same transaction.
+[Relations: onDelete](/guide/schema#ondelete). It is part of the same transaction, unless the
+relation defers it.
 
 ## removeByIds
 

@@ -158,6 +158,8 @@ const live = db
   and sort on the stored keys (`label_ids`), not on fields of the related documents.
 - `onDelete: 'cascade' | 'setNull'` on a relation removes, or unlinks, the documents that point
   to a removed one, in the same transaction: one statement per relation, through an index on `by`.
+  `{ action, deferred: true }` does it after the removal instead, a chunk at a time, so reads and
+  live queries keep going while a million documents are unlinked.
 - Rows changed with raw SQL through `db.driver` bypass live queries, and the memory copy too.
 
 ## Queues

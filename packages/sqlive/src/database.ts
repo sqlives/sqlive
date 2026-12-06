@@ -1,7 +1,13 @@
 import { Collection } from './collection';
-import { expandOp } from './collection';
-import type { CollectionHost, WriteOp } from './collection';
-import type { CollectionSchema, DocOf, RelationsOf } from './schema';
+import {
+  expandOp,
+  isDeferredOnDelete,
+  nextOnDeleteJobStatement,
+  ON_DELETE_TABLE_NAME,
+  onDeleteCreateStatement,
+} from './collection';
+import type { CollectionHost, OnDeleteJob, WriteOp } from './collection';
+import type { CollectionSchema, DocOf, RelationDef, RelationsOf } from './schema';
 import { compileQuery } from './query';
 import type { Plugin } from './plugin';
 import { Queue, queueCreateStatements, queueNamesStatement, queueStatsStatement } from './queue';
@@ -30,7 +36,15 @@ export type DatabaseOptions<C extends Record<string, CollectionSchema>> = {
    * apply records to the data and ack them in one transaction.
    */
   queues?: boolean;
+  /**
+   * Documents set null or removed per transaction by a deferred `onDelete` (see
+   * `OnDeleteOptions`). Default 1000: on a phone or in a browser, about 100 ms each.
+   */
+  onDeleteChunkSize?: number;
 };
+
+/** Before trying deferred `onDelete` work again after it failed. */
+const ON_DELETE_RETRY_MS = 1000;
 
 type IsAny<T> = 0 extends 1 & T ? true : false;
 
@@ -147,6 +161,13 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   private readonly beforeCommit: NonNullable<Plugin['beforeCommit']>[];
   private readonly afterCommit: NonNullable<Plugin['afterCommit']>[];
   private unsubscribe?: () => void;
+  /** Deferred `onDelete` work: whether this database has its table, and the loop that runs it. */
+  private onDeleteTable = false;
+  private onDeleteRun?: Promise<void>;
+  private onDeleteAgain = false;
+  private onDeleteRetry?: ReturnType<typeof setTimeout>;
+  private onDeleteError?: unknown;
+  private stopping = false;
 
   constructor(private readonly options: DatabaseOptions<C>) {
     this.maxOps = options.maxOpsPerTransaction || 1000;
@@ -236,6 +257,14 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       statements.push(...def.createStatements());
     }
     if (this.options.queues) statements.push(...queueCreateStatements());
+    const defers = defs.some((def) =>
+      Object.values((def.schema.relations || {}) as Record<string, RelationDef>).some((relation) =>
+        isDeferredOnDelete(relation.onDelete)
+      )
+    );
+    // Kept while it may hold work left by an older schema, so that work is still finished or dropped.
+    this.onDeleteTable = defers || existing.some((row) => row.name === ON_DELETE_TABLE_NAME);
+    if (defers) statements.push(onDeleteCreateStatement());
     await driver.execute(statements, { transaction: true });
     this.sqlDriver = driver;
     if (driver.shared) this.host.shared = true;
@@ -270,6 +299,8 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         ],
       }));
     for (const plugin of plugins) await plugin.onOpen?.({ driver, tables: defs, removed, stats: this.stats });
+    // Work a closed or reloaded page left unfinished.
+    this.runOnDelete();
     return this;
   }
 
@@ -457,8 +488,35 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     return measureSize(this.driver, options.collections ? Object.keys(this.options.collections) : undefined);
   }
 
+  /**
+   * Resolves once no deferred `onDelete` work is left: every document that referred to a removed
+   * one has been set null or removed. Work queued meanwhile is waited for too. Rejects with the
+   * error if a chunk fails (the work is tried again a second later all the same).
+   */
+  async onDeleteSettled(): Promise<void> {
+    if (!this.onDeleteTable) return;
+    for (;;) {
+      await this.drain();
+      if (this.onDeleteRun) {
+        await this.onDeleteRun;
+        if (this.onDeleteError !== undefined) throw this.onDeleteError;
+        continue;
+      }
+      if (this.stopping || !(await this.read(nextOnDeleteJobStatement())).length) return;
+      this.runOnDelete();
+    }
+  }
+
+  /** Stops the deferred `onDelete` loop after its current chunk. What is left resumes on the next open. */
+  private async stopOnDelete() {
+    this.stopping = true;
+    clearTimeout(this.onDeleteRetry);
+    await this.onDeleteRun;
+  }
+
   /** Waits for queued writes, then closes the driver. */
   async close(): Promise<void> {
+    await this.stopOnDelete();
     await this.drain();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
@@ -471,6 +529,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
 
   /** Closes the database and deletes its file. */
   async destroy(): Promise<void> {
+    await this.stopOnDelete();
     await this.drain();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
@@ -484,6 +543,54 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   }
 
   // ------------------------------------------------------------------ internals
+
+  /**
+   * Starts the loop that works through deferred `onDelete` work, or tells the running one to look
+   * again. One chunk is one write, queued like any other, with a turn of the event loop between
+   * chunks: reads, live queries and other writes go in between.
+   */
+  private runOnDelete() {
+    if (!this.onDeleteTable || this.stopping) return;
+    if (this.onDeleteRun) {
+      this.onDeleteAgain = true;
+      return;
+    }
+    clearTimeout(this.onDeleteRetry);
+    this.onDeleteError = undefined;
+    const size = this.options.onDeleteChunkSize ?? 1000;
+    this.onDeleteRun = (async () => {
+      try {
+        do {
+          this.onDeleteAgain = false;
+          while (!this.stopping) {
+            const [row] = await this.read(nextOnDeleteJobStatement());
+            if (!row) break;
+            const job: OnDeleteJob = {
+              id: Number(row.id),
+              child: String(row.child),
+              relation: String(row.relation),
+              key: row.key as SqlValue,
+            };
+            const child = this.collections.get(job.child);
+            if (child) await child.runOnDeleteJob(job, size);
+            else
+              await this.driver.execute([
+                { sql: `DELETE FROM ${quoteIdent(ON_DELETE_TABLE_NAME)} WHERE id = ?`, params: [job.id] },
+              ]);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        } while (this.onDeleteAgain && !this.stopping);
+      } catch (err) {
+        this.onDeleteError = err;
+        if (!this.stopping) {
+          console.warn('[SQLive] deferred onDelete failed; trying again', err);
+          this.onDeleteRetry = setTimeout(() => this.runOnDelete(), ON_DELETE_RETRY_MS);
+        }
+      } finally {
+        this.onDeleteRun = undefined;
+      }
+    })();
+  }
 
   private async read(statement: SqlStatement): Promise<SqlRow[]> {
     const started = performance.now();
@@ -666,6 +773,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       );
     }
     settle.forEach((fn) => fn());
+    if (units.some((unit) => unit.ops.some((op) => op.defers))) this.runOnDelete();
   }
 }
 

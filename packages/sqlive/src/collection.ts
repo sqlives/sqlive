@@ -6,7 +6,7 @@ import { planLines, planWarnings } from './explain';
 import type { Explanation } from './explain';
 import type { PendingWrite, QueryEvent } from './plugin';
 import { DATA_COLUMN, jsonPathLiteral, quoteIdent, SIDE_KEY, SIDE_VALUE, toSqlValue } from './table';
-import type { OnDelete } from './schema';
+import type { OnDelete, OnDeleteOptions } from './schema';
 import type { ColumnDef, TableDef } from './table';
 import { SqliveError, SqliveQueryError } from './types';
 import { compileSearch, searchHits } from './searchQuery';
@@ -63,13 +63,41 @@ export type WriteOp = {
    * does to the documents that refer to the removed ones (`onDelete`).
    */
   before?: WriteOp[];
+  /** Leaves deferred `onDelete` work: the database starts on it once this commits. */
+  defers?: boolean;
 };
+
+/**
+ * Deferred `onDelete` work, one row per relation and removed key that documents referred to when
+ * it was removed. What is left of it is not stored: it is whatever still refers to `key`, found
+ * through the index the relation needs anyway.
+ */
+export const ON_DELETE_TABLE_NAME = '_sqlive_ondelete';
+const ON_DELETE_TABLE = quoteIdent(ON_DELETE_TABLE_NAME);
+
+export const onDeleteCreateStatement = (): SqlStatement => ({
+  sql: `CREATE TABLE IF NOT EXISTS ${ON_DELETE_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, child TEXT NOT NULL, relation TEXT NOT NULL, key)`,
+});
+
+/** The oldest piece of deferred `onDelete` work. */
+export const nextOnDeleteJobStatement = (): SqlStatement => ({
+  sql: `SELECT id, child, relation, key FROM ${ON_DELETE_TABLE} ORDER BY id LIMIT 1`,
+});
+
+export type OnDeleteJob = { id: number; child: string; relation: string; key: SqlValue };
+
+/** Whether a relation's `onDelete` is deferred. */
+export const isDeferredOnDelete = (rule: OnDelete | OnDeleteOptions | undefined): boolean =>
+  typeof rule === 'object' && !!rule && !!rule.deferred;
 
 /** The ops of a write, `before` ones first: the write's own op is the last. */
 export const expandOp = (op: WriteOp): WriteOp[] => (op.before?.length ? [...op.before, op] : [op]);
 
-/** SQL for a set of primary keys: the inside of an `IN (...)`, a list of parameters or a sub-select. */
-type KeySet = { sql: string; params: SqlValue[] };
+/**
+ * SQL for a set of primary keys: the inside of an `IN (...)`, a list of parameters or a sub-select.
+ * `values` is set when it is a list.
+ */
+type KeySet = { sql: string; params: SqlValue[]; values?: SqlValue[] };
 
 /** A relation of another collection into this one, with something to do when its documents go. */
 type Referrer = {
@@ -77,8 +105,11 @@ type Referrer = {
   name: string;
   by: string;
   onDelete: 'cascade' | 'setNull';
-  /** With `many`: the side table of the multi index on `by`. */
+  /** Done after the removal, a chunk at a time, instead of in its transaction. */
+  deferred: boolean;
+  /** With `many`: the side table of the multi index on `by`, and the column it is kept from. */
   multiTable?: string;
+  multiColumn?: string;
 };
 
 export type CollectionHost = LiveQueryHost & {
@@ -273,6 +304,8 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
   private relations = new Map<string, ResolvedRelation>();
   /** Relations of other collections into this one with an `onDelete`. */
   private readonly referrers: Referrer[] = [];
+  /** This collection's own relations with a deferred `onDelete`, by name. */
+  private readonly deferredReferrers = new Map<string, Referrer>();
   private readonly table: string;
   private readonly pk: string;
   private readonly data = quoteIdent(DATA_COLUMN);
@@ -391,15 +424,20 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
           keysOf: (doc) => relationKeys(doc, read, many, source.def),
           match: where ? compileWhere(source.def, where) : undefined,
         };
-        const onDelete = relations[name].onDelete ?? 'nothing';
-        if (onDelete !== 'nothing') source.addReferrer(this.referrerOf(name, onDelete));
+        const rule = relations[name].onDelete ?? 'nothing';
+        const onDelete = typeof rule === 'object' && rule ? rule.action : rule;
+        if (onDelete !== 'nothing') {
+          const referrer = this.referrerOf(name, onDelete, isDeferredOnDelete(rule));
+          source.addReferrer(referrer);
+          if (referrer.deferred) this.deferredReferrers.set(name, referrer);
+        }
         return [name, resolved];
       })
     );
   }
 
   /** Checks that a relation's `onDelete` can be done, in SQL and through an index. */
-  private referrerOf(name: string, onDelete: OnDelete): Referrer {
+  private referrerOf(name: string, onDelete: OnDelete, deferred: boolean): Referrer {
     const { by, many = false } = this.def.schema.relations![name];
     const fail = (why: string): never => {
       throw new SqliveError(`collection ${this.def.name}: relation ${name}: onDelete '${onDelete}' ${why}`);
@@ -407,10 +445,12 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     if (onDelete !== 'cascade' && onDelete !== 'setNull') fail('is not one of nothing, cascade, setNull');
     const field = this.def.schema.fields[by];
     let multiTable: string | undefined;
+    let multiColumn: string | undefined;
     if (many) {
       const multi = this.def.multis.find((m) => m.path === by && !m.elementPath.length);
       if (!multi) fail(`needs a multi index on ${by}, to find the documents that refer to a removed one`);
       multiTable = multi!.table;
+      multiColumn = multi!.column;
     } else if (by !== this.def.primaryPath && !this.def.indexes.some((index) => index[0] === by)) {
       fail(`needs an index that starts with ${by}, to find the documents that refer to a removed one`);
     }
@@ -422,7 +462,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
         fail(`cannot be done in SQL: ${by} feeds a computed field without deps or search text made in JavaScript`);
       }
     }
-    return { child: this, name, by, onDelete: onDelete as Referrer['onDelete'], multiTable };
+    return { child: this, name, by, onDelete: onDelete as Referrer['onDelete'], deferred, multiTable, multiColumn };
   }
 
   private setNullUpdate(by: string, many: boolean) {
@@ -451,6 +491,17 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
   }
 
   /**
+   * A select of the primary keys (as `k`) of the documents here that refer, through `referrer`, to
+   * the one key `value` (SQL: a parameter or a column), straight from the index the relation needs:
+   * the side table of a multi index, or an index that starts with `by`.
+   */
+  private referringKeys(referrer: Referrer, value: string): string {
+    return referrer.multiTable
+      ? `SELECT ${quoteIdent(SIDE_KEY)} AS k FROM ${quoteIdent(referrer.multiTable)} WHERE ${quoteIdent(SIDE_VALUE)} = ${value}`
+      : `SELECT ${this.pk} AS k FROM ${this.table} WHERE ${quoteIdent(referrer.by)} = ${value}`;
+  }
+
+  /**
    * What removing the documents with these keys does elsewhere, as ops to run before the removal
    * itself: the parent rows are still there for sub-selects to read. A cascade runs what cascades
    * from it first.
@@ -459,6 +510,28 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     const ops: WriteOp[] = [];
     for (const referrer of this.referrers) {
       const child = referrer.child;
+      if (referrer.deferred) {
+        // A note per removed key that something refers to; the work itself comes after the commit.
+        const removed: SqlStatement = keys.values
+          ? { sql: 'SELECT value FROM json_each(?)', params: [JSON.stringify(keys.values)] }
+          : { sql: keys.sql, params: keys.params };
+        const refers = child.referringKeys(referrer, 'removed.k');
+        ops.push({
+          collection: child.def.name,
+          defers: true,
+          statements: [
+            {
+              sql:
+                `WITH removed(k) AS (${removed.sql}) ` +
+                `INSERT INTO ${ON_DELETE_TABLE} (child, relation, key) SELECT ?, ?, k FROM removed ` +
+                `WHERE EXISTS (${refers})`,
+              params: [...(removed.params || []), child.def.name, referrer.name],
+            },
+          ],
+          finish: () => ({ value: undefined }),
+        });
+        continue;
+      }
       const where = child.referringTo(referrer, keys);
       if (referrer.onDelete === 'cascade') {
         ops.push(
@@ -487,6 +560,70 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
       }
     }
     return ops;
+  }
+
+  /**
+   * @internal One chunk of deferred `onDelete` work of one of this collection's relations: up to
+   * `size` documents that still refer to the removed key are set null or removed. The note goes
+   * in the same transaction once nothing refers to the key any more. Resolves once committed.
+   */
+  async runOnDeleteJob(job: OnDeleteJob, size: number): Promise<void> {
+    const referrer = this.deferredReferrers.get(job.relation);
+    const finish = () => ({ value: undefined });
+    if (!referrer) {
+      // The schema changed since: the relation is gone, or no longer deferred.
+      await this.host.write({
+        collection: this.def.name,
+        statements: [{ sql: `DELETE FROM ${ON_DELETE_TABLE} WHERE id = ?`, params: [job.id] }],
+        finish,
+      });
+      return;
+    }
+    const key = job.key;
+    const referring: SqlStatement = { sql: this.referringKeys(referrer, '?'), params: [key] };
+    const rows = await this.host.read({ sql: `${referring.sql} LIMIT ${Math.max(1, size)}`, params: referring.params });
+    const done: SqlStatement = {
+      sql: `DELETE FROM ${ON_DELETE_TABLE} WHERE id = ? AND NOT EXISTS (${referring.sql} LIMIT 1)`,
+      params: [job.id, ...referring.params!],
+    };
+    if (!rows.length) {
+      await this.host.write({ collection: this.def.name, statements: [done], finish });
+      return;
+    }
+    // Read before the write, so checked again in it: a document changed in between may no longer refer.
+    const stillRefers = referrer.multiColumn
+      ? `EXISTS (SELECT 1 FROM json_each(${quoteIdent(referrer.multiColumn)}) WHERE value = ?)`
+      : `${quoteIdent(referrer.by)} = ?`;
+    const where = {
+      sql: `${this.pk} IN (SELECT value FROM json_each(?)) AND ${stillRefers}`,
+      params: [JSON.stringify([...new Set(rows.map((row) => row.k))]), key],
+    };
+    if (referrer.onDelete === 'cascade') {
+      await this.host.write({
+        collection: this.def.name,
+        tracked: this.def.tracked,
+        statements: [
+          { sql: `DELETE FROM ${this.table} WHERE ${where.sql} RETURNING ${this.pk} AS k`, params: where.params },
+          done,
+        ],
+        finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
+        before: this.referrers.length
+          ? this.onDeleteOps({ sql: `SELECT ${this.pk} FROM ${this.table} WHERE ${where.sql}`, params: where.params })
+          : undefined,
+      });
+      return;
+    }
+    const many = !!referrer.multiTable;
+    const update = this.setNullUpdate(referrer.by, many);
+    await this.host.write({
+      collection: this.def.name,
+      tracked: this.def.tracked,
+      statements: [
+        this.updateStatement(update, where, many ? new Map([[referrer.by, { sql: '?', params: [key] }]]) : undefined),
+        done,
+      ],
+      finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: undefined }),
+    });
   }
 
   private relationsOf(names: readonly string[] | undefined): ResolvedRelation[] {
@@ -1209,7 +1346,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
           statements,
           finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
           before: this.referrers.length
-            ? parts.flatMap((part) => this.onDeleteOps({ sql: placeholders(part.length), params: part }))
+            ? parts.flatMap((part) => this.onDeleteOps({ sql: placeholders(part.length), params: part, values: part }))
             : undefined,
         }
       )

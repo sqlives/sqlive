@@ -1,5 +1,14 @@
 import { defineCollection, t } from 'sqlive';
-import type { Collection, DocOf, IndexDef, OnDelete, Populated, RelatedDocs, SearchField } from 'sqlive';
+import type {
+  Collection,
+  DocOf,
+  IndexDef,
+  OnDelete,
+  OnDeleteOptions,
+  Populated,
+  RelatedDocs,
+  SearchField,
+} from 'sqlive';
 
 /**
  * The bench dataset: an issue tracker with several projects. A project is a workspace of its own:
@@ -257,9 +266,11 @@ export const taskSchemaWith = (indexes: IndexSet, { search = true }: SchemaOptio
     indexes: TASK_INDEXES[indexes],
     ...(search ? { search: TASK_SEARCH } : {}),
     // Removing a project removes its tasks. Removing a user, a milestone or a label takes it off
-    // the tasks, in the same transaction: only with the `full` indexes, the ones that find them.
+    // the tasks: only with the `full` indexes, the ones that find them. A project or a label can
+    // reach hundreds of thousands of tasks, so that runs after the removal, a chunk at a time
+    // (`deferred`), and the lists keep moving meanwhile.
     relations: {
-      project: { from: 'projects', by: 'project_id', onDelete: 'cascade' },
+      project: { from: 'projects', by: 'project_id', onDelete: { action: 'cascade', deferred: true } },
       assignee: { from: 'users', by: 'assignee_id', onDelete: setNullWith(indexes) },
       watchers: { from: 'users', by: 'watcher_ids', many: true, onDelete: setNullWith(indexes) },
       milestone: { from: 'milestones', by: 'milestone_id', onDelete: setNullWith(indexes) },
@@ -274,7 +285,8 @@ export const taskSchemaWith = (indexes: IndexSet, { search = true }: SchemaOptio
     },
   });
 
-const setNullWith = (indexes: IndexSet): OnDelete => (indexes === 'full' ? 'setNull' : 'nothing');
+const setNullWith = (indexes: IndexSet): OnDelete | OnDeleteOptions =>
+  indexes === 'full' ? { action: 'setNull', deferred: true } : 'nothing';
 export const taskSchema = taskSchemaWith('full');
 export type Task = DocOf<typeof taskSchema>;
 

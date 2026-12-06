@@ -34,9 +34,10 @@ Seed some data, then:
 - start "Edit labels & members": labels are renamed, recolored and archived, and members renamed.
   Only the rows that show them render again
 - open Settings (next to the project list): add, rename, recolor and delete projects, users,
-  labels and milestones, archive labels, and change who is in which project. Deleting a project
-  deletes its tasks, comments, labels and milestones in one `db.batch`; deleting a user or a
-  milestone takes it off its tasks in the same transaction
+  labels and milestones, archive labels, and change who is in which project. Deleting one is a
+  single `remove`; the relations' `onDelete` does the rest. What reaches the tasks (a project's
+  tasks and their comments, a user, label or milestone taken off them) is deferred: it runs in
+  chunks after the removal, and the lists keep working meanwhile
 - start a sustained load and watch the metrics panel: write latency, fast path against requery,
   write-to-render latency, frame rate
 

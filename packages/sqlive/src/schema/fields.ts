@@ -264,12 +264,29 @@ export type RelationDef<Field extends string = string> = {
    * also needs `by` to be nullable (unless `many`) and not computed.
    *
    * It is one statement per collection, however many documents refer to the removed ones, but
-   * each of them is written: removing a label on a million tasks rewrites a million tasks.
+   * each of them is written: removing a label on a million tasks rewrites a million tasks, and
+   * nothing else reads or writes the database until that is done.
+   *
+   * `{ action, deferred: true }` does the same after the removal instead, a chunk at a time (see
+   * {@link OnDeleteOptions}).
    */
-  onDelete?: OnDelete;
+  onDelete?: OnDelete | OnDeleteOptions;
 };
 
 export type OnDelete = 'nothing' | 'cascade' | 'setNull';
+
+/**
+ * `deferred: true`: the removal commits at once, with a note of what is left to do, and the
+ * database then cascades or sets null in the background, `onDeleteChunkSize` documents per
+ * transaction (1000 by default). Reads, live queries and other writes run between the chunks, so a
+ * removal that reaches a million documents no longer holds the database for its whole length. A
+ * note left by a closed or reloaded page is picked up when the database opens again.
+ *
+ * Until the work is done, some documents still hold the removed key: the relation reads as
+ * missing, as with `'nothing'`, and a filter on that key still matches them. `db.onDeleteSettled()`
+ * waits for it.
+ */
+export type OnDeleteOptions = { action: 'cascade' | 'setNull'; deferred?: boolean };
 
 /** A collection schema in its plain form. `Doc` and `Rel` are carried in the type only. */
 export type CollectionSchema<Doc = any, Rel extends Record<string, RelationDef> = any> = {

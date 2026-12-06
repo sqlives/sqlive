@@ -10,6 +10,7 @@ export type {
   InferDoc,
   NoRelations,
   OnDelete,
+  OnDeleteOptions,
   RelationDef,
   RelationsOf,
   ScalarKind,

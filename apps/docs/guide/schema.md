@@ -390,7 +390,35 @@ inside `db.batch` too, and live queries of every collection it reaches hear of i
 
 Each relation is one statement, however many documents point to the removed ones. That statement
 still writes each of them: removing a label that a million tasks carry rewrites a million tasks
-(around 10 to 20 seconds on a laptop, with Node).
+(around 10 to 20 seconds on a laptop, with Node), and the database answers nothing else meanwhile:
+no read, no live query, no other write.
+
+#### Deferred
+
+When a removal can reach that many documents, defer it:
+
+```ts
+labels: {
+  from: 'labels',
+  by: 'label_ids',
+  many: true,
+  onDelete: { action: 'setNull', deferred: true },
+},
+```
+
+The removal then commits at once, with a note of each removed key that documents point to. The
+database does the rest after the commit, `onDeleteChunkSize` documents per transaction (an option
+of `createDatabase`, 1000 by default, about 100 ms in a browser), with reads, live queries and
+other writes in between. Live queries see the documents change chunk by chunk. A cascade that runs
+deferred still runs what cascades from each chunk in that chunk's transaction.
+
+The notes are in the database (`_sqlive_ondelete`), so work a closed or reloaded page left is picked
+up when the database opens again. Each chunk checks again that a document still points to the key
+before changing it.
+
+Until the work is done, some documents still hold the removed key: the relation reads as missing,
+as with `'nothing'`, and a filter on that key still matches them. `await db.onDeleteSettled()`
+waits for every deferred piece of work, those queued meanwhile included.
 
 The database checks when it opens, and throws otherwise:
 
