@@ -27,6 +27,11 @@ export type StartSqliteWasmWorkerOptions = {
 
 const DEFAULT_VFS_NAME = 'sqlive';
 
+/** Bytes written to the WAL after which it is checkpointed and truncated. */
+const WAL_TRUNCATE_BYTES = 16 * 1024 * 1024;
+/** `SQLITE_DBSTATUS_CACHE_WRITE`, should the build not name it. */
+const DBSTATUS_CACHE_WRITE = 9;
+
 export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorkerOptions) => {
   const cacheSize = options.statementCacheSize ?? 200;
   let sqlite3: any;
@@ -121,6 +126,12 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
     // OPFS. locking_mode comes first: a file already in WAL mode cannot be read without it.
     if (pool) db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL;');
     db.exec('PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;');
+    if (pool) {
+      const pageSize = Number(db.selectValue('PRAGMA page_size')) || 4096;
+      walTruncatePages = Math.max(1, Math.floor(WAL_TRUNCATE_BYTES / pageSize));
+      walPages = 0;
+      takeCacheWrites();
+    }
     return {
       vfs: pool ? 'opfs-sahpool' : 'memory',
       sqliteVersion: sqlite3.version.libVersion,
@@ -129,14 +140,56 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
     };
   };
 
+  /*
+   * The pool has no shared memory, so the WAL index lives in this connection's memory only: every
+   * open rebuilds it by reading the whole WAL. A checkpoint copies the WAL back into the database
+   * but leaves its frames in place until the next write starts it over, and a page that goes away
+   * (a reload) never closes the database, which would delete the WAL. One large write therefore
+   * left hundreds of MB to read on the next open: 7 s for 400 MB. So once enough pages have gone
+   * into the WAL, and no transaction is open, it is checkpointed and truncated. The automatic
+   * checkpoint has usually copied those pages already, so that is mostly the truncation (~1 ms).
+   */
+  let walTruncatePages = 0;
+  let walPages = 0;
+
+  /** Pages written out since the last call. */
+  const takeCacheWrites = (): number => {
+    const { capi, wasm } = sqlite3;
+    const stack = wasm.pstack.pointer;
+    try {
+      const out = wasm.pstack.alloc(8);
+      const op = capi.SQLITE_DBSTATUS_CACHE_WRITE ?? DBSTATUS_CACHE_WRITE;
+      if (capi.sqlite3_db_status(db.pointer, op, out, out + 4, 1) !== 0) return 0;
+      return wasm.peek32(out);
+    } finally {
+      wasm.pstack.restore(stack);
+    }
+  };
+
+  const truncateWalIfLarge = () => {
+    if (!pool || !walTruncatePages) return;
+    walPages += takeCacheWrites();
+    if (walPages < walTruncatePages || !sqlite3.capi.sqlite3_get_autocommit(db.pointer)) return;
+    walPages = 0;
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {
+      // Tried again after the next writes.
+    }
+  };
+
   const execute = (stmts: SqlStatement[], transaction?: boolean): SqlRow[][] => {
     if (!db) throw new Error('database is not open');
-    if (!transaction) return stmts.map(runStatement);
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    if (!transaction) {
       const results = stmts.map(runStatement);
-      db.exec('COMMIT');
+      truncateWalIfLarge();
       return results;
+    }
+    db.exec('BEGIN IMMEDIATE');
+    let results: SqlRow[][];
+    try {
+      results = stmts.map(runStatement);
+      db.exec('COMMIT');
     } catch (err) {
       try {
         db.exec('ROLLBACK');
@@ -145,6 +198,8 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
       }
       throw err;
     }
+    truncateWalIfLarge();
+    return results;
   };
 
   /** The other tabs this worker answers, when its tab holds the database for several. */
