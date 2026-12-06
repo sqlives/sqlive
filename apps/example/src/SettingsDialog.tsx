@@ -297,6 +297,7 @@ function RecordRow({
   const [draftName, setDraftName] = useState(name);
   const [draftColor, setDraftColor] = useState(color);
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string>();
   // A change from elsewhere (another tab, a load) replaces the draft.
   useEffect(() => setDraftName(name), [name]);
@@ -349,10 +350,23 @@ function RecordRow({
             {archived ? 'Unarchive' : 'Archive'}
           </button>
         )}
-        <button className="danger" disabled={busy} onClick={() => confirm(deleteWarning) && void act(onDelete)}>
-          Delete
-        </button>
+        {/* Asked in the row, not with `confirm()`: embedded browsers and sandboxed frames answer it with false at once. */}
+        {confirming ? (
+          <>
+            <button className="danger active" disabled={busy} onClick={() => void act(onDelete)}>
+              Confirm delete
+            </button>
+            <button disabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button className="danger" disabled={busy} onClick={() => setConfirming(true)}>
+            Delete
+          </button>
+        )}
       </div>
+      {confirming && <div className="hint">{deleteWarning}</div>}
       {children}
       {error && <div className="error">{error}</div>}
     </div>
