@@ -345,6 +345,60 @@ The function runs on every read, so keep it pure, synchronous and cheap.
 | `t.computed` with `inResult` | Column  | Yes     | From the column |
 | `t.derived`                  | Nowhere | No      | Derived again   |
 
+## Relations
+
+A field holding the key of a document of another collection, or an array of keys, is a link.
+`relations` names it, and reads attach the documents it points to when asked with `populate`:
+
+```ts
+const tasks = defineCollection({
+  fields: { id: t.int(), project_id: t.int(), assignee_id: t.int().nullable(), label_ids: t.array(t.int()) },
+  primaryKey: 'id',
+  indexes: [['project_id'], ['assignee_id'], { path: 'label_ids', multi: true }],
+  relations: {
+    project: { from: 'projects', by: 'project_id', onDelete: 'cascade' },
+    assignee: { from: 'users', by: 'assignee_id', onDelete: 'setNull' },
+    labels: { from: 'labels', by: 'label_ids', many: true, where: { archived: false }, onDelete: 'setNull' },
+  },
+});
+
+const docs = await db.collection('tasks').find({ limit: 20 }, { populate: ['assignee', 'labels'] });
+```
+
+| Option     | Means                                                                      |
+| ---------- | -------------------------------------------------------------------------- |
+| `from`     | The collection the documents are looked up in, by primary key              |
+| `by`       | The field holding the key, or with `many` the array of keys                |
+| `many`     | `by` is an array: the relation reads as an array, in the order of the keys |
+| `where`    | Only documents that match are attached                                     |
+| `onDelete` | What removing a document of `from` does to the documents that point to it  |
+
+Keep the link as keys on the document, and the linked records in their own collection: an array of
+keys with a multi index is the link table, kept by SQLite in the same write, with the list's sort
+order in it. A separate collection of links would cost a second query on every filtered read.
+
+### onDelete
+
+| Value                 | Removing a document of `from`…                                             |
+| --------------------- | -------------------------------------------------------------------------- |
+| `'nothing'` (default) | leaves the documents that point to it alone: the relation reads as missing |
+| `'cascade'`           | removes them too, and in turn whatever cascades from them                  |
+| `'setNull'`           | sets `by` to `null`, or with `many` takes the key out of the array         |
+
+It happens in the removal's transaction, from `remove`, `removeByIds` and `removeWhere` alike,
+inside `db.batch` too, and live queries of every collection it reaches hear of it.
+
+Each relation is one statement, however many documents point to the removed ones. That statement
+still writes each of them: removing a label that a million tasks carry rewrites a million tasks
+(around 10 to 20 seconds on a laptop, with Node).
+
+The database checks when it opens, and throws otherwise:
+
+- `by` has an index to find the documents that point to a removed one: an index that starts with
+  it, or with `many` a multi index on it.
+- `setNull` needs `by` to be nullable (unless `many`), and not computed.
+- `cascade` makes no cycle, a collection into itself included.
+
 ## Versions
 
 `version` says when stored data must be rebuilt for a reason the layout does not show, such as a

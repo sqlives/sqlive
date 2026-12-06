@@ -203,6 +203,9 @@ Removes one document by primary key. A key that is not stored is not an error.
 await tasks.remove(1);
 ```
 
+A removal also does what the relations into the collection ask for in their `onDelete`: see
+[Relations: onDelete](/guide/schema#ondelete). It is part of the same transaction.
+
 ## removeByIds
 
 Removes several documents by primary key, in one transaction. Missing keys are skipped.

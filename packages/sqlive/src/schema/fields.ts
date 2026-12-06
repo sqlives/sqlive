@@ -251,7 +251,25 @@ export type RelationDef<Field extends string = string> = {
    * in a single one.
    */
   where?: Selector;
+  /**
+   * What removing a document of `from` does to the documents of this collection that refer to it,
+   * in the same transaction as the removal:
+   *
+   * - `'nothing'` (the default): they keep the key, and the relation reads as missing.
+   * - `'cascade'`: they are removed too, and in turn whatever cascades from them.
+   * - `'setNull'`: `by` becomes `null`, or with `many` the key is taken out of the array.
+   *
+   * Every removal then finds the documents that refer to the removed ones through an index, so
+   * `by` needs one: an index that starts with it, or with `many` a multi index on it. `setNull`
+   * also needs `by` to be nullable (unless `many`) and not computed.
+   *
+   * It is one statement per collection, however many documents refer to the removed ones, but
+   * each of them is written: removing a label on a million tasks rewrites a million tasks.
+   */
+  onDelete?: OnDelete;
 };
+
+export type OnDelete = 'nothing' | 'cascade' | 'setNull';
 
 /** A collection schema in its plain form. `Doc` and `Rel` are carried in the type only. */
 export type CollectionSchema<Doc = any, Rel extends Record<string, RelationDef> = any> = {

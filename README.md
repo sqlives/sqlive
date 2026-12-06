@@ -156,6 +156,8 @@ const live = db
   does not hold yet.
 - Relations are never stored: writing a populated document stores it without them. Queries filter
   and sort on the stored keys (`label_ids`), not on fields of the related documents.
+- `onDelete: 'cascade' | 'setNull'` on a relation removes, or unlinks, the documents that point
+  to a removed one, in the same transaction: one statement per relation, through an index on `by`.
 - Rows changed with raw SQL through `db.driver` bypass live queries, and the memory copy too.
 
 ## Queues

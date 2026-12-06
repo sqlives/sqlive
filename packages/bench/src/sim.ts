@@ -367,42 +367,14 @@ export class Simulator {
     return { ms: performance.now() - t, changed: changed?.length || 0 };
   }
 
-  // ------------------------------------------------------------------ settings: deleting a record
-
   /**
-   * Deletes a project and everything in it, in one transaction: its tasks, their comments, its
-   * labels and milestones, and its id from every member.
+   * Removes a project. The schemas' `onDelete` does the rest in the same transaction: its tasks and
+   * their comments, its labels and milestones go, and its id leaves its members' lists.
    */
   async removeProject(projectId: number) {
-    const members = await this.users.find({ selector: { project_ids: { $in: [projectId] } } });
-    await this.db.batch((tx) => {
-      tx.collection('comments').removeWhere({ selector: { project_id: projectId } });
-      tx.collection('tasks').removeWhere({ selector: { project_id: projectId } });
-      tx.collection('labels').removeWhere({ selector: { project_id: projectId } });
-      tx.collection('milestones').removeWhere({ selector: { project_id: projectId } });
-      for (const user of members) {
-        tx.collection('users').patch(user.id, { project_ids: user.project_ids.filter((id) => id !== projectId) });
-      }
-      tx.collection('projects').remove(projectId);
-    });
+    await this.projects.remove(projectId);
     this.taskCounts.delete(projectId);
     this.onChange?.();
-  }
-
-  /** Deletes a user: the tasks assigned to them become unassigned. Their comments keep `author_id`. */
-  async removeUser(userId: number) {
-    await this.db.batch((tx) => {
-      tx.collection('tasks').update({ selector: { assignee_id: userId } }, { $set: { assignee_id: null } });
-      tx.collection('users').remove(userId);
-    });
-  }
-
-  /** Deletes a milestone: the tasks in it no longer have one. */
-  async removeMilestone(milestoneId: number) {
-    await this.db.batch((tx) => {
-      tx.collection('tasks').update({ selector: { milestone_id: milestoneId } }, { $set: { milestone_id: null } });
-      tx.collection('milestones').remove(milestoneId);
-    });
   }
 
   async ensureComments(taskId: number, count: number) {

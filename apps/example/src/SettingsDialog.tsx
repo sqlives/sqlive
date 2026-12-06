@@ -10,15 +10,19 @@ const SECTIONS: { key: Section; label: string; hint: string }[] = [
   {
     key: 'projects',
     label: 'Projects',
-    hint: 'Deleting a project deletes its tasks, comments, labels and milestones.',
+    hint: 'Deleting a project is one remove: onDelete cascades to its tasks, their comments, its labels and milestones, and takes it out of its members’ lists.',
   },
-  { key: 'users', label: 'Users', hint: 'Deleting a user unassigns their tasks. Their comments show no author.' },
+  {
+    key: 'users',
+    label: 'Users',
+    hint: 'Deleting a user (onDelete: setNull) unassigns their tasks and takes them off the watchers. Their comments show no author.',
+  },
   {
     key: 'labels',
     label: 'Labels',
-    hint: 'Archived labels stay on their tasks (filters still match them) but are no longer shown. A deleted label disappears from its tasks.',
+    hint: 'Archived labels stay on their tasks (filters still match them) but are no longer shown. Deleting a label takes it out of its tasks (onDelete: setNull).',
   },
-  { key: 'milestones', label: 'Milestones', hint: 'Deleting a milestone takes it off its tasks.' },
+  { key: 'milestones', label: 'Milestones', hint: 'Deleting a milestone takes it off its tasks (onDelete: setNull).' },
 ];
 
 const BY_ID = { sort: [{ id: 'asc' as const }] };
@@ -109,7 +113,7 @@ function SectionList({ section, sim, projectId, projects }: ListProps) {
         id={u.id}
         name={u.name}
         onSave={(patch) => sim.users.patch(u.id, patch)}
-        onDelete={() => sim.removeUser(u.id)}
+        onDelete={() => sim.users.remove(u.id)}
         deleteWarning={`Delete user “${u.name}”?`}
       >
         <span className="memberships">
@@ -154,7 +158,7 @@ function SectionList({ section, sim, projectId, projects }: ListProps) {
         id={m.id}
         name={m.name}
         onSave={(patch) => sim.milestones.patch(m.id, patch)}
-        onDelete={() => sim.removeMilestone(m.id)}
+        onDelete={() => sim.milestones.remove(m.id)}
         deleteWarning={`Delete milestone “${m.name}”?`}
       />
     ));

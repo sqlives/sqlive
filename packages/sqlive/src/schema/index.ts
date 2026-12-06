@@ -9,6 +9,7 @@ export type {
   IndexDef,
   InferDoc,
   NoRelations,
+  OnDelete,
   RelationDef,
   RelationsOf,
   ScalarKind,

@@ -1,5 +1,5 @@
 import { defineCollection, t } from 'sqlive';
-import type { Collection, DocOf, IndexDef, Populated, RelatedDocs, SearchField } from 'sqlive';
+import type { Collection, DocOf, IndexDef, OnDelete, Populated, RelatedDocs, SearchField } from 'sqlive';
 
 /**
  * The bench dataset: an issue tracker with several projects. A project is a workspace of its own:
@@ -172,6 +172,8 @@ export const userSchema = defineCollection({
   primaryKey: 'id',
   indexes: [{ path: 'project_ids', multi: true }],
   cache: 'memory',
+  // Removing a project takes it out of its members' lists.
+  relations: { projects: { from: 'projects', by: 'project_ids', many: true, onDelete: 'setNull' } },
 });
 export type User = DocOf<typeof userSchema>;
 
@@ -180,6 +182,7 @@ export const labelSchema = defineCollection({
   primaryKey: 'id',
   indexes: [['project_id']],
   cache: 'memory',
+  relations: { project: { from: 'projects', by: 'project_id', onDelete: 'cascade' } },
 });
 export type Label = DocOf<typeof labelSchema>;
 
@@ -191,6 +194,7 @@ export const milestoneSchema = defineCollection({
   fields: { id: t.int(), project_id: t.int(), name: t.string() },
   primaryKey: 'id',
   indexes: [['project_id']],
+  relations: { project: { from: 'projects', by: 'project_id', onDelete: 'cascade' } },
 });
 export type Milestone = DocOf<typeof milestoneSchema>;
 
@@ -214,6 +218,9 @@ export const TASK_INDEXES: Record<'list' | 'columns' | 'full', IndexDef[]> = {
     ...COLUMNS,
     { path: 'label_ids', multi: true, orderBy: LIST },
     { path: 'watcher_ids', multi: true, orderBy: LIST },
+    // For `onDelete`: a removed user or milestone is taken off its tasks through these.
+    ['assignee_id'],
+    ['milestone_id'],
   ],
 };
 export type IndexSet = keyof typeof TASK_INDEXES;
@@ -249,14 +256,25 @@ export const taskSchemaWith = (indexes: IndexSet, { search = true }: SchemaOptio
     primaryKey: 'id',
     indexes: TASK_INDEXES[indexes],
     ...(search ? { search: TASK_SEARCH } : {}),
+    // Removing a project removes its tasks. Removing a user, a milestone or a label takes it off
+    // the tasks, in the same transaction: only with the `full` indexes, the ones that find them.
     relations: {
-      assignee: { from: 'users', by: 'assignee_id' },
-      watchers: { from: 'users', by: 'watcher_ids', many: true },
-      milestone: { from: 'milestones', by: 'milestone_id' },
+      project: { from: 'projects', by: 'project_id', onDelete: 'cascade' },
+      assignee: { from: 'users', by: 'assignee_id', onDelete: setNullWith(indexes) },
+      watchers: { from: 'users', by: 'watcher_ids', many: true, onDelete: setNullWith(indexes) },
+      milestone: { from: 'milestones', by: 'milestone_id', onDelete: setNullWith(indexes) },
       // An archived label is still in `label_ids` (filters keep working), but no longer shown.
-      labels: { from: 'labels', by: 'label_ids', many: true, where: { archived: false } },
+      labels: {
+        from: 'labels',
+        by: 'label_ids',
+        many: true,
+        where: { archived: false },
+        onDelete: setNullWith(indexes),
+      },
     },
   });
+
+const setNullWith = (indexes: IndexSet): OnDelete => (indexes === 'full' ? 'setNull' : 'nothing');
 export const taskSchema = taskSchemaWith('full');
 export type Task = DocOf<typeof taskSchema>;
 
@@ -274,7 +292,11 @@ export const commentSchemaWith = ({ search = true }: SchemaOptions = {}) =>
     primaryKey: 'id',
     indexes: [['task_id', 'created_at']],
     ...(search ? { search: COMMENT_SEARCH } : {}),
-    relations: { author: { from: 'users', by: 'author_id' } },
+    relations: {
+      // Removing a task removes its comments. A removed author leaves the comment as it is.
+      task: { from: 'tasks', by: 'task_id', onDelete: 'cascade' },
+      author: { from: 'users', by: 'author_id' },
+    },
   });
 export const commentSchema = commentSchemaWith();
 export type Comment = DocOf<typeof commentSchema>;

@@ -5,7 +5,8 @@ import type { CompiledQuery, DriverCandidate } from './query';
 import { planLines, planWarnings } from './explain';
 import type { Explanation } from './explain';
 import type { PendingWrite, QueryEvent } from './plugin';
-import { DATA_COLUMN, jsonPathLiteral, quoteIdent, toSqlValue } from './table';
+import { DATA_COLUMN, jsonPathLiteral, quoteIdent, SIDE_KEY, SIDE_VALUE, toSqlValue } from './table';
+import type { OnDelete } from './schema';
 import type { ColumnDef, TableDef } from './table';
 import { SqliveError, SqliveQueryError } from './types';
 import { compileSearch, searchHits } from './searchQuery';
@@ -57,6 +58,27 @@ export type WriteOp = {
   request?: PendingWrite;
   /** Turns the rows its statements returned into the changes it made and the value it resolves to. */
   finish: (results: SqlRow[][]) => { changes?: ChangeMap; value: any };
+  /**
+   * Writes of other collections that must commit with this one, and before it: what a removal
+   * does to the documents that refer to the removed ones (`onDelete`).
+   */
+  before?: WriteOp[];
+};
+
+/** The ops of a write, `before` ones first: the write's own op is the last. */
+export const expandOp = (op: WriteOp): WriteOp[] => (op.before?.length ? [...op.before, op] : [op]);
+
+/** SQL for a set of primary keys: the inside of an `IN (...)`, a list of parameters or a sub-select. */
+type KeySet = { sql: string; params: SqlValue[] };
+
+/** A relation of another collection into this one, with something to do when its documents go. */
+type Referrer = {
+  child: Collection<any, any>;
+  name: string;
+  by: string;
+  onDelete: 'cascade' | 'setNull';
+  /** With `many`: the side table of the multi index on `by`. */
+  multiTable?: string;
 };
 
 export type CollectionHost = LiveQueryHost & {
@@ -249,6 +271,8 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
   private memory?: Map<string, Doc>;
   /** The schema's relations, once the database has joined them to their collections. */
   private relations = new Map<string, ResolvedRelation>();
+  /** Relations of other collections into this one with an `onDelete`. */
+  private readonly referrers: Referrer[] = [];
   private readonly table: string;
   private readonly pk: string;
   private readonly data = quoteIdent(DATA_COLUMN);
@@ -367,9 +391,102 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
           keysOf: (doc) => relationKeys(doc, read, many, source.def),
           match: where ? compileWhere(source.def, where) : undefined,
         };
+        const onDelete = relations[name].onDelete ?? 'nothing';
+        if (onDelete !== 'nothing') source.addReferrer(this.referrerOf(name, onDelete));
         return [name, resolved];
       })
     );
+  }
+
+  /** Checks that a relation's `onDelete` can be done, in SQL and through an index. */
+  private referrerOf(name: string, onDelete: OnDelete): Referrer {
+    const { by, many = false } = this.def.schema.relations![name];
+    const fail = (why: string): never => {
+      throw new SqliveError(`collection ${this.def.name}: relation ${name}: onDelete '${onDelete}' ${why}`);
+    };
+    if (onDelete !== 'cascade' && onDelete !== 'setNull') fail('is not one of nothing, cascade, setNull');
+    const field = this.def.schema.fields[by];
+    let multiTable: string | undefined;
+    if (many) {
+      const multi = this.def.multis.find((m) => m.path === by && !m.elementPath.length);
+      if (!multi) fail(`needs a multi index on ${by}, to find the documents that refer to a removed one`);
+      multiTable = multi!.table;
+    } else if (by !== this.def.primaryPath && !this.def.indexes.some((index) => index[0] === by)) {
+      fail(`needs an index that starts with ${by}, to find the documents that refer to a removed one`);
+    }
+    if (onDelete === 'setNull') {
+      if (field.compute) fail(`cannot change ${by}: it is computed`);
+      if (by === this.def.primaryPath) fail(`cannot change ${by}: it is the primary key`);
+      if (!many && !field.nullable) fail(`needs ${by} to be nullable`);
+      if (this.updateNeedsDoc(this.setNullUpdate(by, many))) {
+        fail(`cannot be done in SQL: ${by} feeds a computed field without deps or search text made in JavaScript`);
+      }
+    }
+    return { child: this, name, by, onDelete: onDelete as Referrer['onDelete'], multiTable };
+  }
+
+  private setNullUpdate(by: string, many: boolean) {
+    return many ? { $pull: { [by]: { $in: [] } } } : { $set: { [by]: null } };
+  }
+
+  /** @internal A relation of another collection into this one has an `onDelete`. */
+  addReferrer(referrer: Referrer) {
+    this.referrers.push(referrer);
+  }
+
+  /** @internal The collections a removal here cascades to, for the database's check for cycles. */
+  cascadesTo(): Collection<any, any>[] {
+    return this.referrers.filter((r) => r.onDelete === 'cascade').map((r) => r.child);
+  }
+
+  /** The documents here that refer, through `referrer`, to a key of `keys`. */
+  private referringTo(referrer: Referrer, keys: KeySet): KeySet {
+    if (referrer.multiTable) {
+      return {
+        sql: `${this.pk} IN (SELECT ${quoteIdent(SIDE_KEY)} FROM ${quoteIdent(referrer.multiTable)} WHERE ${quoteIdent(SIDE_VALUE)} IN (${keys.sql}))`,
+        params: keys.params,
+      };
+    }
+    return { sql: `${quoteIdent(referrer.by)} IN (${keys.sql})`, params: keys.params };
+  }
+
+  /**
+   * What removing the documents with these keys does elsewhere, as ops to run before the removal
+   * itself: the parent rows are still there for sub-selects to read. A cascade runs what cascades
+   * from it first.
+   */
+  private onDeleteOps(keys: KeySet): WriteOp[] {
+    const ops: WriteOp[] = [];
+    for (const referrer of this.referrers) {
+      const child = referrer.child;
+      const where = child.referringTo(referrer, keys);
+      if (referrer.onDelete === 'cascade') {
+        ops.push(
+          ...child.onDeleteOps({
+            sql: `SELECT ${child.pk} FROM ${child.table} WHERE ${where.sql}`,
+            params: where.params,
+          })
+        );
+        ops.push({
+          collection: child.def.name,
+          tracked: child.def.tracked,
+          statements: [
+            { sql: `DELETE FROM ${child.table} WHERE ${where.sql} RETURNING ${child.pk} AS k`, params: where.params },
+          ],
+          finish: (results) => ({ changes: child.removalsFromRows(results), value: undefined }),
+        });
+      } else {
+        const many = !!referrer.multiTable;
+        const update = child.setNullUpdate(referrer.by, many);
+        ops.push({
+          collection: child.def.name,
+          tracked: child.def.tracked,
+          statements: [child.updateStatement(update, where, many ? new Map([[referrer.by, keys]]) : undefined)],
+          finish: ([rows]) => ({ changes: child.changesFromRows(rows), value: undefined }),
+        });
+      }
+    }
+    return ops;
   }
 
   private relationsOf(names: readonly string[] | undefined): ResolvedRelation[] {
@@ -960,9 +1077,14 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
 
   /**
    * One `UPDATE` of the rows `where` matches, returning each new document. Only for an update
-   * `updateNeedsDoc` says SQL can do.
+   * `updateNeedsDoc` says SQL can do. `pullFrom` gives a `$pull` its values as SQL instead: the
+   * inside of an `IN (...)`, such as a sub-select.
    */
-  private updateStatement(ops: any, where: { sql: string; params: SqlValue[] }): SqlStatement {
+  private updateStatement(
+    ops: any,
+    where: { sql: string; params: SqlValue[] },
+    pullFrom?: ReadonlyMap<string, { sql: string; params: SqlValue[] }>
+  ): SqlStatement {
     const { touched, given } = this.updateFields(ops);
     const data = this.data;
     const setPairs: string[] = [];
@@ -1011,13 +1133,14 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     const directPulls: { field: string; path: string }[] = [];
     Object.keys(ops.$pull || {}).forEach((field) => {
       const path = jsonPathLiteral(field.split('.'));
-      const values = pullValues(field, ops.$pull[field]);
+      const from = pullFrom?.get(field);
+      const values = from ? from.params : pullValues(field, ops.$pull[field]);
       pullPairs.push(
         `${path}, json(CASE WHEN json_type(${data}, ${path}) = 'array' THEN ` +
           // A number or a string as its value; anything else (an object, true, null) as its JSON.
           `(SELECT json_group_array(CASE WHEN j.type IN ('integer', 'real', 'text') THEN j.value ELSE json(${data} -> j.fullkey) END) ` +
           `FROM (SELECT type, value, fullkey FROM json_each(${data}, ${path}) ORDER BY key) AS j ` +
-          `WHERE NOT (j.type IN ('integer', 'real', 'text') AND j.value IN (${placeholders(values.length)}))) ` +
+          `WHERE NOT (j.type IN ('integer', 'real', 'text') AND j.value IN (${from ? from.sql : placeholders(values.length)}))) ` +
           `ELSE ${data} -> ${path} END)`
       );
       pullParams.push(...values);
@@ -1077,6 +1200,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
       sql: `DELETE FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)}) RETURNING ${this.pk} AS k`,
       params: part,
     }));
+    const parts = chunk(params, IDS_PER_STATEMENT);
     await this.host.write(
       this.op(
         { kind: 'remove', keys },
@@ -1084,6 +1208,9 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
           keys: this.def.tracked ? params.map(String) : undefined,
           statements,
           finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
+          before: this.referrers.length
+            ? parts.flatMap((part) => this.onDeleteOps({ sql: placeholders(part.length), params: part }))
+            : undefined,
         }
       )
     );
@@ -1098,6 +1225,9 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
         {
           statements: [{ sql: `DELETE FROM ${this.table} WHERE ${where} RETURNING ${this.pk} AS k`, params }],
           finish: (results) => ({ changes: this.removalsFromRows(results), value: undefined }),
+          before: this.referrers.length
+            ? this.onDeleteOps({ sql: `SELECT ${this.pk} FROM ${this.table} WHERE ${where}`, params })
+            : undefined,
         }
       )
     );

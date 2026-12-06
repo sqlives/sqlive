@@ -1,4 +1,5 @@
 import { Collection } from './collection';
+import { expandOp } from './collection';
 import type { CollectionHost, WriteOp } from './collection';
 import type { CollectionSchema, DocOf, RelationsOf } from './schema';
 import { compileQuery } from './query';
@@ -243,6 +244,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     this.collections.forEach((collection) =>
       collection.linkRelations((name) => this.collections.get(name), compileWhere)
     );
+    checkCascades([...this.collections.values()]);
     for (const def of defs) {
       if (def.schema.cache === 'memory') await this.collections.get(def.name)!.loadMemory();
     }
@@ -362,6 +364,11 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       onQuery: this.host.onQuery,
       write: <T>(op: WriteOp) => {
         if (!open) return Promise.reject(new SqliveError('this batch has already been sent'));
+        // What the write does elsewhere (`onDelete`) goes first, settled with the batch.
+        (op.before || []).forEach((other) => {
+          ops.push(other);
+          settlers.push({ resolve: () => undefined, reject: () => undefined });
+        });
         ops.push(op);
         return new Promise<T>((resolve, reject) => settlers.push({ resolve, reject }));
       },
@@ -487,8 +494,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   }
 
   private write<T>(op: WriteOp): Promise<T> {
+    const ops = expandOp(op);
     return new Promise<T>((resolve, reject) => {
-      this.pending.push({ ops: [op], resolve: (values) => resolve(values[0]), reject });
+      this.pending.push({ ops, resolve: (values) => resolve(values[ops.length - 1]), reject });
       this.scheduleFlush();
     });
   }
@@ -660,6 +668,24 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     settle.forEach((fn) => fn());
   }
 }
+
+/**
+ * A removal that cascades back to where it started would never end: `onDelete: 'cascade'` must not
+ * make a cycle, a relation of a collection into itself included.
+ */
+const checkCascades = (collections: Collection<any, any>[]) => {
+  const done = new Set<Collection<any, any>>();
+  const visit = (collection: Collection<any, any>, path: Collection<any, any>[]) => {
+    if (path.includes(collection)) {
+      const cycle = [...path.slice(path.indexOf(collection)), collection].map((c) => c.name).join(' -> ');
+      throw new SqliveError(`onDelete 'cascade' makes a cycle: ${cycle}`);
+    }
+    if (done.has(collection)) return;
+    collection.cascadesTo().forEach((child) => visit(child, [...path, collection]));
+    done.add(collection);
+  };
+  collections.forEach((collection) => visit(collection, []));
+};
 
 /** Opens a database: connects the driver and creates or updates the tables of every collection. */
 export async function createDatabase<C extends Record<string, CollectionSchema>>(
