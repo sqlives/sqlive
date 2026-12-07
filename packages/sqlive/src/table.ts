@@ -14,6 +14,9 @@ const LAYOUT_VERSION = 5;
 /** Column holding the whole document as JSON text. Reads only ever parse this one. */
 export const DATA_COLUMN = '_data';
 
+/** The keys of a `RelationDef`. */
+const RELATION_OPTIONS = new Set(['from', 'by', 'many', 'match', 'onDelete']);
+
 /** '' is a column without a declared type: it stores whatever it is given. */
 export type ColumnType = 'TEXT' | 'INTEGER' | 'REAL' | '';
 
@@ -275,6 +278,13 @@ export class TableDef {
     this.relationNames = Object.keys(schema.relations || {});
     this.relationNames.forEach((name) => {
       if (schema.fields[name]) fail(`relation ${name} has the name of a field`);
+      // An option the type let through (a relation is a generic, so extra keys are not caught)
+      // would be ignored, and `where` before it was named `match` would attach every document.
+      for (const option of Object.keys(schema.relations![name])) {
+        if (!RELATION_OPTIONS.has(option)) {
+          fail(`relation ${name}: unknown option ${option}${option === 'where' ? ' (it is named match)' : ''}`);
+        }
+      }
       const field = schema.relations![name].by;
       const by = schema.fields[field];
       if (!by) fail(`relation ${name}: ${field} is not a field`);

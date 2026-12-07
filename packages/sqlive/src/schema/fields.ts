@@ -248,9 +248,9 @@ export type RelationDef<Field extends string = string> = {
   /**
    * Only documents of `from` that match are attached, as if the others were missing: a key whose
    * document is missing or does not match is left out of a `many` relation, and reads as `null`
-   * in a single one.
+   * in a single one. A read can narrow it further: `populate: [{ path, match }]`.
    */
-  where?: Selector;
+  match?: Selector;
   /**
    * What removing a document of `from` does to the documents of this collection that refer to it,
    * in the same transaction as the removal:
@@ -348,10 +348,11 @@ export function defineCollection<
    * Documents of other collections that reads can attach, looked up by primary key:
    *
    *   relations: {
-   *     labels: { from: 'labels', by: 'label_ids', many: true, where: { archived: false } },
+   *     labels: { from: 'labels', by: 'label_ids', many: true, match: { archived: false } },
    *     owner: { from: 'users', by: 'owner_id' },
    *   }
    *   await tasks.find(query, { populate: ['labels', 'owner'] });
+   *   await tasks.find(query, { populate: [{ path: 'labels', match: { color: 'red' } }] });
    *
    * A relation is never stored: writing a populated document stores it without them.
    */

@@ -358,7 +358,7 @@ const tasks = defineCollection({
   relations: {
     project: { from: 'projects', by: 'project_id', onDelete: 'cascade' },
     assignee: { from: 'users', by: 'assignee_id', onDelete: 'setNull' },
-    labels: { from: 'labels', by: 'label_ids', many: true, where: { archived: false }, onDelete: 'setNull' },
+    labels: { from: 'labels', by: 'label_ids', many: true, match: { archived: false }, onDelete: 'setNull' },
   },
 });
 
@@ -370,8 +370,18 @@ const docs = await db.collection('tasks').find({ limit: 20 }, { populate: ['assi
 | `from`     | The collection the documents are looked up in, by primary key              |
 | `by`       | The field holding the key, or with `many` the array of keys                |
 | `many`     | `by` is an array: the relation reads as an array, in the order of the keys |
-| `where`    | Only documents that match are attached                                     |
+| `match`    | Only documents that match are attached                                     |
 | `onDelete` | What removing a document of `from` does to the documents that point to it  |
+
+A read can narrow a relation further, with `{ path, match }` in place of its name. The schema's
+`match` still applies, and as in Mongoose it filters what is attached, not the documents read: a
+`many` relation leaves out what does not match, and a single one reads as `null`.
+
+```ts
+const docs = await db
+  .collection('tasks')
+  .find({ limit: 20 }, { populate: ['assignee', { path: 'labels', match: { color: 'red' } }] });
+```
 
 Keep the link as keys on the document, and the linked records in their own collection: an array of
 keys with a multi index is the link table, kept by SQLite in the same write, with the list's sort

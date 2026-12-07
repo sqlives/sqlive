@@ -8,7 +8,6 @@ import {
 } from './collection';
 import type { CollectionHost, OnDeleteJob, WriteOp } from './collection';
 import type { CollectionSchema, DocOf, RelationDef, RelationsOf } from './schema';
-import { compileQuery } from './query';
 import type { Plugin } from './plugin';
 import { Queue, queueCreateStatements, queueNamesStatement, queueStatsStatement } from './queue';
 import type { BatchQueue, QueuePayload, QueueStats } from './queue';
@@ -321,10 +320,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     this.sqlDriver = driver;
     if (driver.shared) this.host.shared = true;
     defs.forEach((def) => this.collections.set(def.name, new Collection(this.host, def)));
-    const compileWhere = (def: TableDef, where: any) => compileQuery(def, { selector: where }).match;
-    this.collections.forEach((collection) =>
-      collection.linkRelations((name) => this.collections.get(name), compileWhere)
-    );
+    this.collections.forEach((collection) => collection.linkRelations((name) => this.collections.get(name)));
     checkCascades([...this.collections.values()]);
     for (const def of defs) {
       if (def.schema.cache === 'memory') await this.collections.get(def.name)!.loadMemory();

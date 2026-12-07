@@ -14,7 +14,16 @@ export type {
 export { Queue } from './queue';
 export type { BatchQueue, PeekOptions, QueueItem, QueuePayload, QueueRecord, QueueStats } from './queue';
 export { Collection } from './collection';
-export type { Key, Live, LiveOptions, LiveState, Populated, PopulateOptions, UpsertOptions } from './collection';
+export type {
+  Key,
+  Live,
+  LiveOptions,
+  LiveState,
+  Populated,
+  PopulateOptions,
+  PopulatePath,
+  UpsertOptions,
+} from './collection';
 export { WindowQuery } from './window';
 export type { WindowMode, WindowOptions, WindowRange, WindowSource, WindowState } from './window';
 export { TableDef } from './table';

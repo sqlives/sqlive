@@ -279,7 +279,7 @@ export const taskSchemaWith = (indexes: IndexSet, { search = true }: SchemaOptio
         from: 'labels',
         by: 'label_ids',
         many: true,
-        where: { archived: false },
+        match: { archived: false },
         onDelete: setNullWith(indexes),
       },
     },

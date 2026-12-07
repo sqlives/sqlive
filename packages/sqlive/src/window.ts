@@ -13,8 +13,8 @@ import type { Query } from './types';
  */
 export type WindowMode = 'grow' | 'range';
 
-export type WindowOptions<P extends string = string> = LiveQueryOptions &
-  PopulateOptions<P> & {
+export type WindowOptions<P extends string = string, Rel = Record<string, any>> = LiveQueryOptions &
+  PopulateOptions<P, Rel> & {
     /** Rows per page: the unit the window moves by. */
     pageSize: number;
     /** Default `range`. */

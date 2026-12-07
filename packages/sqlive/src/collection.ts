@@ -130,11 +130,27 @@ export type CollectionHost = LiveQueryHost & {
 
 export type LiveOptions = LiveQueryOptions & PopulateOptions;
 
+/** The document type of a relation's value: the element of a `many` one. */
+type RelatedDoc<V> = V extends readonly (infer D)[] ? D : NonNullable<V>;
+
 /**
- * The relations to attach to each document read, by name: see `relations` in `defineCollection`.
- * Relations of the attached documents are not attached in turn.
+ * A relation to attach: its name, or `{ path, match }` to attach only the documents that also
+ * match `match` (the schema's own `match` still applies). As with a schema's `match`, the documents
+ * read are not filtered: a `many` relation leaves out what does not match, and a single one reads
+ * as `null`.
  */
-export type PopulateOptions<P extends string = string> = { populate?: readonly P[] };
+export type PopulatePath<P extends string = string, Rel = Record<string, any>> =
+  P | { path: P; match?: Selector<RelatedDoc<P extends keyof Rel ? Rel[P] : any>> };
+
+/**
+ * The relations to attach to each document read: see `relations` in `defineCollection`.
+ * Relations of the attached documents are not attached in turn.
+ *
+ *   populate: ['owner', { path: 'labels', match: { color: 'red' } }]
+ */
+export type PopulateOptions<P extends string = string, Rel = Record<string, any>> = {
+  populate?: readonly PopulatePath<P, Rel>[];
+};
 
 /** A document with the relations `P` attached. */
 export type Populated<Doc, Rel, P extends PropertyKey> = [P] extends [never]
@@ -229,8 +245,8 @@ const placeholders = (count: number) => new Array(count).fill('?').join(', ');
 const UPDATE_OPERATORS = ['$set', '$unset', '$inc', '$pull'] as const;
 type UpdateOperator = (typeof UPDATE_OPERATORS)[number];
 
-/** Compiles a relation's `where` against the collection it reads from. */
-export type CompileWhere = (def: TableDef, where: Selector) => (doc: any) => boolean;
+/** A relation's `match`, as a function, against the collection it reads from. */
+const compileMatch = (def: TableDef, match: Selector) => compileQuery(def, { selector: match }).match;
 
 /** `$set` / `$inc` / `$unset` / `$pull` applied in JavaScript, with the meaning the SQL path gives them. */
 const applyUpdate = (doc: any, update: UpdateQuery): any => {
@@ -409,11 +425,11 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
   }
 
   /** @internal Joins the schema's relations to their collections. The database calls it once it has them all. */
-  linkRelations(collectionOf: (name: string) => Collection<any, any> | undefined, compileWhere: CompileWhere) {
+  linkRelations(collectionOf: (name: string) => Collection<any, any> | undefined) {
     const relations = this.def.schema.relations || {};
     this.relations = new Map(
       Object.keys(relations).map((name) => {
-        const { from, many = false, where } = relations[name];
+        const { from, many = false, match } = relations[name];
         const source = collectionOf(from);
         if (!source) throw new SqliveError(`collection ${this.def.name}: relation ${name}: unknown collection ${from}`);
         const read = this.def.relationKeyReaders.get(name)!;
@@ -422,7 +438,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
           many,
           source,
           keysOf: (doc) => relationKeys(doc, read, many, source.def),
-          match: where ? compileWhere(source.def, where) : undefined,
+          match: match ? compileMatch(source.def, match) : undefined,
         };
         const rule = relations[name].onDelete ?? 'nothing';
         const onDelete = typeof rule === 'object' && rule ? rule.action : rule;
@@ -626,13 +642,32 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     });
   }
 
-  private relationsOf(names: readonly string[] | undefined): ResolvedRelation[] {
-    if (!names || !names.length) return [];
-    return [...new Set(names)].map((name) => {
-      const relation = this.relations.get(name);
-      if (!relation) throw new SqliveQueryError(`collection ${this.def.name} has no relation ${name}`);
-      return relation;
-    });
+  private relationsOf(paths: readonly PopulatePath[] | undefined): ResolvedRelation[] {
+    if (!paths || !paths.length) return [];
+    const resolved = new Map<string, ResolvedRelation>();
+    /** Names given with a `match`: given again, which `match` holds would be ambiguous. */
+    const matched = new Set<string>();
+    for (const entry of paths) {
+      const name = typeof entry === 'string' ? entry : entry?.path;
+      const relation = typeof name === 'string' ? this.relations.get(name) : undefined;
+      if (!relation) throw new SqliveQueryError(`collection ${this.def.name} has no relation ${String(name)}`);
+      const match = typeof entry === 'string' ? undefined : entry.match;
+      const plain = !match || !Object.keys(match).length;
+      if (resolved.has(relation.name)) {
+        if (plain && !matched.has(relation.name)) continue;
+        throw new SqliveQueryError(`populate names relation ${relation.name} more than once, with a match`);
+      }
+      if (plain) {
+        resolved.set(relation.name, relation);
+        continue;
+      }
+      matched.add(relation.name);
+      const own = relation.match;
+      const extra = compileMatch(relation.source.def, match);
+      // A relation of its own: the live populator keys its cache by relation.
+      resolved.set(relation.name, { ...relation, match: own ? (doc) => own(doc) && extra(doc) : extra });
+    }
+    return [...resolved.values()];
   }
 
   private async populated<T>(docs: T[], options: PopulateOptions | undefined): Promise<T[]> {
@@ -720,7 +755,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
 
   async get<const P extends keyof Rel & string = never>(
     key: Key,
-    options?: PopulateOptions<P>
+    options?: PopulateOptions<P, Rel>
   ): Promise<Populated<Doc, Rel, P> | null> {
     const rows = await this.host.read({
       sql: `SELECT ${this.doc} FROM ${this.table} WHERE ${this.pk} = ?`,
@@ -732,7 +767,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
 
   async find<const P extends keyof Rel & string = never>(
     query?: Query<Doc>,
-    options?: PopulateOptions<P>
+    options?: PopulateOptions<P, Rel>
   ): Promise<Populated<Doc, Rel, P>[]> {
     const compiled = this.compile(query);
     const statement = selectStatement(this.def, compiled);
@@ -760,7 +795,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
 
   async findOne<const P extends keyof Rel & string = never>(
     query?: Query<Doc>,
-    options?: PopulateOptions<P>
+    options?: PopulateOptions<P, Rel>
   ): Promise<Populated<Doc, Rel, P> | null> {
     return (await this.find<P>({ ...query, limit: 1 }, options))[0] ?? null;
   }
@@ -768,7 +803,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
   /** Order follows the keys' storage order, not `keys`. */
   async findByIds<const P extends keyof Rel & string = never>(
     keys: Key[],
-    options?: PopulateOptions<P>
+    options?: PopulateOptions<P, Rel>
   ): Promise<Populated<Doc, Rel, P>[]> {
     const docs: any[] = [];
     for (const part of chunk(
@@ -808,7 +843,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
    */
   live<const P extends keyof Rel & string = never>(
     query?: Query<Doc>,
-    options?: LiveQueryOptions & PopulateOptions<P>
+    options?: LiveQueryOptions & PopulateOptions<P, Rel>
   ): Live<Populated<Doc, Rel, P>> {
     const relations = this.relationsOf(options?.populate);
     const visible = query?.limit ?? undefined;
@@ -867,7 +902,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
    */
   window<const P extends keyof Rel & string = never>(
     query: Query<Doc>,
-    options: WindowOptions<P>
+    options: WindowOptions<P, Rel>
   ): WindowQuery<Populated<Doc, Rel, P>> {
     return new WindowQuery<any>(this, query, options);
   }

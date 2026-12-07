@@ -51,8 +51,8 @@ const tasks = defineCollection({
   primaryKey: 'id',
   indexes: [['at'], { path: 'label_ids', multi: true, orderBy: ['at'] }],
   relations: {
-    labels: { from: 'label_docs', by: 'label_ids', many: true, where: { archived: false } },
-    labelsInMemory: { from: 'label_mem', by: 'label_ids', many: true, where: { archived: false } },
+    labels: { from: 'label_docs', by: 'label_ids', many: true, match: { archived: false } },
+    labelsInMemory: { from: 'label_mem', by: 'label_ids', many: true, match: { archived: false } },
     allLabels: { from: 'label_docs', by: 'label_ids', many: true },
     firstLabel: { from: 'label_docs', by: 'first_label' },
     owner: { from: 'users', by: 'owner_id' },
@@ -111,7 +111,7 @@ describe('populate on reads', () => {
     );
     expect(docs.map((d) => names(d.labels))).toEqual([['docs', 'bug'], ['bug'], []]);
     expect(docs.map((d) => names(d.labelsInMemory))).toEqual([['docs', 'bug'], ['bug'], []]);
-    // No `where`: the archived label stays; key 9 has no document.
+    // No `match`: the archived label stays; key 9 has no document.
     expect(names(docs[1].allLabels)).toEqual(['bug', 'old']);
     expect(docs.map((d) => d.owner?.name ?? null)).toEqual(['Ann', null, null]);
   });
@@ -142,6 +142,62 @@ describe('populate on reads', () => {
   it('rejects a relation the schema does not declare', async () => {
     const { tasks } = await open();
     await expect(tasks.find({}, { populate: ['nope' as any] })).rejects.toThrow(/has no relation nope/);
+    await expect(tasks.find({}, { populate: [{ path: 'nope' as any }] })).rejects.toThrow(/has no relation nope/);
+  });
+});
+
+describe('populate with a match', () => {
+  it('attaches only what also matches, on top of the schema match', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find(
+      { sort: [{ at: 'asc' }] },
+      {
+        populate: [
+          { path: 'labels', match: { name: { $ne: 'docs' } } },
+          { path: 'allLabels', match: { archived: true } },
+          { path: 'labelsInMemory', match: { name: 'docs' } },
+        ],
+      }
+    );
+    expect(docs.map((d) => names(d.labels))).toEqual([['bug'], ['bug'], []]);
+    // The schema match (archived: false) still applies: nothing matches both.
+    const both = await tasks.find({}, { populate: [{ path: 'labels', match: { archived: true } }] });
+    expect(both.map((d) => d.labels)).toEqual([[], [], []]);
+    expect(docs.map((d) => names(d.allLabels))).toEqual([[], ['old'], []]);
+    expect(docs.map((d) => names(d.labelsInMemory))).toEqual([['docs'], [], []]);
+    // The documents read are not filtered.
+    expect(docs.map((d) => d.title)).toEqual(['one', 'two', 'three']);
+  });
+
+  it('reads a single relation that does not match as null', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find({ sort: [{ at: 'asc' }] }, { populate: [{ path: 'owner', match: { name: 'Bo' } }] });
+    expect(docs.map((d) => d.owner)).toEqual([null, null, null]);
+    const ann = await tasks.get(1, { populate: [{ path: 'owner', match: { name: 'Ann' } }] });
+    expect(ann!.owner?.name).toBe('Ann');
+  });
+
+  it('takes a name twice, but not a match and the name again', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find({}, { populate: ['owner', 'owner', { path: 'labels' }] });
+    expect(docs[0].owner?.name).toBe('Ann');
+    await expect(tasks.find({}, { populate: ['labels', { path: 'labels', match: { name: 'bug' } }] })).rejects.toThrow(
+      /relation labels more than once/
+    );
+  });
+
+  it('keeps the match on a live query as the labels change', async () => {
+    const { db, tasks } = await open();
+    const live = watch<any>(
+      tasks.live({ sort: [{ at: 'asc' }] }, { populate: [{ path: 'labels', match: { name: { $ne: 'docs' } } }] })
+    );
+    await settle();
+    expect(live.last().map((d: any) => names(d.labels))).toEqual([['bug'], ['bug'], []]);
+    await db.collection('label_docs').patch(1, { name: 'docs' });
+    await db.collection('label_docs').patch(2, { name: 'guide' });
+    await settle();
+    expect(live.last().map((d: any) => names(d.labels))).toEqual([['guide'], [], []]);
+    live.stop();
   });
 });
 
@@ -234,7 +290,7 @@ describe.each([
     expect(labelsOf(live.last())[1]).toEqual(['bug', 'late']);
   });
 
-  it('drops a label that stops matching where, or is removed', async () => {
+  it('drops a label that stops matching, or is removed', async () => {
     const { db, live, labelsOf } = await openLive();
     await db.collection(source).patch(1, { archived: true });
     await settle();
@@ -409,6 +465,22 @@ describe('schema checks', () => {
       })
     ).rejects.toThrow(/has the name of a field/);
   });
+
+  it('refuses an option it does not know, naming match for where', async () => {
+    const relation = { from: 'label_docs', by: 'label_ids', many: true };
+    await expect(
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { label_docs, tasks: task({ labels: { ...relation, where: { archived: false } } }) },
+      })
+    ).rejects.toThrow(/relation labels: unknown option where \(it is named match\)/);
+    await expect(
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { label_docs, tasks: task({ labels: { ...relation, ondelete: 'cascade' } }) },
+      })
+    ).rejects.toThrow(/unknown option ondelete$/);
+  });
 });
 
 /** Connections to one file, each told what the others commit: tabs, without a browser. */
@@ -501,5 +573,10 @@ describe('types', () => {
     expectTypeOf<ReturnType<typeof _live.getSnapshot>[number]['firstLabel']>().toEqualTypeOf<Label | null>();
     // @ts-expect-error not a relation of tasks
     await tasks.find({}, { populate: ['nope'] }).catch(() => undefined);
+    const matched = await tasks.find({}, { populate: ['owner', { path: 'labels', match: { archived: false } }] });
+    expectTypeOf(matched[0].labels).toEqualTypeOf<Label[]>();
+    expectTypeOf(matched[0].owner).toEqualTypeOf<User | null>();
+    // @ts-expect-error not a relation of tasks
+    await tasks.find({}, { populate: [{ path: 'nope' }] }).catch(() => undefined);
   });
 });

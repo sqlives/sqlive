@@ -30,7 +30,7 @@ export type ResolvedRelation = {
   source: RelationSource;
   /** The keys a document refers to, as the source stores them. */
   keysOf(doc: any): string[];
-  /** The relation's `where`, when it has one. */
+  /** The relation's `match`, and the read's, when it has one. */
   match?: (doc: any) => boolean;
 };
 
