@@ -146,6 +146,81 @@ describe('onDelete', () => {
     expect((await db.collection('tasks').get(1))!.assignee_id).toBe(1);
   });
 
+  describe('set to a value', () => {
+    // "No owner" is 0, not null: a filter on it can use an index.
+    const owned = (onDelete: any) =>
+      defineCollection({
+        fields: { id: t.int(), owner_id: t.int() },
+        primaryKey: 'id',
+        indexes: [['owner_id']],
+        relations: { owner: { from: 'users', by: 'owner_id', onDelete } },
+      });
+    const openOwned = async (onDelete: any) => {
+      const db = await createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { users, notes: owned(onDelete) },
+        onDeleteChunkSize: 2,
+      });
+      await db.batch((tx) => {
+        tx.collection('users').bulkUpsert([
+          { id: 0, name: 'Zero' },
+          { id: 1, name: 'Ann' },
+          { id: 2, name: 'Bo' },
+        ]);
+        tx.collection('notes').bulkUpsert([
+          { id: 1, owner_id: 1 },
+          { id: 2, owner_id: 2 },
+          { id: 3, owner_id: 1 },
+          { id: 4, owner_id: 0 },
+          { id: 5, owner_id: 1 },
+        ]);
+      });
+      return db;
+    };
+    const owners = async (db: Awaited<ReturnType<typeof openOwned>>) =>
+      (await db.collection('notes').find({ sort: [{ id: 'asc' }] })).map((n) => n.owner_id);
+
+    it('writes the value in place of a removed key', async () => {
+      const db = await openOwned({ action: 'set', value: 0 });
+      await db.collection('users').remove(1);
+      expect(await owners(db)).toEqual([0, 2, 0, 0, 0]);
+      expect(await db.collection('notes').count({ selector: { owner_id: 0 } })).toBe(4);
+      await db.close();
+    });
+
+    it('writes it a chunk at a time when deferred', async () => {
+      const db = await openOwned({ action: 'set', value: 0, deferred: true });
+      await db.collection('users').remove(1);
+      await db.onDeleteSettled();
+      expect(await owners(db)).toEqual([0, 2, 0, 0, 0]);
+      await db.close();
+    });
+
+    it('ends when the removed key is the value itself', async () => {
+      const db = await openOwned({ action: 'set', value: 0, deferred: true });
+      await db.collection('users').remove(0);
+      await db.onDeleteSettled();
+      expect(await owners(db)).toEqual([1, 2, 1, 0, 1]);
+      expect(await db.sql`SELECT * FROM _sqlive_ondelete`).toEqual([]);
+      await db.close();
+    });
+
+    it('needs a value, and a single key', async () => {
+      await expect(openOwned({ action: 'set' })).rejects.toThrow(/onDelete 'set' needs a value/);
+      await expect(openOwned({ action: 'set', value: null })).rejects.toThrow(/needs a value/);
+      await expect(openOwned({ action: 'set', value: '0' })).rejects.toThrow(/needs a number value for owner_id/);
+      const many = defineCollection({
+        fields: { id: t.int(), owner_ids: t.array(t.int()) },
+        primaryKey: 'id',
+        indexes: [{ path: 'owner_ids', multi: true }],
+        relations: { owners: { from: 'users', by: 'owner_ids', many: true, onDelete: { action: 'set', value: 0 } } },
+      });
+      await expect(createDatabase({ driver: new NodeSqliteDriver(), collections: { users, many } })).rejects.toThrow(
+        /cannot be used with many/
+      );
+    });
+  });
+
   describe('deferred', () => {
     const deferredTasks = defineCollection({
       ...taskShape(),

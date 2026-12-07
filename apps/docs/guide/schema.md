@@ -389,11 +389,20 @@ order in it. A separate collection of links would cost a second query on every f
 
 ### onDelete
 
-| Value                 | Removing a document of `from`…                                             |
-| --------------------- | -------------------------------------------------------------------------- |
-| `'nothing'` (default) | leaves the documents that point to it alone: the relation reads as missing |
-| `'cascade'`           | removes them too, and in turn whatever cascades from them                  |
-| `'setNull'`           | sets `by` to `null`, or with `many` takes the key out of the array         |
+| Value                      | Removing a document of `from`…                                             |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `'nothing'` (default)      | leaves the documents that point to it alone: the relation reads as missing |
+| `'cascade'`                | removes them too, and in turn whatever cascades from them                  |
+| `'setNull'`                | sets `by` to `null`, or with `many` takes the key out of the array         |
+| `{ action: 'set', value }` | sets `by` to `value`                                                       |
+
+`set` is for a key that says "none" with a value of its own rather than `null`: `0` for a task
+with no owner, say. A filter on that value (`{ owner_id: 0 }`, `{ owner_id: { $in: [me, 0] } }`)
+can then walk an index; one on `null` cannot.
+
+```ts
+owner: { from: 'users', by: 'owner_id', onDelete: { action: 'set', value: 0 } },
+```
 
 It happens in the removal's transaction, from `remove`, `removeByIds` and `removeWhere` alike,
 inside `db.batch` too, and live queries of every collection it reaches hear of it.
@@ -435,6 +444,7 @@ The database checks when it opens, and throws otherwise:
 - `by` has an index to find the documents that point to a removed one: an index that starts with
   it, or with `many` a multi index on it.
 - `setNull` needs `by` to be nullable (unless `many`), and not computed.
+- `set` needs a value of the field's type, `by` not computed, and no `many`.
 - `cascade` makes no cycle, a collection into itself included.
 
 ## Versions

@@ -258,10 +258,13 @@ export type RelationDef<Field extends string = string> = {
    * - `'nothing'` (the default): they keep the key, and the relation reads as missing.
    * - `'cascade'`: they are removed too, and in turn whatever cascades from them.
    * - `'setNull'`: `by` becomes `null`, or with `many` the key is taken out of the array.
+   * - `{ action: 'set', value }`: `by` becomes `value`, for a field that says "none" with a value of
+   *   its own (`0`, `''`) rather than `null`: a filter on that value can then use an index, where
+   *   one on `null` cannot. Not with `many`.
    *
    * Every removal then finds the documents that refer to the removed ones through an index, so
    * `by` needs one: an index that starts with it, or with `many` a multi index on it. `setNull`
-   * also needs `by` to be nullable (unless `many`) and not computed.
+   * and `set` also need `by` not to be computed, and `setNull` needs it nullable (unless `many`).
    *
    * It is one statement per collection, however many documents refer to the removed ones, but
    * each of them is written: removing a label on a million tasks rewrites a million tasks, and
@@ -286,7 +289,9 @@ export type OnDelete = 'nothing' | 'cascade' | 'setNull';
  * missing, as with `'nothing'`, and a filter on that key still matches them. `db.onDeleteSettled()`
  * waits for it.
  */
-export type OnDeleteOptions = { action: 'cascade' | 'setNull'; deferred?: boolean };
+export type OnDeleteOptions =
+  | { action: 'cascade' | 'setNull'; deferred?: boolean }
+  | { action: 'set'; value: string | number | boolean; deferred?: boolean };
 
 /** A collection schema in its plain form. `Doc` and `Rel` are carried in the type only. */
 export type CollectionSchema<Doc = any, Rel extends Record<string, RelationDef> = any> = {

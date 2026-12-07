@@ -104,7 +104,9 @@ type Referrer = {
   child: Collection<any, any>;
   name: string;
   by: string;
-  onDelete: 'cascade' | 'setNull';
+  /** `set` covers `setNull`: a single key becomes `value` (`null` for setNull), or with `many` leaves the array. */
+  onDelete: 'cascade' | 'set';
+  value: string | number | boolean | null;
   /** Done after the removal, a chunk at a time, instead of in its transaction. */
   deferred: boolean;
   /** With `many`: the side table of the multi index on `by`, and the column it is kept from. */
@@ -443,7 +445,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
         const rule = relations[name].onDelete ?? 'nothing';
         const onDelete = typeof rule === 'object' && rule ? rule.action : rule;
         if (onDelete !== 'nothing') {
-          const referrer = this.referrerOf(name, onDelete, isDeferredOnDelete(rule));
+          const referrer = this.referrerOf(name, onDelete, rule, isDeferredOnDelete(rule));
           source.addReferrer(referrer);
           if (referrer.deferred) this.deferredReferrers.set(name, referrer);
         }
@@ -453,12 +455,31 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
   }
 
   /** Checks that a relation's `onDelete` can be done, in SQL and through an index. */
-  private referrerOf(name: string, onDelete: OnDelete, deferred: boolean): Referrer {
+  private referrerOf(
+    name: string,
+    onDelete: OnDelete | OnDeleteOptions['action'],
+    rule: OnDelete | OnDeleteOptions,
+    deferred: boolean
+  ): Referrer {
     const { by, many = false } = this.def.schema.relations![name];
     const fail = (why: string): never => {
       throw new SqliveError(`collection ${this.def.name}: relation ${name}: onDelete '${onDelete}' ${why}`);
     };
-    if (onDelete !== 'cascade' && onDelete !== 'setNull') fail('is not one of nothing, cascade, setNull');
+    if (onDelete !== 'cascade' && onDelete !== 'setNull' && onDelete !== 'set') {
+      fail('is not one of nothing, cascade, setNull, set');
+    }
+    let value: Referrer['value'] = null;
+    if (onDelete === 'set') {
+      const given = (rule as { value?: unknown }).value;
+      if (many) fail(`cannot be used with many: setNull takes the key out of the array`);
+      if (!['string', 'number', 'boolean'].includes(typeof given))
+        fail('needs a value: a string, a number or a boolean');
+      value = given as string | number | boolean;
+      const kind = this.def.schema.fields[by]?.kind;
+      const expected =
+        kind === 'int' || kind === 'float' ? 'number' : kind === 'string' || kind === 'boolean' ? kind : undefined;
+      if (expected && typeof value !== expected) fail(`needs a ${expected} value for ${by}`);
+    }
     const field = this.def.schema.fields[by];
     let multiTable: string | undefined;
     let multiColumn: string | undefined;
@@ -470,19 +491,29 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     } else if (by !== this.def.primaryPath && !this.def.indexes.some((index) => index[0] === by)) {
       fail(`needs an index that starts with ${by}, to find the documents that refer to a removed one`);
     }
-    if (onDelete === 'setNull') {
+    if (onDelete !== 'cascade') {
       if (field.compute) fail(`cannot change ${by}: it is computed`);
       if (by === this.def.primaryPath) fail(`cannot change ${by}: it is the primary key`);
-      if (!many && !field.nullable) fail(`needs ${by} to be nullable`);
-      if (this.updateNeedsDoc(this.setNullUpdate(by, many))) {
+      if (onDelete === 'setNull' && !many && !field.nullable) fail(`needs ${by} to be nullable`);
+      if (this.updateNeedsDoc(this.setUpdate(by, many, value))) {
         fail(`cannot be done in SQL: ${by} feeds a computed field without deps or search text made in JavaScript`);
       }
     }
-    return { child: this, name, by, onDelete: onDelete as Referrer['onDelete'], deferred, multiTable, multiColumn };
+    return {
+      child: this,
+      name,
+      by,
+      onDelete: onDelete === 'cascade' ? 'cascade' : 'set',
+      value,
+      deferred,
+      multiTable,
+      multiColumn,
+    };
   }
 
-  private setNullUpdate(by: string, many: boolean) {
-    return many ? { $pull: { [by]: { $in: [] } } } : { $set: { [by]: null } };
+  /** What `setNull` and `set` write: `by` becomes `value`, or with `many` loses the removed keys. */
+  private setUpdate(by: string, many: boolean, value: Referrer['value']) {
+    return many ? { $pull: { [by]: { $in: [] } } } : { $set: { [by]: value } };
   }
 
   /** @internal A relation of another collection into this one has an `onDelete`. */
@@ -566,7 +597,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
         });
       } else {
         const many = !!referrer.multiTable;
-        const update = child.setNullUpdate(referrer.by, many);
+        const update = child.setUpdate(referrer.by, many, referrer.value);
         ops.push({
           collection: child.def.name,
           tracked: child.def.tracked,
@@ -596,6 +627,16 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
       return;
     }
     const key = job.key;
+    if (referrer.onDelete === 'set' && !referrer.multiTable && toSqlValue(referrer.value) === key) {
+      // A removed document whose key is the value written: setting it would leave the documents
+      // referring to it still, and the work would never end. They already hold that value.
+      await this.host.write({
+        collection: this.def.name,
+        statements: [{ sql: `DELETE FROM ${ON_DELETE_TABLE} WHERE id = ?`, params: [job.id] }],
+        finish,
+      });
+      return;
+    }
     const referring: SqlStatement = { sql: this.referringKeys(referrer, '?'), params: [key] };
     const rows = await this.host.read({ sql: `${referring.sql} LIMIT ${Math.max(1, size)}`, params: referring.params });
     const done: SqlStatement = {
@@ -630,7 +671,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
       return;
     }
     const many = !!referrer.multiTable;
-    const update = this.setNullUpdate(referrer.by, many);
+    const update = this.setUpdate(referrer.by, many, referrer.value);
     await this.host.write({
       collection: this.def.name,
       tracked: this.def.tracked,
