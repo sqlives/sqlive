@@ -768,9 +768,24 @@ dialog.size-detail {
   font-variant-numeric: tabular-nums;
 }
 
-.size-actions {
+.size-compact {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.size-compact .hint {
+  margin: 2px 0 6px;
+}
+
+.size-compact-row {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.size-compact-row input[type='number'] {
+  width: 70px;
 }
 
 .size-compacted {

@@ -1,4 +1,4 @@
-import type { Database, DatabaseSize } from 'sqlive';
+import type { CompactOptions, Database, DatabaseSize } from 'sqlive';
 
 export const formatBytes = (bytes: number): string =>
   bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
@@ -7,16 +7,19 @@ export const formatBytes = (bytes: number): string =>
 export const sizeSummary = (size: DatabaseSize): string =>
   size.freeBytes ? `${formatBytes(size.bytes)} · ${formatBytes(size.freeBytes)} free` : formatBytes(size.bytes);
 
-/** Runs `db.compact()` and says what it gave back. */
-export async function compactWithReport(db: Database<any>): Promise<string> {
+/** Runs `db.compact(options)` and says what it gave back, in how many steps. */
+export async function compactWithReport(db: Database<any>, options?: CompactOptions): Promise<string> {
   const before = await db.size();
+  const steps = db.stats.compactSteps;
   const start = performance.now();
-  await db.compact();
+  await db.compact(options);
   const ms = performance.now() - start;
   const after = await db.size();
+  const done = db.stats.compactSteps - steps;
   return (
-    `Compacted in ${ms.toFixed(0)} ms: ${formatBytes(before.bytes)} → ${formatBytes(after.bytes)}, ` +
-    `${formatBytes(Math.max(0, before.bytes - after.bytes))} given back.`
+    `Compacted in ${ms.toFixed(0)} ms, ${done} step${done === 1 ? '' : 's'}: ` +
+    `${formatBytes(before.bytes)} → ${formatBytes(after.bytes)}, ` +
+    `${formatBytes(Math.max(0, before.bytes - after.bytes))} given back, ${formatBytes(after.freeBytes)} left free.`
   );
 }
 

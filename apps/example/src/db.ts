@@ -15,6 +15,39 @@ export type OpenedDB = { db: BenchDB; driver: BenchDriver; openMs: number };
 /** The app's worker; the devtools page (devtools.html) starts the same one. */
 export const startWorker = () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' });
 
+/** The `autoCompact` the database opens with, as the size dialog sets it, in MB. */
+export type AutoCompactSetting = { on: boolean; minFreeMb: number; keepFreeMb: number };
+/** The `autoCompact` defaults: on, from 8 MB free down to none. */
+export const DEFAULT_AUTO_COMPACT: AutoCompactSetting = { on: true, minFreeMb: 8, keepFreeMb: 0 };
+
+/**
+ * Per browser. `autoCompact` is an option of `createDatabase`, so a change takes a reload. A value
+ * that does not parse (or a blocked storage) gives the defaults.
+ */
+const AUTO_COMPACT_KEY = 'sqlive-example:autoCompact';
+export const savedAutoCompact = (): AutoCompactSetting => {
+  try {
+    const raw = localStorage.getItem(AUTO_COMPACT_KEY);
+    if (raw === 'off') return { ...DEFAULT_AUTO_COMPACT, on: false };
+    const saved = raw && raw !== 'on' ? JSON.parse(raw) : {};
+    const setting = { ...DEFAULT_AUTO_COMPACT, ...saved };
+    return setting.keepFreeMb < setting.minFreeMb ? setting : DEFAULT_AUTO_COMPACT;
+  } catch {
+    return DEFAULT_AUTO_COMPACT;
+  }
+};
+export const saveAutoCompact = (setting: AutoCompactSetting) => {
+  try {
+    localStorage.setItem(AUTO_COMPACT_KEY, JSON.stringify(setting));
+  } catch {
+    // Storage blocked: the defaults stay.
+  }
+};
+
+const MB = 1024 * 1024;
+const autoCompactOption = (setting: AutoCompactSetting) =>
+  setting.on && { minFreeBytes: setting.minFreeMb * MB, keepFreeBytes: setting.keepFreeMb * MB };
+
 /**
  * Several tabs share the database unless `?tabs=0`: one holds it, the others go through its worker.
  * With `?tabs=0` each tab has its own worker, and a second tab falls back to memory.
@@ -31,7 +64,13 @@ export const openDatabase = async (persistent: boolean, multiTab: boolean): Prom
     addEventListener('pagehide', () => worker.terminate());
     driver = await WorkerSqlDriver.open(worker, { fileName: FILE_NAME, persistent });
   }
-  // devtools(): plan warnings in the console, and counters for the devtools page.
-  const db = await createDatabase({ driver, collections, plugins: [devtools()] });
+  // devtools(): plan warnings in the console, and counters for the devtools page. autoCompact: the
+  // space a deleted project leaves goes back to OPFS in the background.
+  const db = await createDatabase({
+    driver,
+    collections,
+    plugins: [devtools()],
+    autoCompact: autoCompactOption(savedAutoCompact()),
+  });
   return { db, driver, openMs: performance.now() - started };
 };
