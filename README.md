@@ -263,7 +263,8 @@ pnpm typecheck
 pnpm test
 ```
 
-Needs Node 22.13 or newer (the tests run on `node:sqlite`).
+Needs Node 22.13 or newer (the tests run on `node:sqlite`). On Node 25.8, one test in
+`indexes.test.ts` fails: its SQLite, 3.52.0, ignores `OFFSET` in some queries. Use Node 24.
 
 ## License
 

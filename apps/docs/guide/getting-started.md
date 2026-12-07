@@ -20,6 +20,14 @@ npm install sqlive
 
 The Node driver uses the built-in `node:sqlite`, which needs Node 22.13 or newer.
 
+::: warning Node 25.8 and SQLite 3.52.0
+Node 25.8 ships SQLite 3.52.0, a release SQLite later withdrew. It ignores `OFFSET` in a query
+that goes through an index and has `EXISTS (SELECT … FROM json_each(…) WHERE value IN (…))`. That
+is what SQLive runs for `skip` with `$in` on an array field. ``db.sql`SELECT sqlite_version()` ``
+tells which SQLite a driver has. 3.50 (Node 24) and 3.53 (the sqlite-wasm SQLive installs) give
+the right rows.
+:::
+
 ## Describe a collection
 
 ```ts
