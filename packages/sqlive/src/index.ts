@@ -2,9 +2,11 @@ export * from './types';
 export * from './schema';
 export { createDatabase, Database } from './database';
 export type {
+  AutoCompactOptions,
   BatchCollection,
   BatchScope,
   CollectionSize,
+  CompactOptions,
   DatabaseOptions,
   DatabaseSize,
   RelatedDocs,

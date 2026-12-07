@@ -279,7 +279,9 @@ the batch's own promise settles for all of them. Every write method but `modify`
 ## Storage housekeeping
 
 - `db.size()` gives the size of the database in bytes, after the writes queued so far.
-- `db.compact()` gives the space of deleted rows back to the file system.
+- `db.compact()` gives the space of deleted rows back to the file system, in one go or a step at a
+  time, and `autoCompact` does it in the background (see
+  [Free pages and compact](#free-pages-and-compact)).
 
 ```ts
 const { bytes, freeBytes } = await db.size();
@@ -319,3 +321,67 @@ const { collections } = await db.size({ collections: true });
   `package.json`. Without it, `collections` is left out.
 - `db.close()` waits for queued writes, then closes the driver.
 - `db.destroy()` closes the database and deletes its file.
+
+### Free pages and compact
+
+Deleting rows never shrinks the file. SQLite keeps the pages it frees in a list and fills them
+before it grows the file again. So space that writes will need again soon costs nothing to keep:
+giving it back means moving pages now and growing the file later. What is worth giving back is space
+that will not be written again: a large delete after which the data stays smaller.
+
+`db.compact()` gives free pages back, after the writes queued so far:
+
+```ts
+await db.compact(); // everything, in one transaction
+await db.compact({ stepBytes: 1 << 20 }); // 1 MB per transaction
+await db.compact({ stepBytes: 1 << 20, keepFreeBytes: 64 << 20 }); // and leave 64 MB free
+```
+
+- Without `stepBytes`, all free pages go in one transaction, and the database answers nothing else
+  until it is done: in a browser, about half a second per 8 MB, so seconds after deleting hundreds
+  of MB. Fine in a script, a test, or behind a progress screen.
+- With `stepBytes`, each step is one transaction, with a turn of the event loop between steps, so
+  reads, live queries and writes go in between. 1 MB is about 150 ms in a browser. It takes about
+  as long in total, and the promise settles when the last step is done.
+- `keepFreeBytes` leaves that many bytes of free pages, rounded down to whole pages, for the writes
+  to come. Already at or under it, `compact()` does nothing. Default 0.
+- After the last step, the WAL is truncated, so the file on disk shrinks.
+- It needs incremental auto-vacuum, which SQLive sets on a database it creates. On a file that had
+  tables before SQLive opened it, no page is freed.
+- If the database closes meanwhile, `compact()` stops after the current step and resolves.
+
+### autoCompact
+
+`autoCompact` runs the stepped `compact()` in the background, when enough pages are free:
+
+```ts
+const db = await createDatabase({ driver, collections, autoCompact: true });
+// the defaults spelled out:
+// autoCompact: { minFreeBytes: 8 << 20, keepFreeBytes: 0, stepBytes: 1 << 20, delayMs: 2000 }
+```
+
+- After a commit, it waits `delayMs` (2 s), then reads the free pages from the file header.
+- Below `minFreeBytes` (8 MB) it does nothing. Otherwise it frees `stepBytes` (1 MB) per step until
+  only `keepFreeBytes` (0) are free, then truncates the WAL.
+- `keepFreeBytes` must be below `minFreeBytes`; `createDatabase` throws otherwise.
+- Deferred `onDelete` work goes first: a step does not start while it runs, and compaction looks
+  again once it is done. It also looks when the database opens.
+- A `compact()` call waits for the step running, and autoCompact does not start while one runs.
+- On a file that had tables before SQLive opened it, it warns once and stays off.
+- `db.stats.compactSteps` counts the steps, of `compact()` and autoCompact alike.
+
+### Which to use
+
+It depends on whether the space comes back.
+
+- **Data that grows and is pruned in cycles** (keep the newest N, delete the oldest when there are
+  N + 10%): each prune frees space that the next writes fill again. Giving it back each time only
+  moves pages around. Either leave `autoCompact` off, or set `minFreeBytes` well above what one
+  prune frees (twice that, say) and `keepFreeBytes` to about what one prune frees. Then a normal
+  prune never starts it, and an unusual delete gives back only what is over a prune's worth.
+- **A large delete the data will not grow back from** (an account signed out, a workspace left, a
+  lower limit on what is kept): call `db.compact({ stepBytes })` right after it. `keepFreeBytes`
+  can still leave room for the next prune.
+- **Data that only shrinks now and then, with no pattern to it:** `autoCompact: true`.
+
+Measure what a prune frees with `db.size()` before and after it: `freeBytes` grows by that much.

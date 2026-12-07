@@ -90,6 +90,8 @@ export type Stats = {
   reads: number;
   /** Total time spent waiting for reads, driver round trip included. */
   readTotalMs: number;
+  /** Steps `autoCompact` took, each freeing up to `stepBytes`. */
+  compactSteps: number;
 };
 
 export const createEmptyStats = (): Stats => ({
@@ -107,6 +109,7 @@ export const createEmptyStats = (): Stats => ({
   verifyMismatches: 0,
   reads: 0,
   readTotalMs: 0,
+  compactSteps: 0,
 });
 
 export class SqliveError extends Error {

@@ -41,6 +41,41 @@ export type DatabaseOptions<C extends Record<string, CollectionSchema>> = {
    * `OnDeleteOptions`). Default 1000: on a phone or in a browser, about 100 ms each.
    */
   onDeleteChunkSize?: number;
+  /**
+   * Gives the pages freed by deletes back to the file system in the background, a step at a time,
+   * as `compact()` does in one go. See {@link AutoCompactOptions}. Needs a database created by
+   * SQLive (incremental auto-vacuum); on another it warns and does nothing.
+   */
+  autoCompact?: boolean | AutoCompactOptions;
+};
+
+/** What `db.compact()` frees, and how. */
+export type CompactOptions = {
+  /**
+   * Frees this many bytes per transaction, with a turn of the event loop between them, so reads,
+   * live queries and writes go in between. Left out, everything goes in one transaction, and the
+   * database answers nothing else until it is done: about half a second per 8 MB in a browser.
+   */
+  stepBytes?: number;
+  /**
+   * Leaves this many bytes of free pages in the file. SQLite fills free pages before it grows the
+   * file, so space that writes will soon need again is cheaper kept than given back. Default 0.
+   */
+  keepFreeBytes?: number;
+};
+
+export type AutoCompactOptions = {
+  /** Starts once this many bytes of the file are free pages. Default 8 MB. */
+  minFreeBytes?: number;
+  /**
+   * Stops once only this many bytes are free, as `compact()` does. Must be below `minFreeBytes`.
+   * Default 0: every free page goes back.
+   */
+  keepFreeBytes?: number;
+  /** Freed per step, one transaction each. Default 1 MB: about 150 ms in a browser. */
+  stepBytes?: number;
+  /** After a commit, waits this long before looking. At most one look per delay. Default 2000 ms. */
+  delayMs?: number;
 };
 
 /** Before trying deferred `onDelete` work again after it failed. */
@@ -167,6 +202,12 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   private onDeleteAgain = false;
   private onDeleteRetry?: ReturnType<typeof setTimeout>;
   private onDeleteError?: unknown;
+  /** Background compaction: its settings once the file allows it, its timer and its loop. */
+  /** The autoCompact options with their defaults; `autoCompact` once open finds it can run. */
+  private readonly compactSettings?: Required<AutoCompactOptions>;
+  private autoCompact?: Required<AutoCompactOptions>;
+  private compactTimer?: ReturnType<typeof setTimeout>;
+  private compactRun?: Promise<void>;
   private stopping = false;
 
   constructor(private readonly options: DatabaseOptions<C>) {
@@ -193,6 +234,17 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     }
     const watchers = plugins.filter((p) => p.onQuery);
     if (watchers.length) this.host.onQuery = (event) => watchers.forEach((plugin) => plugin.onQuery!(event));
+    if (options.autoCompact) {
+      const given = options.autoCompact === true ? {} : options.autoCompact;
+      this.compactSettings = {
+        minFreeBytes: given.minFreeBytes ?? 8 * 1024 * 1024,
+        keepFreeBytes: given.keepFreeBytes ?? 0,
+        stepBytes: given.stepBytes ?? 1024 * 1024,
+        delayMs: given.delayMs ?? 2000,
+      };
+      if (this.compactSettings.keepFreeBytes >= this.compactSettings.minFreeBytes)
+        throw new SqliveError('autoCompact: keepFreeBytes must be below minFreeBytes, or it never frees anything');
+    }
   }
 
   /** The driver, for SQL the collections do not cover. Writes made through it bypass live queries. */
@@ -299,8 +351,19 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         ],
       }));
     for (const plugin of plugins) await plugin.onOpen?.({ driver, tables: defs, removed, stats: this.stats });
-    // Work a closed or reloaded page left unfinished.
+    if (this.compactSettings) {
+      const [[mode]] = await driver.execute([{ sql: 'PRAGMA auto_vacuum' }]);
+      if (Number(Object.values(mode || {})[0]) === 2) {
+        this.autoCompact = this.compactSettings;
+      } else {
+        console.warn(
+          '[SQLive] autoCompact needs incremental auto-vacuum, which only a database SQLive created has: it is off'
+        );
+      }
+    }
+    // Work a closed or reloaded page left unfinished, then pages it left free.
     this.runOnDelete();
+    this.scheduleCompact();
     return this;
   }
 
@@ -467,14 +530,51 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   }
 
   /**
-   * Gives the pages freed by deletes back to the file system. Deleting rows alone never shrinks
-   * the file.
+   * Gives the pages freed by deletes back to the file system, after the writes queued so far.
+   * Deleting rows alone never shrinks the file. In one transaction unless `stepBytes` is given; see
+   * {@link CompactOptions}. A step `autoCompact` is running finishes first. Resolves early if the
+   * database closes meanwhile.
    */
-  async compact(): Promise<void> {
+  async compact(options: CompactOptions = {}): Promise<void> {
     await this.drain();
-    await this.driver.execute([{ sql: 'PRAGMA incremental_vacuum' }]);
-    // Only meaningful in WAL mode; other journal modes answer without doing anything.
-    await this.driver.execute([{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
+    while (this.compactRun) await this.compactRun;
+    const run = (async () => {
+      await this.freePages(options, () => this.stopping);
+      // Only meaningful in WAL mode; other journal modes answer without doing anything.
+      await this.driver.execute([{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
+    })();
+    this.compactRun = run;
+    try {
+      await run;
+    } finally {
+      if (this.compactRun === run) this.compactRun = undefined;
+    }
+  }
+
+  /**
+   * Frees pages until `keepFreeBytes` are left, `stepBytes` per transaction with a turn of the
+   * event loop between them (all at once without it), until `stop()` says so. Returns the steps.
+   */
+  private async freePages(options: CompactOptions, stop: () => boolean): Promise<number> {
+    const pragma = async (name: string) =>
+      Number(Object.values((await this.driver.execute([{ sql: `PRAGMA ${name}` }]))[0][0] || {})[0]) || 0;
+    const pageSize = await pragma('page_size');
+    const keep = Math.floor((options.keepFreeBytes ?? 0) / pageSize);
+    const step = options.stepBytes === undefined ? Infinity : Math.max(1, Math.floor(options.stepBytes / pageSize));
+    let steps = 0;
+    let free = await pragma('freelist_count');
+    while (free > keep && !stop()) {
+      // incremental_vacuum(0) would free the whole list, so the count is always at least 1.
+      await this.driver.execute([{ sql: `PRAGMA incremental_vacuum(${Math.min(step, free - keep)})` }]);
+      steps++;
+      this.stats.compactSteps++;
+      if (step !== Infinity) await new Promise((resolve) => setTimeout(resolve, 0));
+      const left = await pragma('freelist_count');
+      // Nothing freed: the file is not in incremental auto-vacuum, and another step would not help.
+      if (left >= free) break;
+      free = left;
+    }
+    return steps;
   }
 
   /**
@@ -507,16 +607,21 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     }
   }
 
-  /** Stops the deferred `onDelete` loop after its current chunk. What is left resumes on the next open. */
-  private async stopOnDelete() {
+  /**
+   * Stops the background work, deferred `onDelete` and `autoCompact`, after its current step. What
+   * is left resumes on the next open.
+   */
+  private async stopBackground() {
     this.stopping = true;
     clearTimeout(this.onDeleteRetry);
+    clearTimeout(this.compactTimer);
     await this.onDeleteRun;
+    await this.compactRun;
   }
 
   /** Waits for queued writes, then closes the driver. */
   async close(): Promise<void> {
-    await this.stopOnDelete();
+    await this.stopBackground();
     await this.drain();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
@@ -529,7 +634,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
 
   /** Closes the database and deletes its file. */
   async destroy(): Promise<void> {
-    await this.stopOnDelete();
+    await this.stopBackground();
     await this.drain();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
@@ -588,6 +693,49 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         }
       } finally {
         this.onDeleteRun = undefined;
+        // Compaction waits for this work: it frees the pages, and goes first when both are due.
+        this.scheduleCompact();
+      }
+    })();
+  }
+
+  /** Looks at the free pages `delayMs` from now, unless a look is already due or running. */
+  private scheduleCompact() {
+    const settings = this.autoCompact;
+    if (!settings || this.stopping || this.compactTimer || this.compactRun) return;
+    this.compactTimer = setTimeout(() => {
+      this.compactTimer = undefined;
+      this.runCompact();
+    }, settings.delayMs);
+  }
+
+  /**
+   * Once `minFreeBytes` are free, frees pages down to `keepFreeBytes`, `stepBytes` at a time, then
+   * truncates the WAL so the file shrinks. Deferred `onDelete` work goes first: a step is not
+   * started while it runs.
+   */
+  private runCompact() {
+    const settings = this.autoCompact;
+    if (!settings || this.stopping || this.compactRun) return;
+    if (this.onDeleteRun) return; // scheduled again when that work is done
+    this.compactRun = (async () => {
+      let interrupted = false;
+      try {
+        const [[row]] = await this.driver.execute([
+          { sql: 'SELECT freelist_count * page_size AS free FROM pragma_freelist_count, pragma_page_size' },
+        ]);
+        if (Number(row?.free) < settings.minFreeBytes) return;
+        const steps = await this.freePages(settings, () => this.stopping || !!this.onDeleteRun);
+        interrupted = !!this.onDeleteRun;
+        // Only meaningful in WAL mode; other journal modes answer without doing anything.
+        if (steps) await this.driver.execute([{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
+      } catch (err) {
+        if (!this.stopping) console.warn('[SQLive] autoCompact failed; trying again after the next write', err);
+      } finally {
+        this.compactRun = undefined;
+        // Interrupted by onDelete work: its end schedules the next look, unless it ended while this
+        // step was still running, when scheduleCompact() saw compactRun and did nothing.
+        if (interrupted && !this.onDeleteRun) this.scheduleCompact();
       }
     })();
   }
@@ -774,6 +922,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     }
     settle.forEach((fn) => fn());
     if (units.some((unit) => unit.ops.some((op) => op.defers))) this.runOnDelete();
+    this.scheduleCompact();
   }
 }
 

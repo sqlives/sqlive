@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createDatabase, defineCollection, t } from '../src';
 import type { CollectionSize, SqlDriver } from '../src';
 import { NodeSqliteDriver } from '../src/node';
@@ -102,6 +102,121 @@ describe.each(drivers)('db.size() on %s', (_, makeDriver) => {
     expect(counted).toBeGreaterThan((size.bytes - size.freeBytes) * 0.8);
   });
 
+  describe('compact options', () => {
+    const filled = async () => {
+      const { db, tasks: col } = await open();
+      await col.bulkUpsert(Array.from({ length: 2000 }, (_, i) => task(i + 1)));
+      await col.removeWhere({ selector: { id: { $gt: 100 } } });
+      const [[pageSize]] = await db.driver.execute([{ sql: 'PRAGMA page_size' }]);
+      return { db, col, removed: await db.size(), pageSize: Number(pageSize.page_size) };
+    };
+
+    it('frees everything in one transaction by default', async () => {
+      const { db, removed } = await filled();
+      expect(removed.freeBytes).toBeGreaterThan(0);
+      await db.compact();
+      expect((await db.size()).freeBytes).toBe(0);
+      expect(db.stats.compactSteps).toBe(1);
+    });
+
+    it('frees stepBytes per transaction, and lets other reads in between', async () => {
+      const { db, col, removed } = await filled();
+      const done = db.compact({ stepBytes: 16 * 1024 });
+      // A read started meanwhile is answered before compaction ends.
+      let readFirst = false;
+      const read = col.count().then(() => (readFirst = db.stats.compactSteps < 10));
+      await Promise.all([done, read]);
+      expect(readFirst).toBe(true);
+      expect((await db.size()).freeBytes).toBe(0);
+      expect(db.stats.compactSteps).toBeGreaterThan(removed.freeBytes / (16 * 1024) - 1);
+    });
+
+    it('leaves keepFreeBytes of free pages', async () => {
+      const { db, removed, pageSize } = await filled();
+      const keep = Math.floor(removed.freeBytes / 3);
+      await db.compact({ keepFreeBytes: keep, stepBytes: 32 * 1024 });
+      const after = await db.size();
+      // Down to the page: what is kept is the whole pages under keepFreeBytes.
+      expect(after.freeBytes).toBe(Math.floor(keep / pageSize) * pageSize);
+      expect(after.bytes).toBe(removed.bytes - (removed.freeBytes - after.freeBytes));
+    });
+
+    it('does nothing when no more than keepFreeBytes are free', async () => {
+      const { db, removed } = await filled();
+      await db.compact({ keepFreeBytes: removed.freeBytes });
+      expect((await db.size()).freeBytes).toBe(removed.freeBytes);
+      expect(db.stats.compactSteps).toBe(0);
+    });
+  });
+
+  describe('autoCompact', () => {
+    const waitFor = async (check: () => Promise<boolean>) => {
+      for (let i = 0; i < 200; i++) {
+        if (await check()) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error('timed out');
+    };
+
+    it('frees the pages deletes left, a step at a time, after a write', async () => {
+      const db = await createDatabase({
+        driver: await makeDriver(),
+        collections: { tasks, notes },
+        autoCompact: { minFreeBytes: 64 * 1024, stepBytes: 16 * 1024, delayMs: 0 },
+      });
+      const col = db.collection('tasks');
+      await col.bulkUpsert(Array.from({ length: 2000 }, (_, i) => task(i + 1)));
+      const full = await db.size();
+      await col.removeWhere({ selector: { id: { $gt: 100 } } });
+      await waitFor(async () => (await db.size()).freeBytes === 0);
+      const compacted = await db.size();
+      expect(compacted.bytes).toBeLessThan(full.bytes / 2);
+      // Many small steps, not one large one.
+      expect(db.stats.compactSteps).toBeGreaterThan(5);
+      await db.close();
+    });
+
+    it('stops at keepFreeBytes', async () => {
+      const keepFreeBytes = 128 * 1024;
+      const db = await createDatabase({
+        driver: await makeDriver(),
+        collections: { tasks, notes },
+        autoCompact: { minFreeBytes: 256 * 1024, keepFreeBytes, stepBytes: 16 * 1024, delayMs: 0 },
+      });
+      const col = db.collection('tasks');
+      await col.bulkUpsert(Array.from({ length: 2000 }, (_, i) => task(i + 1)));
+      await col.removeWhere({ selector: { id: { $gt: 100 } } });
+      await waitFor(async () => (await db.size()).freeBytes <= keepFreeBytes);
+      const [[pageSize]] = await db.driver.execute([{ sql: 'PRAGMA page_size' }]);
+      const page = Number(pageSize.page_size);
+      expect((await db.size()).freeBytes).toBe(Math.floor(keepFreeBytes / page) * page);
+      await db.close();
+    });
+
+    it('rejects keepFreeBytes that is not below minFreeBytes', async () => {
+      const driver = await makeDriver();
+      await expect(
+        createDatabase({ driver, collections: { tasks }, autoCompact: { minFreeBytes: 1024, keepFreeBytes: 1024 } })
+      ).rejects.toThrow(/keepFreeBytes/);
+    });
+
+    it('leaves fewer free pages than minFreeBytes alone', async () => {
+      const db = await createDatabase({
+        driver: await makeDriver(),
+        collections: { tasks, notes },
+        autoCompact: { minFreeBytes: 1024 * 1024 * 1024, delayMs: 0 },
+      });
+      const col = db.collection('tasks');
+      await col.bulkUpsert(Array.from({ length: 2000 }, (_, i) => task(i + 1)));
+      await col.removeWhere({ selector: { id: { $gt: 100 } } });
+      await col.upsert(task(1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(db.stats.compactSteps).toBe(0);
+      expect((await db.size()).freeBytes).toBeGreaterThan(0);
+      await db.close();
+    });
+  });
+
   it('counts a string primary key as an index', async () => {
     const db = await createDatabase({
       driver: await makeDriver(),
@@ -112,5 +227,25 @@ describe.each(drivers)('db.size() on %s', (_, makeDriver) => {
       .bulkUpsert(Array.from({ length: 500 }, (_, i) => ({ id: `tag-${i}`, name: `Tag ${i}` })));
     const { collections } = await db.size({ collections: true });
     expect(Object.keys(collections!.tags.indexes)).toEqual(['primary key']);
+  });
+});
+
+describe('autoCompact on a database SQLive did not create', () => {
+  it('warns and stays off', async () => {
+    const driver = new NodeSqliteDriver();
+    // A table already there: SQLive cannot switch the file to incremental auto-vacuum.
+    await driver.execute([{ sql: 'CREATE TABLE other (x)' }]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const db = await createDatabase({ driver, collections: { tasks }, autoCompact: { delayMs: 0 } });
+      expect(warn.mock.calls.some(([message]) => String(message).includes('autoCompact'))).toBe(true);
+      await db.collection('tasks').bulkUpsert(Array.from({ length: 500 }, (_, i) => task(i + 1)));
+      await db.collection('tasks').removeWhere({});
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(db.stats.compactSteps).toBe(0);
+      await db.close();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
