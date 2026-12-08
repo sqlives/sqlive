@@ -63,6 +63,10 @@ tasks.find({
 // index: ['project_id', 'status', 'updated_at']
 ```
 
+The `$in` field may also stand in front of the equalities, as in `['status', 'project_id', 'updated_at']`:
+each branch fixes it like the others. Such an index can serve a second purpose, a lookup by `status`
+alone, which a relation's `onDelete` needs on its `by` field.
+
 Past 16 values, a single walk is cheaper than the branches, and the query uses one.
 
 ## Array fields

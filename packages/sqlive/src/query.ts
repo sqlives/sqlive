@@ -511,7 +511,7 @@ const sameList = (a: string[], b: string[]): boolean => a.length === b.length &&
  * follows the page size and the number of values, not the number of matching rows.
  *
  * - An `IN` on a column: one branch per value over the collection's own index, when an index
- *   exists of the form (equalities..., that column, sort...).
+ *   exists of the form (equalities..., that column, equalities..., sort...).
  * - A condition on an indexed array: branches over the array index's table, when its `orderBy` is
  *   (equalities..., sort...). The remaining conditions are checked on each row it yields.
  *
@@ -612,14 +612,15 @@ const planSelect = (
     }
     if (driver.info.kind !== 'column' || driver.op !== 'in' || values.length < 2) continue;
     const field = driver.info.field;
+    // Equalities may stand on either side of the `IN` column: each branch fixes it like the others.
+    let pinnedAfter = 0;
     const index = table.indexes.find((fields) => {
       const at = fields.indexOf(field);
-      return (
-        at >= 0 &&
-        at < fields.length - 1 &&
-        fields.slice(0, at).every((f) => equal.has(f)) &&
-        sameList(fields.slice(at + 1, -1), sortFields)
-      );
+      if (at < 0 || at >= fields.length - 1 || !fields.slice(0, at).every((f) => equal.has(f))) return false;
+      const after = pinned(fields.slice(at + 1, -1));
+      if (after === undefined) return false;
+      pinnedAfter = after;
+      return true;
     });
     if (!index) continue;
     const rest = conjuncts.filter((node) => node !== driver);
@@ -638,7 +639,7 @@ const planSelect = (
       candidate: {
         path: driver.path,
         source: table.indexName(index),
-        pinned: index.indexOf(field) + 1,
+        pinned: index.indexOf(field) + 1 + pinnedAfter,
         values: values.length,
       },
       build: () => merge(branches(), false),

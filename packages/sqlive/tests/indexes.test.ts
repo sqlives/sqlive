@@ -22,7 +22,8 @@ const issues = defineCollection({
   indexes: [
     ['project_id', 'archived', 'updated_at'],
     ['project_id', 'archived', 'status', 'updated_at'],
-    ['project_id', 'archived', 'assignee.id', 'updated_at'],
+    // The `IN` column first, the equalities after it: still a branch per value.
+    ['assignee.id', 'project_id', 'archived', 'updated_at'],
     { path: 'meta.source.id' },
     { path: 'labels.id', multi: true, orderBy: ['project_id', 'archived', 'updated_at'] },
     { path: 'watcher_ids', multi: true },
@@ -155,8 +156,13 @@ describe('indexes on paths and arrays', () => {
     expect(statuses.sql.match(/UNION ALL/g)).toHaveLength(1);
     expect(statuses.detail).toMatch(/idx_issues_project_id_archived_status_updated_at/);
     expect(statuses.detail).not.toMatch(/SCAN issues\b/);
+    // The same with the equalities after the IN column in the index.
     const assignees = await plan({ ...list, 'assignee.id': { $in: [1, 3] } });
-    expect(assignees.detail).toMatch(/idx_issues_project_id_archived_assignee\.id_updated_at/);
+    expect(assignees.sql.match(/UNION ALL/g)).toHaveLength(1);
+    expect(assignees.detail).toMatch(/idx_issues_assignee\.id_project_id_archived_updated_at/);
+    expect(assignees.detail).not.toMatch(/SCAN issues\b/);
+    // An equality missing after the IN column: the branches could not stop at the limit.
+    expect((await plan({ project_id: 1, 'assignee.id': { $in: [1, 3] } })).sql).not.toMatch(/UNION ALL/);
     // An array index without orderBy cannot serve a sorted page: the list index does, probing each row.
     const watchers = await plan({ ...list, watcher_ids: 4 });
     expect(watchers.sql).not.toContain('issues__watcher_ids');
