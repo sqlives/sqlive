@@ -212,6 +212,68 @@ describe('views', () => {
   });
 });
 
+describe('populate on search', () => {
+  const notes = defineCollection({
+    fields: { id: t.int(), task_id: t.int(), owner_id: t.string(), text: t.string() },
+    primaryKey: 'id',
+    search: { text: 1 },
+    relations: {
+      owner: { from: 'users', by: 'owner_id' },
+      ownerView: { from: 'users', by: 'owner_id', view: toPerson },
+    },
+  });
+
+  const openNotes = async () => {
+    const db = await createDatabase({ driver: new NodeSqliteDriver(), collections: { ...collections, notes } });
+    await db.batch((tx) => {
+      tx.collection('users').bulkUpsert([
+        { id: 'u1', name: 'Ann' },
+        { id: 'u2', name: 'Bo' },
+      ]);
+      tx.collection('notes').bulkUpsert([
+        { id: 1, task_id: 1, owner_id: 'u1', text: 'report draft' },
+        { id: 2, task_id: 1, owner_id: 'u2', text: 'report review' },
+        { id: 3, task_id: 2, owner_id: 'u9', text: 'report sent' },
+        { id: 4, task_id: 2, owner_id: 'u1', text: 'lunch' },
+      ]);
+    });
+    return db.collection('notes');
+  };
+
+  it('attaches relations to each hit, views included', async () => {
+    const notes = await openNotes();
+    const hits = await notes.search('report', { order: [{ id: 'asc' }], populate: ['owner', 'ownerView'] });
+    expect(hits.map((hit) => hit.doc.owner?.name ?? null)).toEqual(['Ann', 'Bo', null]);
+    expect(hits.map((hit) => hit.doc.ownerView)).toEqual([{ who: 'Ann', ref: 'u1' }, { who: 'Bo', ref: 'u2' }, null]);
+    expect(hits[0].ranges.text).toBeDefined();
+  });
+
+  it('attaches them to the best match of each group', async () => {
+    const notes = await openNotes();
+    const hits = await notes.search('report', { groupBy: 'task_id', order: [{ id: 'desc' }], populate: ['owner'] });
+    expect(hits.map((hit) => [hit.group, hit.count, hit.doc.id, hit.doc.owner?.name ?? null])).toEqual([
+      [2, 1, 3, null],
+      [1, 2, 2, 'Bo'],
+    ]);
+  });
+
+  it('attaches nothing without populate, and refuses a relation the schema does not declare', async () => {
+    const notes = await openNotes();
+    const [hit] = await notes.search('draft');
+    expect(hit.doc).not.toHaveProperty('owner');
+    await expect(notes.search('draft', { populate: ['nope' as any] })).rejects.toThrow(/has no relation nope/);
+  });
+
+  it('types the hits as populated documents', async () => {
+    const notes = await openNotes();
+    const hits = await notes.search('report', { populate: ['owner', 'ownerView'] });
+    expectTypeOf(hits[0].doc.owner).toEqualTypeOf<DocOf<typeof users> | null>();
+    expectTypeOf(hits[0].doc.ownerView).toEqualTypeOf<{ who: string; ref: string } | null>();
+    const plain = await notes.search('report');
+    expectTypeOf(plain[0].doc).not.toHaveProperty('owner');
+  });
+});
+
 describe('populate on documents given', () => {
   it('attaches relations to copies, leaving the documents given as they are', async () => {
     const { tasks, driver } = await open();

@@ -424,16 +424,13 @@ task.assignee; // { id: number; name: string } | null
 
 ### Documents from elsewhere
 
-`populate` is an option of reads. Documents that did not come from one, such as the hits of
-[`search`](/guide/search) or a server's answer shown before it is stored, get their relations with
-`collection.populate`. It returns copies, and leaves the documents given as they are:
+`populate` is an option of reads, `search` included. Documents that did not come from one, such
+as a server's answer shown before it is stored, get their relations with `collection.populate`. It
+returns copies, and leaves the documents given as they are:
 
 ```ts
-const hits = await db.collection('tasks').search('report');
-const shown = await db.collection('tasks').populate(
-  hits.map((hit) => hit.doc),
-  { populate: ['assignee', 'labels'] }
-);
+const fromServer = await api.searchTasks('report');
+const shown = await db.collection('tasks').populate(fromServer, { populate: ['assignee', 'labels'] });
 ```
 
 ### onDelete

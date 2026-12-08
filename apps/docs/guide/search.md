@@ -271,8 +271,13 @@ hit.fields; // ['reporter.phone']
 highlight(hit.doc.reporter.phone, hit.ranges['reporter.phone']); // '<mark>0912</mark> 345 678'
 ```
 
-`search` takes no `populate`: `doc` is the document as stored. To show its relations, pass the
-documents to `collection.populate` (see [Documents from elsewhere](/guide/schema#documents-from-elsewhere)).
+`populate` attaches [relations](/guide/schema#relations) to each hit's `doc`, as reads do; with
+`groupBy`, to the best match of each group:
+
+```ts
+const hits = await tasks.search('report', { populate: ['assignee'] });
+hits[0].doc.assignee; // the assignee, or null
+```
 
 ### selector
 

@@ -142,7 +142,7 @@ const live = db
 - `many` relations read as an array in the order of the keys; single ones as the document or
   `null`. A key whose document is missing, or does not match `match`, is left out (or reads as
   `null`).
-- `find`, `findOne`, `get`, `findByIds`, `live` and `window` take `populate`. Relations of the
+- `find`, `findOne`, `get`, `findByIds`, `live`, `window` and `search` take `populate`. Relations of the
   attached documents are not attached in turn.
 - A read narrows a relation with `populate: [{ path: 'labels', match: { color: 'red' } }]`, on top
   of the schema's `match`. As in Mongoose, it filters what is attached, not the documents read.
@@ -151,8 +151,8 @@ const live = db
   `match` still tests the document. A view is made once per document and kept until a commit
   replaces it, so rows that show the same document share one object, and a live query's untouched
   rows keep their identity. It must be pure.
-- `collection.populate(docs, { populate })` attaches relations to documents not read with
-  `populate`: search hits, or documents of the collection's shape from elsewhere. It returns copies.
+- `collection.populate(docs, { populate })` attaches relations to documents of the collection's
+  shape that come from elsewhere (a server's answer), not from a read. It returns copies.
 - A live query keeps its relations current. A commit to a document the result refers to delivers
   new objects for the rows that show it, and only those; the query itself does not run again. A
   commit that changes both the rows and the documents they refer to is delivered once. `throttleMs`

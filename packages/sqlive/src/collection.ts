@@ -874,12 +874,12 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
   }
 
   /**
-   * Attaches relations to documents that were not read with `populate`: the hits of `search`, or
-   * documents of this collection's shape that come from elsewhere (a server's answer) and are
-   * shown before, or without, being stored. Returns copies; the documents given are not changed.
+   * Attaches relations to documents that were not read from this collection: documents of its
+   * shape that come from elsewhere (a server's answer) and are shown before, or without, being
+   * stored. Returns copies; the documents given are not changed.
    *
-   *   const hits = await tasks.search('report');
-   *   const shown = await tasks.populate(hits.map((hit) => hit.doc), { populate: ['labels'] });
+   *   const fromServer = await api.searchTasks('report');
+   *   const shown = await tasks.populate(fromServer, { populate: ['labels'] });
    */
   async populate<const P extends keyof Rel & string = never>(
     docs: readonly Doc[],
@@ -960,12 +960,26 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
    * Case is ignored on both sides, and with the default `normalize: 'fold'` accents too (`đ` is
    * `d`). Each typed word matches the start of a word, in any order; substring fields also match
    * any run of 3 or more characters. Not live: search again when the text changes.
+   *
+   * `populate` attaches relations to each hit's `doc`, as reads do: with `groupBy`, to the best
+   * match of each group.
    */
-  async search(text: string, options: SearchOptions<Doc> = {}): Promise<SearchHit<Doc>[]> {
+  async search<const P extends keyof Rel & string = never>(
+    text: string,
+    options: SearchOptions<Doc> & PopulateOptions<P, Rel> = {}
+  ): Promise<SearchHit<Populated<Doc, Rel, P>>[]> {
+    // Before the query runs: a relation the schema does not declare fails the search.
+    const relations = this.relationsOf(options.populate);
     const choose = this.host.chooseDriver;
     const compiled = compileSearch(this.def, text, options, choose ? { chooseDriver: (c) => choose(this.def, c) } : {});
     if (!compiled) return [];
-    return searchHits<Doc>(this.def, compiled, await this.host.read(compiled.statement));
+    const hits = searchHits<any>(this.def, compiled, await this.host.read(compiled.statement));
+    if (relations.length)
+      await populateDocs(
+        hits.map((hit) => hit.doc),
+        relations
+      );
+    return hits;
   }
 
   /**
