@@ -132,8 +132,20 @@ export type CollectionHost = LiveQueryHost & {
 
 export type LiveOptions = LiveQueryOptions & PopulateOptions;
 
-/** The document type of a relation's value: the element of a `many` one. */
-type RelatedDoc<V> = V extends readonly (infer D)[] ? D : NonNullable<V>;
+declare const viewedValue: unique symbol;
+declare const viewedSource: unique symbol;
+
+/**
+ * A relation with a `view`, as `RelatedDocs` types it: what reads attach (`Value`), and the
+ * documents its `match` tests (`Source`). Type-level only; reads unwrap it.
+ */
+export type Viewed<Value, Source> = { readonly [viewedValue]: Value; readonly [viewedSource]: Source };
+
+/** What a read attaches for a relation typed `R`. */
+type Attached<R> = R extends Viewed<infer Value, any> ? Value : R;
+
+/** The document type a relation's `match` tests: the element of a `many` one, before any view. */
+type RelatedDoc<V> = V extends Viewed<any, infer Source> ? Source : V extends readonly (infer D)[] ? D : NonNullable<V>;
 
 /**
  * A relation to attach: its name, or `{ path, match }` to attach only the documents that also
@@ -157,7 +169,7 @@ export type PopulateOptions<P extends string = string, Rel = Record<string, any>
 /** A document with the relations `P` attached. */
 export type Populated<Doc, Rel, P extends PropertyKey> = [P] extends [never]
   ? Doc
-  : Doc & { readonly [K in P & keyof Rel]: Rel[K] };
+  : Doc & { readonly [K in P & keyof Rel]: Attached<Rel[K]> };
 
 export type LiveState<Doc> = {
   docs: Doc[];
@@ -431,7 +443,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     const relations = this.def.schema.relations || {};
     this.relations = new Map(
       Object.keys(relations).map((name) => {
-        const { from, many = false, match } = relations[name];
+        const { from, many = false, match, view } = relations[name];
         const source = collectionOf(from);
         if (!source) throw new SqliveError(`collection ${this.def.name}: relation ${name}: unknown collection ${from}`);
         const read = this.def.relationKeyReaders.get(name)!;
@@ -441,6 +453,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
           source,
           keysOf: (doc) => relationKeys(doc, read, many, source.def),
           match: match ? compileMatch(source.def, match) : undefined,
+          view,
         };
         const rule = relations[name].onDelete ?? 'nothing';
         const onDelete = typeof rule === 'object' && rule ? rule.action : rule;
@@ -858,6 +871,24 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
       for (const doc of this.parseRows(rows)) docs.push(doc);
     }
     return this.populated(docs, options);
+  }
+
+  /**
+   * Attaches relations to documents that were not read with `populate`: the hits of `search`, or
+   * documents of this collection's shape that come from elsewhere (a server's answer) and are
+   * shown before, or without, being stored. Returns copies; the documents given are not changed.
+   *
+   *   const hits = await tasks.search('report');
+   *   const shown = await tasks.populate(hits.map((hit) => hit.doc), { populate: ['labels'] });
+   */
+  async populate<const P extends keyof Rel & string = never>(
+    docs: readonly Doc[],
+    options: PopulateOptions<P, Rel>
+  ): Promise<Populated<Doc, Rel, P>[]> {
+    return this.populated(
+      docs.map((doc) => ({ ...doc })),
+      options
+    ) as Promise<Populated<Doc, Rel, P>[]>;
   }
 
   /** Counts every match. `limit`, `skip` and cursors are ignored. */

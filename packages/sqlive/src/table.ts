@@ -15,7 +15,7 @@ const LAYOUT_VERSION = 5;
 export const DATA_COLUMN = '_data';
 
 /** The keys of a `RelationDef`. */
-const RELATION_OPTIONS = new Set(['from', 'by', 'many', 'match', 'onDelete']);
+const RELATION_OPTIONS = new Set(['from', 'by', 'many', 'match', 'view', 'onDelete']);
 
 /** '' is a column without a declared type: it stores whatever it is given. */
 export type ColumnType = 'TEXT' | 'INTEGER' | 'REAL' | '';
@@ -285,6 +285,8 @@ export class TableDef {
           fail(`relation ${name}: unknown option ${option}${option === 'where' ? ' (it is named match)' : ''}`);
         }
       }
+      const { view } = schema.relations![name];
+      if (view !== undefined && typeof view !== 'function') fail(`relation ${name}: view must be a function`);
       const field = schema.relations![name].by;
       const by = schema.fields[field];
       if (!by) fail(`relation ${name}: ${field} is not a field`);

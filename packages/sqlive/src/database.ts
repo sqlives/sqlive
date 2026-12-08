@@ -6,7 +6,7 @@ import {
   ON_DELETE_TABLE_NAME,
   onDeleteCreateStatement,
 } from './collection';
-import type { CollectionHost, OnDeleteJob, WriteOp } from './collection';
+import type { CollectionHost, OnDeleteJob, Viewed, WriteOp } from './collection';
 import type { CollectionSchema, DocOf, RelationDef, RelationsOf } from './schema';
 import type { Plugin } from './plugin';
 import { Queue, queueCreateStatements, queueNamesStatement, queueStatsStatement } from './queue';
@@ -92,9 +92,11 @@ export type RelatedDocs<C extends Record<string, CollectionSchema>, S> =
     : {
         [N in keyof RelationsOf<S>]: RelationsOf<S>[N] extends { from: infer F }
           ? (F extends keyof C ? DocOf<C[F]> : any) extends infer Related
-            ? RelationsOf<S>[N] extends { many: true }
-              ? Related[]
-              : Related | null
+            ? RelationsOf<S>[N] extends { view: (doc: any) => infer V }
+              ? Viewed<RelationsOf<S>[N] extends { many: true } ? V[] : V | null, Related>
+              : RelationsOf<S>[N] extends { many: true }
+                ? Related[]
+                : Related | null
             : never
           : never;
       };

@@ -371,6 +371,7 @@ const docs = await db.collection('tasks').find({ limit: 20 }, { populate: ['assi
 | `by`       | The field holding the key, or with `many` the array of keys                |
 | `many`     | `by` is an array: the relation reads as an array, in the order of the keys |
 | `match`    | Only documents that match are attached                                     |
+| `view`     | What is attached in place of each document: see [view](#view)              |
 | `onDelete` | What removing a document of `from` does to the documents that point to it  |
 
 A read can narrow a relation further, with `{ path, match }` in place of its name. The schema's
@@ -386,6 +387,54 @@ const docs = await db
 Keep the link as keys on the document, and the linked records in their own collection: an array of
 keys with a multi index is the link table, kept by SQLite in the same write, with the list's sort
 order in it. A separate collection of links would cost a second query on every filtered read.
+
+### view
+
+A relation attaches the documents of `from` as they are stored. When the readers expect another
+shape, `view` makes it: say members are keyed by `user_id`, and a task's `assignee` must read as
+`{ id, name }` with the user's id.
+
+```ts
+type Member = DocOf<typeof members>;
+
+const tasks = defineCollection({
+  // ...
+  relations: {
+    assignee: {
+      from: 'members',
+      by: 'assignee_id',
+      view: (member: Member) => ({ id: member.user_id, name: member.name }),
+    },
+  },
+});
+
+const [task] = await db.collection('tasks').find({ limit: 1 }, { populate: ['assignee'] });
+task.assignee; // { id: number; name: string } | null
+```
+
+- `match`, the schema's and the read's, tests the document, not its view: a view can leave out
+  the fields `match` looks at.
+- A view is made once per document object. Rows that point to the same document share one view,
+  and so do relations that use the same function. A live query keeps it until a commit replaces
+  the document, so rows the commit did not reach keep their identity, which is what memoised
+  rows need.
+- So the function must be pure, and must not change the document it is given.
+- Nothing of a view is stored or indexed. Queries filter and sort on `by`, as without one.
+- The type of the relation is what the view returns: `V | null`, or `V[]` with `many`.
+
+### Documents from elsewhere
+
+`populate` is an option of reads. Documents that did not come from one, such as the hits of
+[`search`](/guide/search) or a server's answer shown before it is stored, get their relations with
+`collection.populate`. It returns copies, and leaves the documents given as they are:
+
+```ts
+const hits = await db.collection('tasks').search('report');
+const shown = await db.collection('tasks').populate(
+  hits.map((hit) => hit.doc),
+  { populate: ['assignee', 'labels'] }
+);
+```
 
 ### onDelete
 

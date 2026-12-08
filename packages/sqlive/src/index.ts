@@ -23,6 +23,7 @@ export type {
   PopulateOptions,
   PopulatePath,
   UpsertOptions,
+  Viewed,
 } from './collection';
 export { WindowQuery } from './window';
 export type { WindowMode, WindowOptions, WindowRange, WindowSource, WindowState } from './window';

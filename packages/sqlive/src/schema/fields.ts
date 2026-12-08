@@ -252,6 +252,19 @@ export type RelationDef<Field extends string = string> = {
    */
   match?: Selector;
   /**
+   * What is attached in place of each document of `from`: a shape of its own, for when the
+   * readers expect one the collection does not store (a user as `{ id, name }` keyed by another
+   * id, say). `match` still tests the document, not its view.
+   *
+   * A view is made once per document: rows that refer to the same document get the same object,
+   * and keep it until a commit replaces the document, so a live query's untouched rows keep their
+   * identity. It must therefore be pure, and must not change the document it is given. Nothing of
+   * it is stored or indexed; queries filter on `by`.
+   *
+   *   seller: { from: 'staffs', by: 'seller_id', view: (s: Staff) => ({ id: s.seller_id, name: s.name }) }
+   */
+  view?: (doc: any) => unknown;
+  /**
    * What removing a document of `from` does to the documents of this collection that refer to it,
    * in the same transaction as the removal:
    *

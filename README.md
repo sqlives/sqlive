@@ -146,6 +146,13 @@ const live = db
   attached documents are not attached in turn.
 - A read narrows a relation with `populate: [{ path: 'labels', match: { color: 'red' } }]`, on top
   of the schema's `match`. As in Mongoose, it filters what is attached, not the documents read.
+- `view` attaches a shape of its own in place of each document, for readers that expect one the
+  collection does not store: `owner: { from: 'members', by: 'user_id', view: (m) => ({ id: m.user_id, name: m.name }) }`.
+  `match` still tests the document. A view is made once per document and kept until a commit
+  replaces it, so rows that show the same document share one object, and a live query's untouched
+  rows keep their identity. It must be pure.
+- `collection.populate(docs, { populate })` attaches relations to documents not read with
+  `populate`: search hits, or documents of the collection's shape from elsewhere. It returns copies.
 - A live query keeps its relations current. A commit to a document the result refers to delivers
   new objects for the rows that show it, and only those; the query itself does not run again. A
   commit that changes both the rows and the documents they refer to is delivered once. `throttleMs`

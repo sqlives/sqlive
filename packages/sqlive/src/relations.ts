@@ -32,6 +32,26 @@ export type ResolvedRelation = {
   keysOf(doc: any): string[];
   /** The relation's `match`, and the read's, when it has one. */
   match?: (doc: any) => boolean;
+  /** The relation's `view`: what is attached in place of each document. */
+  view?: (doc: any) => any;
+};
+
+/**
+ * The views made, per view function and document object. A view runs once for a document: rows
+ * that refer to the same document get the same object, and a document that a commit did not
+ * replace keeps its view, so the rows that show it keep their identity. Weak on both sides: a
+ * replaced document takes its view with it.
+ */
+const views = new WeakMap<(doc: any) => any, WeakMap<object, any>>();
+
+const viewOf = (view: (doc: any) => any, doc: any) => {
+  if (typeof doc !== 'object') return view(doc);
+  let made = views.get(view);
+  if (!made) views.set(view, (made = new WeakMap()));
+  if (made.has(doc)) return made.get(doc);
+  const result = view(doc);
+  made.set(doc, result);
+  return result;
 };
 
 export const relationKeys = (
@@ -57,16 +77,18 @@ export const relationKeys = (
 /** The value of a relation, given how to find a document by key: `undefined` / `null` is missing. */
 const attach = (relation: ResolvedRelation, keys: string[], find: (key: string) => any) => {
   const keep = (doc: any) => doc !== null && doc !== undefined && (!relation.match || relation.match(doc));
+  const { view } = relation;
   if (relation.many) {
     const docs: any[] = [];
     for (const key of keys) {
       const doc = find(key);
-      if (keep(doc)) docs.push(doc);
+      if (keep(doc)) docs.push(view ? viewOf(view, doc) : doc);
     }
     return docs;
   }
   const doc = keys.length ? find(keys[0]) : null;
-  return keep(doc) ? doc : null;
+  if (!keep(doc)) return null;
+  return view ? viewOf(view, doc) : doc;
 };
 
 /**

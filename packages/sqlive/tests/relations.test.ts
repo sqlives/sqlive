@@ -42,6 +42,15 @@ const taskFields = {
   owner_id: t.string().nullable(),
 };
 
+/** A shape of their own for labels and users, as views make them. Counted, to see each runs once. */
+type Tag = { tag: string };
+const viewCalls = { tag: 0 };
+const toTag = (label: { name: string }): Tag => {
+  viewCalls.tag++;
+  return { tag: label.name };
+};
+const toPerson = (user: { id: string; name: string }) => ({ who: user.name, ref: user.id });
+
 const tasks = defineCollection({
   fields: {
     ...taskFields,
@@ -56,6 +65,10 @@ const tasks = defineCollection({
     allLabels: { from: 'label_docs', by: 'label_ids', many: true },
     firstLabel: { from: 'label_docs', by: 'first_label' },
     owner: { from: 'users', by: 'owner_id' },
+    tags: { from: 'label_mem', by: 'label_ids', many: true, match: { archived: false }, view: toTag },
+    tagsFromSql: { from: 'label_docs', by: 'label_ids', many: true, match: { archived: false }, view: toTag },
+    firstTag: { from: 'label_mem', by: 'first_label', view: toTag },
+    ownerView: { from: 'users', by: 'owner_id', view: toPerson },
   },
 });
 
@@ -143,6 +156,83 @@ describe('populate on reads', () => {
     const { tasks } = await open();
     await expect(tasks.find({}, { populate: ['nope' as any] })).rejects.toThrow(/has no relation nope/);
     await expect(tasks.find({}, { populate: [{ path: 'nope' as any }] })).rejects.toThrow(/has no relation nope/);
+  });
+});
+
+describe('views', () => {
+  it('attaches the view of each document, the match testing the document itself', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find(
+      { sort: [{ at: 'asc' }] },
+      { populate: ['tags', 'tagsFromSql', 'firstTag', 'ownerView'] }
+    );
+    // `archived` is not in the view, yet the archived label is left out.
+    expect(docs.map((d) => d.tags)).toEqual([[{ tag: 'docs' }, { tag: 'bug' }], [{ tag: 'bug' }], []]);
+    expect(docs.map((d) => d.tagsFromSql)).toEqual(docs.map((d) => d.tags));
+    expect(docs.map((d) => d.firstTag)).toEqual([{ tag: 'docs' }, { tag: 'bug' }, null]);
+    expect(docs.map((d) => d.ownerView)).toEqual([{ who: 'Ann', ref: 'u1' }, null, null]);
+  });
+
+  it('makes one view per document, shared by the rows and the relations that use the function', async () => {
+    const { tasks } = await open();
+    const before = viewCalls.tag;
+    const docs = await tasks.find({ sort: [{ at: 'asc' }] }, { populate: ['tags', 'firstTag'] });
+    // Labels 1 and 2, held in memory: two views for four places.
+    expect(viewCalls.tag - before).toBe(2);
+    expect(docs[0].tags[1]).toBe(docs[1].tags[0]);
+    expect(docs[1].firstTag).toBe(docs[1].tags[0]);
+    const again = await tasks.find({ sort: [{ at: 'asc' }] }, { populate: ['tags'] });
+    expect(again[0].tags[0]).toBe(docs[0].tags[0]);
+    expect(viewCalls.tag - before).toBe(2);
+  });
+
+  it('narrows with a match on the document, not its view', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find({ sort: [{ at: 'asc' }] }, { populate: [{ path: 'tags', match: { name: 'bug' } }] });
+    expect(docs.map((d) => d.tags)).toEqual([[{ tag: 'bug' }], [{ tag: 'bug' }], []]);
+  });
+
+  it.each([
+    ['held in memory', 'tags', 'label_mem'],
+    ['read from SQLite', 'tagsFromSql', 'label_docs'],
+  ] as const)('keeps views and rows a commit did not reach, from labels %s', async (_, relation, source) => {
+    const { db, tasks } = await open();
+    const live = watch<any>(tasks.live({ sort: [{ at: 'asc' }] }, { populate: [relation] }));
+    await settle();
+    const before = live.last();
+    await db.collection(source).patch(2, { name: 'guide' });
+    await settle();
+    const after = live.last();
+    expect(after.map((d: any) => d[relation])).toEqual([[{ tag: 'guide' }, { tag: 'bug' }], [{ tag: 'bug' }], []]);
+    expect(after[0]).not.toBe(before[0]);
+    // Label 1 was not replaced: the same view, in the changed row and in the row left alone.
+    expect(after[0][relation][1]).toBe(before[0][relation][1]);
+    expect(after[1]).toBe(before[1]);
+    live.stop();
+  });
+});
+
+describe('populate on documents given', () => {
+  it('attaches relations to copies, leaving the documents given as they are', async () => {
+    const { tasks, driver } = await open();
+    const given = [{ id: 7, at: 7, title: 'seven', label_ids: [1, 2], owner_id: 'u2', first_label: 1 }];
+    const [shown] = await tasks.populate(given, { populate: ['labels', 'ownerView'] });
+    expect(names(shown.labels)).toEqual(['bug', 'docs']);
+    expect(shown.ownerView).toEqual({ who: 'Bo', ref: 'u2' });
+    expect(shown.title).toBe('seven');
+    expect(given[0]).not.toHaveProperty('labels');
+    expect(shown).not.toBe(given[0]);
+    // The task itself is not read, nor stored.
+    expect(driver.readsOf('tasks')).toBe(0);
+    expect(await tasks.get(7)).toBeNull();
+  });
+
+  it('attaches nothing without populate', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find({});
+    const copies = await tasks.populate(docs, {});
+    expect(copies).toEqual(docs);
+    expect(copies[0]).not.toBe(docs[0]);
   });
 });
 
@@ -481,6 +571,15 @@ describe('schema checks', () => {
       })
     ).rejects.toThrow(/unknown option ondelete$/);
   });
+
+  it('refuses a view that is not a function', async () => {
+    await expect(
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { label_docs, tasks: task({ labels: { from: 'label_docs', by: 'label_ids', view: 'name' } }) },
+      })
+    ).rejects.toThrow(/relation labels: view must be a function/);
+  });
 });
 
 /** Connections to one file, each told what the others commit: tabs, without a browser. */
@@ -578,5 +677,18 @@ describe('types', () => {
     expectTypeOf(matched[0].owner).toEqualTypeOf<User | null>();
     // @ts-expect-error not a relation of tasks
     await tasks.find({}, { populate: [{ path: 'nope' }] }).catch(() => undefined);
+  });
+
+  it('types a relation with a view as what the view returns, and its match as the document', async () => {
+    const { tasks } = await open();
+    const docs = await tasks.find({}, { populate: ['tags', 'firstTag', 'ownerView'] });
+    expectTypeOf(docs[0].tags).toEqualTypeOf<Tag[]>();
+    expectTypeOf(docs[0].firstTag).toEqualTypeOf<Tag | null>();
+    expectTypeOf(docs[0].ownerView).toEqualTypeOf<{ who: string; ref: string } | null>();
+    await tasks.find({}, { populate: [{ path: 'tags', match: { archived: false } }] });
+    // @ts-expect-error a match tests the label, whose archived is a boolean
+    await tasks.find({}, { populate: [{ path: 'tags', match: { archived: 'no' } }] }).catch(() => undefined);
+    const _given = await tasks.populate([], { populate: ['tags'] });
+    expectTypeOf<(typeof _given)[number]['tags']>().toEqualTypeOf<Tag[]>();
   });
 });
