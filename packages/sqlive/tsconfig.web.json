@@ -4,5 +4,5 @@
     "lib": ["ES2022", "DOM", "WebWorker"],
     "types": []
   },
-  "include": ["src/web"]
+  "include": ["src/web", "tests/webRuntime.test.ts"]
 }

@@ -36,6 +36,7 @@ export const db = await createDatabase({
 | [`persistent`](#persistent) | `true`   | `false` keeps the database in memory                         |
 | [`vfsName`](#vfsname)       | `sqlive` | Name of the OPFS pool. One per app                           |
 | [`lockWaitMs`](#lockwaitms) | `3000`   | How long to retry while another worker still holds the pool  |
+| [`pageSize`](#pagesize)     | `8192`   | Page size of a new database file, in bytes                   |
 | [`multiTab`](#multitab)     | `true`   | With `worker` as a function: share the database between tabs |
 
 ### worker
@@ -83,6 +84,27 @@ retries for this long before it gives up and opens in memory.
 ```ts
 webDriver({ worker, fileName: 'app.sqlite3', lockWaitMs: 5000 });
 ```
+
+### pageSize
+
+The page size a new database file is created with: a power of two from 512 to 65536. The default
+is the build's, 8192 in `@sqlite.org/sqlite-wasm`. A file that already exists keeps the size it was
+made with, since changing it in WAL mode takes a rewrite of the whole file. The open result, the
+web driver's `info`, tells which size the database has:
+
+```ts
+import type { TabsSqlDriver, WorkerSqlDriver } from 'sqlive/web';
+
+const db = await createDatabase({
+  driver: webDriver({ worker, fileName: 'app.sqlite3', pageSize: 16384 }),
+  collections,
+});
+(db.driver as TabsSqlDriver | WorkerSqlDriver).info?.pageSize; // 16384, or the size of the file that was already there
+```
+
+On OPFS in Chrome, with 30k documents of ~1 KB and 90k smaller ones, 8192 and 16384 wrote and read
+about as fast, and 4096 was 5–15% slower at bulk writes and half as fast at reading rows by key.
+64 KB pages made small transactions 30–40% slower. Measure on your own data before changing it.
 
 ### multiTab
 

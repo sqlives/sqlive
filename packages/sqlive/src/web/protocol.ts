@@ -12,6 +12,12 @@ export type WorkerOpenOptions = {
   /** How long to keep retrying while another worker holds the pool (a reload). Default 3000. */
   lockWaitMs?: number;
   /**
+   * Page size, in bytes, of a database created by this open: a power of two from 512 to 65536.
+   * Default the build's: 8192 in `@sqlite.org/sqlite-wasm`. A database that already exists keeps the size it was made with, which
+   * `pageSize` in the open result tells.
+   */
+  pageSize?: number;
+  /**
    * Set by the multi-tab driver of the tab that holds the database: the worker also answers the
    * other tabs, on BroadcastChannels named after `channel` (see {@link TabMessage}).
    */
@@ -38,6 +44,8 @@ export type WorkerOpenResult = {
   sqliteVersion: string;
   /** Why the database ended up in memory when persistence was asked for. */
   fallbackReason?: string;
+  /** Page size of the database, in bytes: differs from the `pageSize` asked for when the file already existed. */
+  pageSize: number;
   /** Where open spent its time, in ms: loading sqlite-wasm, then installing the VFS and opening. */
   timings?: { initModuleMs: number; openMs: number; attempts: number };
 };

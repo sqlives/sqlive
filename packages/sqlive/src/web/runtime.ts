@@ -29,6 +29,7 @@ const DEFAULT_VFS_NAME = 'sqlive';
 
 /** Bytes written to the WAL after which it is checkpointed and truncated. */
 const WAL_TRUNCATE_BYTES = 16 * 1024 * 1024;
+const VALID_PAGE_SIZES = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
 /** `SQLITE_DBSTATUS_CACHE_WRITE`, should the build not name it. */
 const DBSTATUS_CACHE_WRITE = 9;
 
@@ -85,6 +86,9 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
   };
 
   const open = async (openOptions: WorkerOpenOptions): Promise<WorkerOpenResult> => {
+    const requestedPageSize = openOptions.pageSize;
+    if (requestedPageSize !== undefined && !VALID_PAGE_SIZES.includes(requestedPageSize))
+      throw new Error(`pageSize must be a power of two from 512 to 65536, got ${requestedPageSize}`);
     const started = performance.now();
     sqlite3 = await options.sqlite3InitModule();
     const initModuleMs = performance.now() - started;
@@ -120,14 +124,18 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
       fallbackReason = 'persistent: false';
     }
     if (!db) db = new sqlite3.oo1.DB(':memory:', 'c');
+    // Before the journal mode: switching to WAL writes the file header, after which the size is
+    // fixed (changing it in WAL mode takes a rewrite of the whole file, which is not done here). On
+    // a database that already has pages the pragma does nothing.
+    if (requestedPageSize !== undefined) db.exec(`PRAGMA page_size=${requestedPageSize}`);
     // The SAH pool VFS has no shared memory, which WAL needs unless the connection locks the file
     // exclusively. The pool is the only connection anyway, so that costs nothing, and WAL writes one
     // file per commit where a rollback journal writes two: 2.4x the awaited writes per second on
     // OPFS. locking_mode comes first: a file already in WAL mode cannot be read without it.
     if (pool) db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL;');
     db.exec('PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;');
+    const pageSize = Number(db.selectValue('PRAGMA page_size')) || 4096;
     if (pool) {
-      const pageSize = Number(db.selectValue('PRAGMA page_size')) || 4096;
       walTruncatePages = Math.max(1, Math.floor(WAL_TRUNCATE_BYTES / pageSize));
       walPages = 0;
       takeCacheWrites();
@@ -136,6 +144,7 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
       vfs: pool ? 'opfs-sahpool' : 'memory',
       sqliteVersion: sqlite3.version.libVersion,
       fallbackReason,
+      pageSize,
       timings: { initModuleMs, openMs: performance.now() - started - initModuleMs, attempts },
     };
   };
