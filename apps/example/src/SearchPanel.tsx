@@ -34,6 +34,21 @@ const TaskHitRow = memo(function TaskHitRow({
       <div className="preview">
         <Marked text={task.last_comment} ranges={hit.ranges.last_comment} length={70} />
       </div>
+      {(task.tags.length > 0 || task.phones.length > 0) && (
+        <div className="chips">
+          {/* An array's matches are keyed by item: `tags.0`, `phones.1` */}
+          {task.tags.map((tag, i) => (
+            <span key={`t-${i}`} className="chip tag">
+              #<Marked text={tag} ranges={hit.ranges[`tags.${i}`]} />
+            </span>
+          ))}
+          {task.phones.map((phone, i) => (
+            <span key={`p-${i}`} className="chip phone">
+              <Marked text={phone} ranges={hit.ranges[`phones.${i}`]} />
+            </span>
+          ))}
+        </div>
+      )}
       <div className="hit-meta">
         #{task.id} · {task.status}
       </div>
@@ -105,7 +120,7 @@ export function SearchResults({
         <>
           <div className="search-heading">
             Tasks · {more(results.tasks.length)} · {results.tasksMs.toFixed(1)} ms
-            <span>title (words + substring), last comment · within the filters</span>
+            <span>title and tags (words + substring), last comment, phones (digits) · within the filters</span>
           </div>
           {results.tasks.map((hit) => (
             <TaskHitRow key={hit.key} hit={hit} selected={hit.doc.id === selectedId} onSelect={onSelect} />

@@ -9,6 +9,17 @@ export type SearchExampleGroup = { language: string; examples: SearchExample[] }
 
 export const SEARCH_EXAMPLES: SearchExampleGroup[] = [
   {
+    language: 'Tags & phones (arrays)',
+    examples: [
+      { query: 'hotfix', note: 'a tag' },
+      { query: 'review', note: 'a word of the tag “needs review”' },
+      { query: 'gress', note: 'a piece of the tag “regression”' },
+      { query: 'khach hang', note: 'without accents: the tag “khách hàng”' },
+      { query: '849', note: 'digits only: “+84 9…” phones' },
+      { query: '+33 6', note: 'spaces and “+” are dropped: “+33 6 …” phones' },
+    ],
+  },
+  {
     language: 'English',
     examples: [
       { query: 'cache', note: 'a word of the title' },

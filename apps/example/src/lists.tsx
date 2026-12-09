@@ -65,6 +65,16 @@ const TaskRow = memo(function TaskRow({
               {label.name}
             </span>
           ))}
+          {task.tags.map((tag) => (
+            <span key={`t-${tag}`} className="chip tag">
+              #{tag}
+            </span>
+          ))}
+          {task.phones.map((phone, i) => (
+            <span key={`p-${i}`} className="chip phone">
+              {phone}
+            </span>
+          ))}
           <span className="renders" title="Times this row rendered">
             #{task.id} · r{renders}
           </span>

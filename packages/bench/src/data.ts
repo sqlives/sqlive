@@ -27,6 +27,22 @@ export type Status = (typeof STATUSES)[number];
 export const PRIORITIES = [0, 1, 2, 3] as const;
 export const PRIORITY_NAMES = ['low', 'normal', 'high', 'urgent'];
 
+/** Free-text tags of a task, in several languages (`khach hang` finds "khách hàng"). */
+export const TAGS = [
+  'regression',
+  'hotfix',
+  'tech-debt',
+  'needs review',
+  'customer report',
+  'good first issue',
+  'khách hàng',
+  'ưu tiên cao',
+  'à vérifier',
+  'dringend',
+  '紧急',
+  'お客様',
+];
+
 export const COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6', '#64748b'];
 
 /**
@@ -236,10 +252,18 @@ export type IndexSet = keyof typeof TASK_INDEXES;
 
 /**
  * Full-text search fields. The title is short, so it also gets a substring index (`nboard` finds
- * "onboarding"); the comment text is matched by words only. Off with `{ search: false }`, to see
+ * "onboarding"); the comment text is matched by words only. `tags` (free text) and `phones` are
+ * arrays: a tag is found by its words or a piece of it, a phone by its digits whatever the
+ * spaces, dots or dashes (`4155550123` finds "(415) 555-0123", `0123` too). Off with `{ search: false }`, to see
  * what keeping the FTS indexes costs each write.
  */
-export const TASK_SEARCH: Record<string, SearchField> = { title: { weight: 5, match: 'both' }, last_comment: 1 };
+export const TASK_SEARCH: Record<string, SearchField> = {
+  title: { weight: 5, match: 'both' },
+  last_comment: 1,
+  // Arrays: each item is indexed on its own, so a match never runs from one tag or phone into the next.
+  tags: { weight: 3, match: 'both' },
+  phones: { digits: true },
+};
 export const COMMENT_SEARCH: Record<string, SearchField> = { body: 1 };
 export type SchemaOptions = { search?: boolean };
 
@@ -261,6 +285,10 @@ export const taskSchemaWith = (indexes: IndexSet, { search = true }: SchemaOptio
       watcher_ids: t.array(t.int()),
       comment_count: t.int(),
       last_comment: t.string(),
+      /** Free text, unlike the labels: stored on the task, searched as an array. */
+      tags: t.array(t.string()),
+      /** The reporter's contact numbers, as typed: searched by their digits. */
+      phones: t.array(t.string()),
     },
     primaryKey: 'id',
     indexes: TASK_INDEXES[indexes],
@@ -643,7 +671,21 @@ export class Generator {
       watcher_ids: catalog.members.filter(() => this.chance(0.1)),
       comment_count: 0,
       last_comment: this.remark(id),
+      tags: TAGS.filter(() => this.chance(0.12)),
+      phones: this.chance(0.3) ? Array.from({ length: 1 + this.rand(2) }, () => this.phone()) : [],
     };
+  }
+
+  /** A contact number written the way people do: with spaces, dots, dashes or a country code. */
+  phone() {
+    const digits = (n: number) => Array.from({ length: n }, () => this.rand(10)).join('');
+    return this.pick([
+      () => `(${digits(3)}) ${digits(3)}-${digits(4)}`,
+      () => `+84 9${digits(2)} ${digits(3)} ${digits(3)}`,
+      () => `09${digits(2)}.${digits(3)}.${digits(3)}`,
+      () => `+33 6 ${digits(2)} ${digits(2)} ${digits(2)} ${digits(2)}`,
+      () => `0${digits(3)}-${digits(6)}`,
+    ])();
   }
 
   comment(taskId: number, createdAt: number, body = this.remark(taskId)): Comment {
