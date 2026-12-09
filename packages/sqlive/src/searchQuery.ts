@@ -48,7 +48,11 @@ export type SearchHit<Doc = any> = {
   by: SearchBy;
   /** The search fields the query was found in, in schema order. */
   fields: string[];
-  /** Where in each of those fields, as offsets into its text: for `highlight` and `snippet`. */
+  /**
+   * Where in each of those fields, as offsets into its text: for `highlight` and `snippet`. A field
+   * holding an array has one entry per item that matched, keyed by the field's path and the item's
+   * index (`phones.1`), with offsets into that item.
+   */
   ranges: Record<string, TextRange[]>;
   /** With `groupBy`: the group's value. */
   group?: unknown;
@@ -300,7 +304,21 @@ export const searchHits = <Doc>(table: TableDef, compiled: CompiledSearch, rows:
       ranges: {},
     };
     for (const field of fields) {
-      const text = textOf(getPath(doc, field.segments));
+      const value = getPath(doc, field.segments);
+      if (Array.isArray(value)) {
+        // Each item on its own, as it is indexed: `phones.1` for the second item.
+        let found = false;
+        value.forEach((item, index) => {
+          const text = textOf(item);
+          const ranges = text === undefined ? [] : matchRanges(text, compiled.query, field);
+          if (!ranges.length) return;
+          found = true;
+          hit.ranges[`${field.path}.${index}`] = ranges;
+        });
+        if (found) hit.fields.push(field.path);
+        continue;
+      }
+      const text = textOf(value);
       if (text === undefined) continue;
       const ranges = matchRanges(text, compiled.query, field);
       if (!ranges.length) continue;

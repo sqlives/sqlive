@@ -353,8 +353,9 @@ export function defineCollection<
    *
    *   search: { name: { weight: 10, match: 'both' }, phone: { digits: true }, 'last_message.text': 1 }
    *
-   * Each one costs its entries in an FTS5 index; how the index follows the documents is
-   * `searchSync`.
+   * A field holds text or a number, or an array of them (`phones: { digits: true }`): each item is
+   * indexed on its own, so a match never runs from one item into the next. Each one costs its
+   * entries in an FTS5 index; how the index follows the documents is `searchSync`.
    */
   search?: Partial<Record<keyof InferDoc<F> & string, SearchField>> & Record<string, SearchField>;
   /**

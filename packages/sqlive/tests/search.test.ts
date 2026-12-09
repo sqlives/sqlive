@@ -596,6 +596,124 @@ describe.each(ALL_SYNCS)('normalize none and accents, searchSync %s', (sync) => 
   });
 });
 
+const contactsWith = (searchSync: SearchSync, normalize?: 'none' | 'accents') =>
+  defineCollection({
+    fields: { id: t.int(), name: t.string(), phones: t.array(t.string()), labels: t.array(t.string()) },
+    primaryKey: 'id',
+    search: normalize
+      ? { name: { normalize }, labels: { normalize, match: 'both' } }
+      : { name: 1, phones: { weight: 5, digits: true }, labels: { match: 'both' } },
+    searchSync,
+  });
+type Contact = DocOf<ReturnType<typeof contactsWith>>;
+
+describe.each(driverSyncs)('array search fields on %s, searchSync %s', (_, sync, makeDriver) => {
+  const open = async () => {
+    const driver = await makeDriver();
+    const collections = { contacts: contactsWith(sync) };
+    const db = await createDatabase({ driver, collections });
+    return { driver, collections, contacts: db.collection('contacts') };
+  };
+  const contact = (id: number, phones: string[], labels: string[] = []): Contact => ({
+    id,
+    name: `Contact ${id}`,
+    phones,
+    labels,
+  });
+
+  it('finds a document by any item of an array', async () => {
+    const { contacts } = await open();
+    await contacts.bulkUpsert([
+      contact(1, ['037 744 358', '+84 912 345 678'], ['Khách sỉ']),
+      contact(2, ['0988 111 222'], ['vip', 'Đà Nẵng']),
+      contact(3, []),
+    ]);
+    for (const q of ['744', '0377', '912 345', '345678']) expect(keys(await contacts.search(q))).toEqual([1]);
+    expect(keys(await contacts.search('111'))).toEqual([2]);
+    expect(keys(await contacts.search('khach si'))).toEqual([1]);
+    expect(keys(await contacts.search('nang'))).toEqual([2]);
+    expect(keys(await contacts.search('danang'))).toEqual([2]);
+  });
+
+  it('never matches across two items', async () => {
+    const { contacts } = await open();
+    await contacts.upsert(contact(1, ['0901', '2345'], ['ab', 'cd']));
+    expect(keys(await contacts.search('0901'))).toEqual([1]);
+    expect(keys(await contacts.search('234'))).toEqual([1]);
+    // "09012345" holds both, the items do not
+    expect(await contacts.search('012')).toEqual([]);
+    expect(await contacts.search('123')).toEqual([]);
+    expect(await contacts.search('abcd')).toEqual([]);
+    expect(await contacts.search('bcd')).toEqual([]);
+  });
+
+  it('reports the items that matched, by index, with ranges in each', async () => {
+    const { contacts } = await open();
+    await contacts.upsert(contact(1, ['0377 443 58', '0912 345', '0912 999']));
+    const [hit] = await contacts.search('0912');
+    expect(hit.fields).toEqual(['phones']);
+    expect(Object.keys(hit.ranges)).toEqual(['phones.1', 'phones.2']);
+    expect(highlight(hit.doc.phones[1], hit.ranges['phones.1'])).toBe('<mark>0912</mark> 345');
+    const [inside] = await contacts.search('4435');
+    expect(highlight(inside.doc.phones[0], inside.ranges['phones.0'])).toBe('0377 <mark>443 5</mark>8');
+  });
+
+  it('keeps the index current as items are added, changed and removed', async () => {
+    const { driver, collections, contacts } = await open();
+    await contacts.upsert(contact(1, ['0901 111']));
+    await contacts.upsert(contact(1, ['0902 222', '0901 111']));
+    expect(keys(await contacts.search('222'))).toEqual([1]);
+    await contacts.patch(1, { phones: ['0903 333'] });
+    expect(await contacts.search('222')).toEqual([]);
+    expect(await contacts.search('111')).toEqual([]);
+    expect(keys(await contacts.search('333'))).toEqual([1]);
+    await contacts.upsert(contact(2, ['0904 444'], ['x']));
+    await contacts.patch(2, { phones: [] });
+    expect(await contacts.search('444')).toEqual([]);
+    await expectFreshIndex(driver, collections, 'contacts');
+  });
+
+  it('skips the items that hold no text', async () => {
+    const { contacts } = await open();
+    await contacts.upsert({ ...contact(1, []), phones: ['', null, 'không số', '0905 555'] as any });
+    const [hit] = await contacts.search('555');
+    expect(Object.keys(hit.ranges)).toEqual(['phones.3']);
+  });
+});
+
+describe('array search fields', () => {
+  it('none and accents index each item too', async () => {
+    for (const normalize of ['none', 'accents'] as const) {
+      const db = await createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { contacts: contactsWith('js', normalize) },
+      });
+      const contacts = db.collection('contacts');
+      await contacts.upsert({ id: 1, name: 'A', phones: [], labels: ['Hà Nội', 'Sài Gòn'] });
+      expect(keys(await contacts.search('sài'))).toEqual([1]);
+      // Words match in any order, wherever they are, as in one text
+      expect(keys(await contacts.search('gòn hà'))).toEqual([1]);
+      // "Hà Nội\nSài Gòn": a substring holds no line break, so none runs across the items
+      expect(keys(await contacts.search('ội sà'))).toEqual([]);
+      expect(keys(await contacts.search('à nộ'))).toEqual([1]);
+    }
+  });
+
+  it('refuses an array of what is not text, and arrays with searchSync sql', async () => {
+    const make = (fields: Record<string, any>, search: Record<string, any>, searchSync: SearchSync = 'hash') =>
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: {
+          bad: defineCollection({ fields: { id: t.int(), ...fields }, primaryKey: 'id', search, searchSync }),
+        },
+      });
+    await expect(make({ flags: t.array(t.boolean()) }, { flags: 1 })).rejects.toThrow(/or an array of them/);
+    await expect(make({ labels: t.array(t.string()) }, { labels: { normalize: 'none' } }, 'sql')).rejects.toThrow(
+      /cannot index an array/
+    );
+  });
+});
+
 describe('search sync', () => {
   /** Rows of a word table's segment data: a write that indexes adds to them, one that does not, not. */
   const segments = async (driver: SqlDriver, table: string) => {

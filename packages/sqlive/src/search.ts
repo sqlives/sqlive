@@ -223,11 +223,43 @@ const digitsMapped = (text: string): Mapped => mapped(text, (ch) => (ch >= '0' &
 const compact = (text: string): string => fold(text).replace(NOT_WORD_ALL, '');
 const digitsOf = (text: string): string => text.replace(/[^0-9]/g, '');
 
-/** A field's value as text, or undefined when it holds none. */
+/** A field's value as text, or undefined when it holds none. An array is not text: see {@link textsOf}. */
 export const textOf = (value: unknown): string | undefined => {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return undefined;
+};
+
+/**
+ * The texts of a field: one for a string or a number, one per item for an array of them (the
+ * items that are neither are skipped, as are `null` and nested arrays), none otherwise. Each item
+ * is indexed on its own: see {@link ITEM_SEPARATOR}.
+ */
+export const textsOf = (value: unknown): string[] => {
+  if (!Array.isArray(value)) {
+    const text = textOf(value);
+    return text === undefined ? [] : [text];
+  }
+  const texts: string[] = [];
+  for (const item of value) {
+    const text = textOf(item);
+    if (text !== undefined) texts.push(text);
+  }
+  return texts;
+};
+
+/**
+ * Between the indexed texts of an array's items. A line break: a word tokenizer splits words at it,
+ * and no query looked up in a substring table holds one (they are folded without separators, or
+ * have their spaces collapsed), so a substring never runs from one item into the next. `0901` and
+ * `2345` do not make `0123` match.
+ */
+export const ITEM_SEPARATOR = '\n';
+
+/** A field's value as the text its hash is taken of: an array's items joined. */
+export const hashedText = (value: unknown): string | null => {
+  const texts = textsOf(value);
+  return texts.length ? texts.join(ITEM_SEPARATOR) : null;
 };
 
 /** What a field's word column stores. */
@@ -250,12 +282,23 @@ export const substringValue = (value: unknown, digits: boolean): string | null =
 const withoutDStroke = (text: string): string =>
   /[đĐ]/.test(text) ? text.replace(/đ/g, 'd').replace(/Đ/g, 'D') : text;
 
-/** What a search field's text is indexed as, in its word or its substring table. */
+/**
+ * What a search field's text is indexed as, in its word or its substring table. An array's items
+ * are normalised one by one and joined with {@link ITEM_SEPARATOR}; null when none has any text.
+ */
 export const indexedValue = (
   value: unknown,
   field: { digits: boolean; normalize: SearchNormalize },
   table: 'words' | 'substring'
 ): string | null => {
+  if (Array.isArray(value)) {
+    const items: string[] = [];
+    for (const item of value) {
+      const indexed = Array.isArray(item) ? null : indexedValue(item, field, table);
+      if (indexed !== null) items.push(indexed);
+    }
+    return items.length ? items.join(ITEM_SEPARATOR) : null;
+  }
   if (field.normalize === 'fold') {
     return table === 'words' ? wordsValue(value, field.digits) : substringValue(value, field.digits);
   }

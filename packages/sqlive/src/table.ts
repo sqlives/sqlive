@@ -1,5 +1,5 @@
 import type { CollectionSchema, FieldDef } from './schema';
-import { indexedValue, SEARCH_TEXT_VERSION, textOf, textsHash } from './search';
+import { hashedText, indexedValue, SEARCH_TEXT_VERSION, textsHash } from './search';
 import type { SearchNormalize, SearchSync } from './search';
 import { SqliveError, SqliveQueryError } from './types';
 import type { SqlRow, SqlStatement, SqlValue } from './types';
@@ -349,8 +349,15 @@ export class TableDef {
         this.columnsByRoot.set(root, list);
       });
     };
-    /** The scalar a path leads to, and its column type ('' when the schema does not say). */
-    const scalarAt = (path: string, what: string): { segments: string[]; type: ColumnType; def?: FieldDef } => {
+    /**
+     * The scalar a path leads to, and its column type ('' when the schema does not say). With
+     * `array`, the path may also end at an array (whose type is then '').
+     */
+    const scalarAt = (
+      path: string,
+      what: string,
+      array = false
+    ): { segments: string[]; type: ColumnType; def?: FieldDef } => {
       const segments = path.split('.');
       let def: FieldDef | undefined = schema.fields[segments[0]];
       if (!def) fail(`${what} ${path} is not a field`);
@@ -362,6 +369,7 @@ export class TableDef {
         def = def.fields?.[segments[i]];
         if (!def) fail(`${what} ${path} is not a field`);
       }
+      if (array && def?.kind === 'array') return { segments, type: '', def };
       const type = def && columnTypeOf(def);
       if (type === undefined) fail(`${what} ${path} cannot be a column or part of an index: it is not a scalar`);
       return { segments, type: type!, def };
@@ -492,9 +500,14 @@ export class TableDef {
         }
         const weight = options.weight ?? 1;
         if (!(weight > 0)) fail(`search ${path}: weight must be a positive number`);
-        const { segments, def } = scalarAt(path, 'search field');
-        if (def && def.kind !== 'string' && def.kind !== 'int' && def.kind !== 'float') {
-          fail(`search field ${path} must hold text or a number`);
+        const { segments, def } = scalarAt(path, 'search field', true);
+        // An array of them too: each item is indexed and matched on its own.
+        const held = def?.kind === 'array' ? def.item : def;
+        if (held && held.kind !== 'string' && held.kind !== 'int' && held.kind !== 'float') {
+          fail(`search field ${path} must hold text or a number, or an array of them`);
+        }
+        if (def?.kind === 'array' && sync === 'sql') {
+          fail(`search ${path}: searchSync 'sql' cannot index an array (SQLite would read it as JSON)`);
         }
         const field: SearchFieldDef = {
           path,
@@ -540,7 +553,7 @@ export class TableDef {
           name: SEARCH_HASH_COLUMN,
           type: 'INTEGER',
           search: true,
-          read: (doc) => textsHash(fields.map((f) => textOf(getPath(doc, f.segments)) ?? null)),
+          read: (doc) => textsHash(fields.map((f) => hashedText(getPath(doc, f.segments)))),
         });
       }
       this.search = {
