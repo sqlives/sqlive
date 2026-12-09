@@ -647,6 +647,23 @@ describe.each(driverSyncs)('array search fields on %s, searchSync %s', (_, sync,
     expect(await contacts.search('bcd')).toEqual([]);
   });
 
+  it('makes a phrase of words in a row inside one item only', async () => {
+    const { contacts } = await open();
+    await contacts.bulkUpsert([
+      contact(1, [], ['hotfix', 'tech debt']),
+      contact(2, [], ['needs review', 'hotfix tech']),
+    ]);
+    const hits = await contacts.search('hotfix tech');
+    expect(hits.map((hit) => [hit.key, hit.by])).toEqual([
+      [2, 'phrase'],
+      [1, 'words'],
+    ]);
+    const [review] = await contacts.search('needs review');
+    expect([review.key, review.by]).toEqual([2, 'phrase']);
+    // Words match in any order, wherever they are, as in one text
+    expect(keys(await contacts.search('debt hotfix'))).toEqual([1]);
+  });
+
   it('reports the items that matched, by index, with ranges in each', async () => {
     const { contacts } = await open();
     await contacts.upsert(contact(1, ['0377 443 58', '0912 345', '0912 999']));

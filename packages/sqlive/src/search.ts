@@ -256,6 +256,14 @@ export const textsOf = (value: unknown): string[] => {
  */
 export const ITEM_SEPARATOR = '\n';
 
+/**
+ * Between the items of an array in a word table: a word of its own, so the last word of one item
+ * and the first of the next are not in a row and make no phrase (`hotfix` and `tech debt` do not
+ * match "hotfix tech" as one). A character of the Private Use Area: the word tokenizer keeps it
+ * (`Co`), and no typed query holds it, so it is never found itself.
+ */
+export const WORD_ITEM_SEPARATOR = ' \uE000 ';
+
 /** A field's value as the text its hash is taken of: an array's items joined. */
 export const hashedText = (value: unknown): string | null => {
   const texts = textsOf(value);
@@ -284,7 +292,8 @@ const withoutDStroke = (text: string): string =>
 
 /**
  * What a search field's text is indexed as, in its word or its substring table. An array's items
- * are normalised one by one and joined with {@link ITEM_SEPARATOR}; null when none has any text.
+ * are normalised one by one and joined with {@link WORD_ITEM_SEPARATOR} or {@link ITEM_SEPARATOR};
+ * null when none has any text.
  */
 export const indexedValue = (
   value: unknown,
@@ -297,7 +306,7 @@ export const indexedValue = (
       const indexed = Array.isArray(item) ? null : indexedValue(item, field, table);
       if (indexed !== null) items.push(indexed);
     }
-    return items.length ? items.join(ITEM_SEPARATOR) : null;
+    return items.length ? items.join(table === 'words' ? WORD_ITEM_SEPARATOR : ITEM_SEPARATOR) : null;
   }
   if (field.normalize === 'fold') {
     return table === 'words' ? wordsValue(value, field.digits) : substringValue(value, field.digits);
