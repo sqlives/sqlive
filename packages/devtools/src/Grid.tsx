@@ -28,6 +28,8 @@ export type GridProps = {
   onJson?: (column: string, json: object, row: Row, index: number) => void;
   /** The cell open in `onJson`'s viewer, as `rowKey:column`. */
   openCell?: string;
+  /** First widths of some columns, in pixels; the others are guessed from the values. */
+  widths?: Readonly<Record<string, number>>;
 };
 
 /** A first width for a column, from its name and the values on the page. */
@@ -41,7 +43,7 @@ const widthOf = (column: string, rows: readonly Row[]): number => {
  * A table of values, one row per document or SQL row, with columns that resize by dragging the
  * edge of their header. Long results are virtualized: only the rows in view are in the DOM.
  */
-export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, openCell }: GridProps) {
+export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, openCell, widths }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const defs = useMemo<ColumnDef<typeof features, Row>[]>(
     () => [
@@ -49,7 +51,7 @@ export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, 
       ...columns.map((column) => ({
         id: column,
         header: column,
-        size: widthOf(column, rows),
+        size: widths?.[column] ?? widthOf(column, rows),
         minSize: 40,
         accessorFn: (row: Row) => row[column],
       })),

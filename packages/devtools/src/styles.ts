@@ -98,6 +98,18 @@ export const css = /* css */ `
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto;
 }
 .sqd-detail { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.sqd-log-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sqd-log-list > .sqd-grid { flex: 1; }
+.sqd-log-detail { overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.sqd .sqd-log-detail pre { flex: none; overflow: visible; }
+.sqd-log-detail h4 { margin: 0; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.sqd-log-statement { display: flex; flex-direction: column; gap: 4px; }
+.sqd .sqd-log-params { color: var(--muted); }
+.sqd-side h3 button.sqd-link {
+  border: 0; background: none; padding: 0; font: inherit; letter-spacing: inherit; text-transform: inherit;
+  color: inherit; cursor: pointer;
+}
+.sqd-side h3 button.sqd-link:hover { color: var(--accent); }
 .sqd-detail.sqd-grow { flex: 1; }
 .sqd-detail.sqd-grow .sqd-grid { flex: 1; }
 .sqd-detail pre { flex: 1; }

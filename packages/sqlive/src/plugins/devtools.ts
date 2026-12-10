@@ -1,6 +1,6 @@
 import { planLines, planWarnings } from '../explain';
-import type { Plugin, QueryEvent } from '../plugin';
-import type { SqlDriver, Stats } from '../types';
+import type { Plugin, QueryEvent, StatementEvent, StatementSource } from '../plugin';
+import type { SqlDriver, SqlStatement, SqlValue, Stats } from '../types';
 
 /** A query whose plan has steps that grow with the table. */
 export type QueryReport = QueryEvent & { plan: string[]; warnings: string[] };
@@ -15,30 +15,128 @@ export type DevtoolsOptions = {
    * show live queries, writes and reads. Only on the web, with the multi-tab driver. Default true.
    */
   shareStats?: boolean;
+  /**
+   * Keep the last statements the database ran, every call to the driver, for the devtools page's
+   * Log tab. Only with `shareStats`. Default true.
+   */
+  logStatements?: boolean;
+  /** Calls to the driver kept for the Log tab. Default 1000. */
+  logSize?: number;
+};
+
+/** A statement as the Log tab gets it: a bulk statement keeps its first parameter sets, and how many it ran. */
+export type LoggedStatement = SqlStatement & { runs?: number };
+
+/**
+ * One call to the driver, as the Log tab gets it. Long strings and blobs in the parameters are
+ * cut, and a call with many statements keeps its first ones, so a bulk write stays small.
+ */
+export type StatementLogEntry = {
+  /** Counts the tab's calls from 1. */
+  seq: number;
+  source: StatementSource;
+  at: number;
+  ms: number;
+  transaction: boolean;
+  statements: LoggedStatement[];
+  /** Statements left out of `statements`. */
+  more?: number;
+  rows?: number[];
+  error?: string;
 };
 
 /** What a tab of the app answers on {@link statsChannelName} when the devtools page asks. */
 export type StatsMessage =
   | { type: 'ask' }
   | { type: 'stats'; tab: string; openedAt: number; at: number; stats: Stats }
-  | { type: 'bye'; tab: string };
+  | { type: 'bye'; tab: string }
+  /** The page asks each tab for the calls after the last `seq` it has of it (`after[tab]`). */
+  | { type: 'log'; after: Record<string, number> }
+  /** A tab's calls the page did not have yet. Sent only when there are some. */
+  | { type: 'logEntries'; tab: string; openedAt: number; entries: StatementLogEntry[] };
+
+const MAX_STATEMENTS = 50;
+const MAX_PARAMS = 50;
+const MAX_STRING = 300;
+const MAX_SQL = 20_000;
+const MAX_RUNS = 5;
+
+const clipString = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max)}… (${text.length.toLocaleString()} chars)` : text;
+const clipValue = (value: unknown) =>
+  typeof value === 'string'
+    ? clipString(value, MAX_STRING)
+    : value instanceof Uint8Array
+      ? `<${value.byteLength.toLocaleString()} bytes>`
+      : value;
+
+/** What the Log tab gets of one call: small enough to send often. */
+const logEntry = (seq: number, event: StatementEvent): StatementLogEntry => {
+  const clipParams = (params: readonly unknown[]) => {
+    const clipped = params.slice(0, MAX_PARAMS).map(clipValue) as SqlValue[];
+    if (params.length > MAX_PARAMS) clipped.push(`… ${params.length - MAX_PARAMS} more`);
+    return clipped;
+  };
+  const statements = event.statements.slice(0, MAX_STATEMENTS).map(({ sql, params, batchParams }) => {
+    const statement: LoggedStatement = { sql: clipString(sql, MAX_SQL) };
+    if (params?.length) statement.params = clipParams(params);
+    if (batchParams) {
+      statement.batchParams = batchParams.slice(0, MAX_RUNS).map(clipParams);
+      statement.runs = batchParams.length;
+    }
+    return statement;
+  });
+  const entry: StatementLogEntry = {
+    seq,
+    source: event.source,
+    at: event.at,
+    ms: event.ms,
+    transaction: event.transaction,
+    statements,
+  };
+  if (event.statements.length > MAX_STATEMENTS) entry.more = event.statements.length - MAX_STATEMENTS;
+  if (event.rows) entry.rows = event.rows.slice(0, MAX_STATEMENTS);
+  if (event.error !== undefined) entry.error = String((event.error as Error)?.message ?? event.error);
+  return entry;
+};
 
 /** The channel the devtools page asks for counters on, from the driver's `channel`. */
 export const statsChannelName = (driverChannel: string) => `${driverChannel}:stats`;
 
+/** The last calls to the driver, oldest first. */
+class StatementLog {
+  private readonly entries: StatementLogEntry[] = [];
+  private seq = 0;
+  constructor(private readonly size: number) {}
+  add(event: StatementEvent) {
+    this.entries.push(logEntry(++this.seq, event));
+    if (this.entries.length > this.size) this.entries.splice(0, this.entries.length - this.size);
+  }
+  after(seq: number): StatementLogEntry[] {
+    const first = this.entries.findIndex((entry) => entry.seq > seq);
+    return first < 0 ? [] : this.entries.slice(first);
+  }
+}
+
 /**
- * Answers every `ask` with a copy of the counters. Nothing is sent until a devtools page asks, so
- * an app with no page open pays one idle channel.
+ * Answers every `ask` with a copy of the counters, and every `log` with the calls the page does
+ * not have. Nothing is sent until a devtools page asks, so an app with no page open pays one idle
+ * channel, and with `log`, a copy of each call's statements kept.
  */
-const shareStats = (driver: SqlDriver, stats: Readonly<Stats>) => {
+const shareStats = (driver: SqlDriver, stats: Readonly<Stats>, log: StatementLog | undefined) => {
   const channelName = (driver as { channel?: unknown }).channel;
   if (typeof channelName !== 'string' || typeof BroadcastChannel === 'undefined') return undefined;
   const channel = new BroadcastChannel(statsChannelName(channelName));
   const tab = Math.random().toString(36).slice(2);
   const openedAt = Date.now();
   channel.onmessage = (event: { data: StatsMessage }) => {
-    if (event.data?.type !== 'ask') return;
-    channel.postMessage({ type: 'stats', tab, openedAt, at: Date.now(), stats: { ...stats } } satisfies StatsMessage);
+    const message = event.data;
+    if (message?.type === 'ask') {
+      channel.postMessage({ type: 'stats', tab, openedAt, at: Date.now(), stats: { ...stats } } satisfies StatsMessage);
+    } else if (message?.type === 'log' && log) {
+      const entries = log.after(message.after?.[tab] ?? 0);
+      if (entries.length) channel.postMessage({ type: 'logEntries', tab, openedAt, entries } satisfies StatsMessage);
+    }
   };
   return () => {
     channel.postMessage({ type: 'bye', tab } satisfies StatsMessage);
@@ -67,16 +165,28 @@ export const devtools = (options: DevtoolsOptions = {}): Plugin => {
   const seen = new Set<string>();
   let driver: SqlDriver | undefined;
   let stopSharing: (() => void) | undefined;
+  let log: StatementLog | undefined;
+  // The plugin's own EXPLAINs, left out of the log.
+  const explaining = new WeakSet<readonly SqlStatement[]>();
 
   return {
     name: 'devtools',
     onOpen(context) {
       driver = context.driver;
-      if (options.shareStats ?? true) stopSharing = shareStats(context.driver, context.stats);
+      if (options.shareStats ?? true) {
+        const kept =
+          (options.logStatements ?? true) ? new StatementLog(Math.max(1, options.logSize ?? 1000)) : undefined;
+        stopSharing = shareStats(context.driver, context.stats, kept);
+        if (stopSharing) log = kept;
+      }
     },
     onClose() {
       stopSharing?.();
       stopSharing = undefined;
+      log = undefined;
+    },
+    onStatement(event) {
+      if (log && !explaining.has(event.statements)) log.add(event);
     },
     onQuery(event) {
       const key = `${event.collection}\n${event.statement.sql}`;
@@ -84,8 +194,10 @@ export const devtools = (options: DevtoolsOptions = {}): Plugin => {
       if (seen.size >= max) seen.delete(seen.values().next().value!);
       seen.add(key);
       const { sql, params } = event.statement;
+      const statements = [{ sql: `EXPLAIN QUERY PLAN ${sql}`, params }];
+      explaining.add(statements);
       driver
-        .execute([{ sql: `EXPLAIN QUERY PLAN ${sql}`, params }])
+        .execute(statements)
         .then(([rows]) => {
           const lines = planLines(rows);
           // A planned page merges its branches' pages at the top; that sort is expected.

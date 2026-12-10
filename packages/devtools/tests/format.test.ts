@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cellText, columnsOf, formatBytes, jsonOf, parseLoose } from '../src/format';
+import { cellText, columnsOf, formatBytes, jsonOf, parseLoose, inlineParams, tableOf } from '../src/format';
 
 describe('devtools formatting', () => {
   it('reads selectors written the way code writes them', () => {
@@ -44,5 +44,32 @@ describe('devtools formatting', () => {
     expect(jsonOf('1')).toBeUndefined();
     expect(jsonOf(null)).toBeUndefined();
     expect(jsonOf(new Uint8Array(2))).toBeUndefined();
+  });
+});
+
+describe('inlineParams', () => {
+  it('writes the values in, quoted as SQL', () => {
+    expect(inlineParams('SELECT * FROM t WHERE a = ? AND b = ? AND c IS ?', [1, "it's", null])).toBe(
+      "SELECT * FROM t WHERE a = 1 AND b = 'it''s' AND c IS NULL"
+    );
+  });
+
+  it('leaves quoted text, comments and numbered parameters alone', () => {
+    expect(inlineParams(`SELECT '?', "a?" FROM t -- why?\nWHERE a = ? AND b = ?1`, [5])).toBe(
+      `SELECT '?', "a?" FROM t -- why?\nWHERE a = 5 AND b = ?1`
+    );
+  });
+
+  it('keeps a ? it has no value for', () => {
+    expect(inlineParams('SELECT ?, ?', [1])).toBe('SELECT 1, ?');
+  });
+});
+
+describe('tableOf', () => {
+  it('finds the table a statement reads or writes', () => {
+    expect(tableOf('SELECT "id" AS k FROM "tasks" WHERE x = ?')).toBe('tasks');
+    expect(tableOf('INSERT INTO "tasks" ("id") VALUES (?)')).toBe('tasks');
+    expect(tableOf('UPDATE tasks SET a = 1')).toBe('tasks');
+    expect(tableOf('PRAGMA auto_vacuum')).toBe('');
   });
 });

@@ -1,16 +1,21 @@
-import { Component, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
+import type { StatementSource } from 'sqlive';
 import type { Inspector } from 'sqlive/plugins';
 import { AppStats } from './AppStats';
 import { formatBytes } from './format';
+import { StatementLogStore } from './statementLog';
 import { DataView } from './views/DataView';
 import type { DataState } from './views/DataView';
-import { QueryView } from './views/QueryView';
+import { LogView } from './views/LogView';
+import { QueryView, setQueryText } from './views/QueryView';
 import { SizeView } from './views/SizeView';
 import { StructureView } from './views/StructureView';
 
-type Tab = 'data' | 'query' | 'structure' | 'size';
+type Tab = 'data' | 'query' | 'structure' | 'size' | 'log';
 const TABS: Tab[] = ['data', 'query', 'structure', 'size'];
+/** Tabs about the whole database: picking a collection leaves them for Data. */
+const DATABASE_TABS: Tab[] = ['query', 'size', 'log'];
 
 /** One line about the connection, which can change while the page is open. */
 export type Status = { get(): string; subscribe(listener: () => void): () => void };
@@ -68,7 +73,7 @@ class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {
   }
 }
 
-/** The devtools page: collections on the left, and Data, Query, Structure and Size tabs. */
+/** The devtools page: collections on the left, and Data, Query, Structure, Size and Log tabs. */
 export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
   const [tab, setTab] = useState<Tab>('data');
   const [current, setCurrent] = useState(() => inspector.collectionList.find((c) => !c.error)?.name);
@@ -80,6 +85,10 @@ export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
   const changes = useChanges(inspector);
   // What the Data tab had per collection, kept while another one is shown.
   const dataStates = useRef(new Map<string, DataState>());
+  // The app's calls to its driver, asked for once the Log tab is first shown and kept after.
+  const log = useMemo(() => (statsChannel ? new StatementLogStore(statsChannel) : undefined), [statsChannel]);
+  useEffect(() => () => log?.stop(), [log]);
+  const tabs = log ? [...TABS, 'log' as const] : TABS;
 
   const list = inspector.collectionList;
   const info = list.find((c) => c.name === current);
@@ -134,7 +143,12 @@ export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
 
   const pick = (name: string) => {
     setCurrent(name);
-    if (tab === 'query' || tab === 'size') setTab('data');
+    if (DATABASE_TABS.includes(tab)) setTab('data');
+  };
+
+  const openLog = (source: StatementSource) => {
+    log?.setFilter({ source });
+    setTab('log');
   };
 
   return (
@@ -165,11 +179,11 @@ export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
         ) : (
           <p className="sqd-note">No collections yet: SQLive records them the first time the app opens the file.</p>
         )}
-        {statsChannel && <AppStats channel={statsChannel} />}
+        {statsChannel && <AppStats channel={statsChannel} onOpenLog={log ? openLog : undefined} />}
       </nav>
       <main className="sqd-main">
         <div className="sqd-tabs">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button key={t} className={t === tab ? 'sqd-on' : ''} onClick={() => setTab(t)}>
               {t[0].toUpperCase() + t.slice(1)}
             </button>
@@ -177,7 +191,16 @@ export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
         </div>
         <section className="sqd-view">
           <Boundary key={`${tab}:${current}:${listVersion}`}>
-            {tab === 'query' ? (
+            {tab === 'log' && log ? (
+              <LogView
+                store={log}
+                inspector={inspector}
+                onOpenQuery={(sql) => {
+                  setQueryText(sql);
+                  setTab('query');
+                }}
+              />
+            ) : tab === 'query' ? (
               <QueryView inspector={inspector} />
             ) : tab === 'size' ? (
               <SizeView inspector={inspector} />

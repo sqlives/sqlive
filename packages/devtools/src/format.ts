@@ -81,3 +81,51 @@ export const jsonOf = (value: unknown): object | undefined => {
     return undefined;
   }
 };
+
+/** The table a statement reads or writes first, for a column of the log. */
+export const tableOf = (sql: string): string => {
+  const match = /\b(?:FROM|INTO|UPDATE|JOIN|TABLE(?: IF NOT EXISTS| IF EXISTS)?)\s+"?([\w$]+)"?/i.exec(sql);
+  return match ? match[1] : '';
+};
+
+/** A time of day to the millisecond: `14:03:07.042`. */
+export const timeOf = (at: number): string => {
+  const date = new Date(at);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, '0')}`;
+};
+
+const literal = (value: unknown): string =>
+  value === null || value === undefined
+    ? 'NULL'
+    : typeof value === 'number' || typeof value === 'bigint'
+      ? String(value)
+      : `'${String(value).replace(/'/g, "''")}'`;
+
+/**
+ * The statement with its `?` replaced by the values, to run again in the Query tab. Quoted text
+ * and comments are left alone. A value the log cut short stays cut.
+ */
+export const inlineParams = (sql: string, params: readonly unknown[] = []): string => {
+  let out = '';
+  let next = 0;
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    if (char === "'" || char === '"' || char === '`') {
+      const end = sql.indexOf(char, i + 1);
+      const stop = end < 0 ? sql.length : end + 1;
+      out += sql.slice(i, stop);
+      i = stop - 1;
+    } else if (char === '-' && sql[i + 1] === '-') {
+      const end = sql.indexOf('\n', i);
+      const stop = end < 0 ? sql.length : end;
+      out += sql.slice(i, stop);
+      i = stop - 1;
+    } else if (char === '?' && !/\d/.test(sql[i + 1] || '')) {
+      out += next < params.length ? literal(params[next++]) : '?';
+    } else {
+      out += char;
+    }
+  }
+  return out;
+};

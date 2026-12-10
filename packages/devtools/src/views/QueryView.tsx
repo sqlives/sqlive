@@ -16,6 +16,11 @@ const FIRST = "SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIK
 // Kept while another tab is shown.
 let kept = FIRST;
 
+/** Puts a statement in the Query tab, for when it is shown next (from the Log tab). */
+export const setQueryText = (text: string) => {
+  kept = text;
+};
+
 /** One SQL statement that reads, and its rows. */
 export function QueryView({ inspector }: { inspector: Inspector }) {
   const [text, setText] = useState(kept);

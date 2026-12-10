@@ -12,6 +12,7 @@ the browser, and it works in any browser the app runs in.
 | Query     | One SQL statement that reads, with its rows                                          |
 | Structure | Columns, indexes, array indexes and search fields, and the SQL SQLite keeps for them |
 | Size      | `db.size({ collections: true })`: each collection, its indexes and its search tables |
+| Log       | Every SQL statement the app runs, with where it came from, its time and its rows     |
 
 What it shows follows the app: a write in any tab refreshes the counts and the page of documents
 on screen, at most twice a second.
@@ -34,6 +35,27 @@ multi-tab driver; without it the page says so. Nothing is sent while no devtools
 ```ts
 plugins: [...(import.meta.env.DEV ? [devtools()] : [])],
 ```
+
+## Log
+
+The Log tab lists the app's calls to its driver as they happen, a write transaction as one line:
+the time, where the call came from, the table, how long it took and the rows it returned. Click a
+line for the whole SQL with its values, the error if it failed, and for a read, its plan
+(**Explain**) or a copy in the Query tab with the values written in (**Query**). The headings of
+the app's counters open the tab on their calls.
+
+- **Filter** by SQL text, by source (`read`, `live`, `write`, `queue`, `open`, `compact`,
+  `onDelete`, `driver`), by time (`≥ ms`), or to errors.
+- **Group** puts each statement on one line, with how often it ran and its total, average and
+  longest time, the most time first: where the database's time goes.
+- **Pause** stops asking the app. Each tab keeps its last calls (`logSize`, 1000 by default), so
+  what ran meanwhile shows up on **Resume**, as long as it is still kept.
+
+The calls come from the [`devtools()` plugin](./plugins#devtools), the same way as the counters:
+the app copies each call in development builds, and sends them only while a page asks. Long text
+and blobs among the values are cut, and a bulk write keeps its first values. A live query that
+answers a change without asking the database (its fast path) runs no SQL, so it is only in the
+counters. The time of a call includes its wait behind the calls before it on the driver.
 
 ## In a web app
 

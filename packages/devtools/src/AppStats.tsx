@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Stats } from 'sqlive';
+import type { StatementSource, Stats } from 'sqlive';
 import type { StatsMessage } from 'sqlive/plugins';
 
 type Report = Extract<StatsMessage, { type: 'stats' }>;
@@ -62,10 +62,18 @@ const ratio = (a: number, b: number, digits = 2) => (b ? num(a / b, digits) : 'â
 
 type Row = [label: string, value: string, title?: string];
 
-function Group({ title, rows }: { title: string; rows: Row[] }) {
+function Group({ title, rows, onTitle }: { title: string; rows: Row[]; onTitle?: () => void }) {
   return (
     <>
-      <h3>{title}</h3>
+      <h3>
+        {onTitle ? (
+          <button className="sqd-link" title="Show these calls in the Log tab" onClick={onTitle}>
+            {`${title} â€º`}
+          </button>
+        ) : (
+          title
+        )}
+      </h3>
       <dl className="sqd-stats">
         {rows.map(([label, value, hint]) => (
           <div key={label} title={hint}>
@@ -82,7 +90,14 @@ function Group({ title, rows }: { title: string; rows: Row[] }) {
  * The app's own counters (`db.stats`), from every tab that has it open with the `devtools()`
  * plugin. Rates are over the last second; "since open" from when each tab opened the database.
  */
-export function AppStats({ channel }: { channel: string }) {
+export function AppStats({
+  channel,
+  onOpenLog,
+}: {
+  channel: string;
+  /** Opens the Log tab on the calls of one source. */
+  onOpenLog?: (source: StatementSource) => void;
+}) {
   const tabs = useAppTabs(channel);
   if (!tabs.length) {
     return (
@@ -136,9 +151,9 @@ export function AppStats({ channel }: { channel: string }) {
   return (
     <>
       {tabs.length > 1 && <p className="sqd-note sqd-pad">{`${tabs.length} tabs of the app, summed`}</p>}
-      <Group title="Live queries" rows={live} />
-      <Group title="Writes" rows={writes} />
-      <Group title="Reads" rows={reads} />
+      <Group title="Live queries" rows={live} onTitle={onOpenLog && (() => onOpenLog('live'))} />
+      <Group title="Writes" rows={writes} onTitle={onOpenLog && (() => onOpenLog('write'))} />
+      <Group title="Reads" rows={reads} onTitle={onOpenLog && (() => onOpenLog('read'))} />
     </>
   );
 }

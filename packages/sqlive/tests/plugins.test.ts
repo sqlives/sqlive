@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDatabase, defineCollection, t } from '../src';
 import { devtools, migration, statsChannelName } from '../src/plugins';
-import type { StatsMessage } from '../src/plugins';
+import type { StatementLogEntry, StatsMessage } from '../src/plugins';
 import type { ChangeMap, Plugin, StatementEvent } from '../src';
 import { NodeSqliteDriver } from '../src/node';
 
@@ -494,5 +494,48 @@ describe('devtools plugin', () => {
     await db.close();
     expect(await bye).toEqual({ type: 'bye', tab: message.tab });
     page.close();
+  });
+
+  it('hands the devtools page the calls it does not have yet', async () => {
+    const name = `test:${Math.random()}`;
+    const db = await createDatabase({
+      driver: new ChannelDriver(name),
+      collections: { tasks: v1 },
+      plugins: [devtools({ onWarning: () => undefined, logSize: 5 })],
+    });
+    const tasks = db.collection('tasks');
+    await tasks.bulkUpsert([{ ...docs[0], title: 'x'.repeat(1000) }]);
+    await tasks.find({ selector: { project_id: 1 } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const page = new BroadcastChannel(statsChannelName(name));
+    const next = () =>
+      new Promise<Extract<StatsMessage, { type: 'logEntries' }>>((resolve) => {
+        page.onmessage = (event) => event.data.type === 'logEntries' && resolve(event.data);
+      });
+    let answer = next();
+    page.postMessage({ type: 'log', after: {} } satisfies StatsMessage);
+    const first = await answer;
+    // At most `logSize`, the latest, with the plugin's own EXPLAINs left out.
+    expect(first.entries.length).toBeLessThanOrEqual(5);
+    expect(first.entries.some((entry) => /^EXPLAIN/.test(entry.statements[0].sql))).toBe(false);
+    const write = first.entries.find((entry) => entry.source === 'write' && entry.transaction)!;
+    expect(write.statements[0].runs).toBe(1);
+    const title = write.statements
+      .flatMap((s) => s.batchParams?.flat() || [])
+      .find((p) => typeof p === 'string' && p.includes('xxx'));
+    expect(String(title)).toMatch(/… \(\d[\d,.]* chars\)$/);
+    expect(first.entries.at(-1)!.source).toBe('read');
+
+    const last = first.entries.at(-1)!.seq;
+    await tasks.count();
+    answer = next();
+    page.postMessage({ type: 'log', after: { [first.tab]: last } } satisfies StatsMessage);
+    const more: StatementLogEntry[] = (await answer).entries;
+    expect(more.map((entry) => entry.seq)).toEqual([last + 1]);
+    expect(more[0].rows).toEqual([1]);
+
+    page.close();
+    await db.close();
   });
 });
