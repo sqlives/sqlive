@@ -7,8 +7,6 @@ import { Panel } from './Panel';
 import type { Status } from './Panel';
 import { css } from './styles';
 
-export { cellText, columnsOf, formatBytes, parseLoose } from './format';
-
 /** The database the app opens with `webDriver`: the page joins it as one more tab. */
 export type WebDatabaseOptions = {
   /** The same file name the app passes to `webDriver`. */
@@ -30,8 +28,6 @@ export type Devtools = {
   unmount(): Promise<void>;
 };
 
-const STYLE_ID = 'sqlive-devtools-style';
-
 /**
  * Shows the devtools in `element`: the collections of a SQLive database, their documents,
  * queries and their plans, read-only SQL, structure and sizes.
@@ -48,21 +44,25 @@ const STYLE_ID = 'sqlive-devtools-style';
  *
  * Anywhere else, pass a `driver` on the file. Nothing is ever written through it.
  *
- * The panel is drawn with its own copy of React, so the app can use any framework, or none.
+ * The panel is drawn with its own copy of React, so the app can use any framework, or none, and in
+ * a shadow root, so the page's styles (a CSS reset, utility classes) do not reach it and its own do
+ * not reach the page.
  */
 export async function mount(element: HTMLElement, options: MountOptions): Promise<Devtools> {
-  if (!document.getElementById(STYLE_ID)) {
-    const style = document.createElement('style');
-    style.id = STYLE_ID;
-    style.textContent = css;
-    document.head.append(style);
-  }
   const title = options.title || ('fileName' in options ? options.fileName : 'SQLive');
-  // React draws into a box of its own, not into `element` (which may be <body>).
+  // React draws into a box of its own, not into `element` (which may be <body>), inside the shadow
+  // root of `host`. The host fills the window (`:host` in the styles); `mountFloating` puts it in its
+  // panel instead.
   const host = document.createElement('div');
-  host.className = 'sqd';
+  host.className = 'sqd-host';
+  const shadow = host.attachShadow({ mode: 'open' });
+  const style = document.createElement('style');
+  style.textContent = css;
+  const box = document.createElement('div');
+  box.className = 'sqd';
+  shadow.append(style, box);
   element.append(host);
-  const root = createRoot(host);
+  const root = createRoot(box);
   root.render(<p style={{ padding: 16 }}>{`Opening ${title}…`}</p>);
 
   let driver: SqlDriver;

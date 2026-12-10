@@ -133,7 +133,7 @@ export function DataView({ inspector, info, version, initial, onState }: DataVie
     <>
       <div className="sqd-bar">
         <input
-          className="grow"
+          className="sqd-grow"
           value={draft.selector}
           onChange={edit('selector')}
           onKeyDown={onEnter}
@@ -141,7 +141,7 @@ export function DataView({ inspector, info, version, initial, onState }: DataVie
           spellCheck={false}
         />
         <input
-          className="grow"
+          className="sqd-grow"
           value={draft.sort}
           onChange={edit('sort')}
           onKeyDown={onEnter}
@@ -162,7 +162,7 @@ export function DataView({ inspector, info, version, initial, onState }: DataVie
             </option>
           ))}
         </select>
-        <button className="primary" onClick={() => run()}>
+        <button className="sqd-primary" onClick={() => run()}>
           Run
         </button>
         <button onClick={() => void explain()} title="How SQLite answers this query">
@@ -172,7 +172,7 @@ export function DataView({ inspector, info, version, initial, onState }: DataVie
       {info.layout.search && (
         <div className="sqd-bar">
           <input
-            className="grow"
+            className="sqd-grow"
             type="search"
             value={draft.search}
             onChange={edit('search')}
@@ -206,7 +206,7 @@ export function DataView({ inspector, info, version, initial, onState }: DataVie
       )}
       {error && <p className="sqd-error">{error}</p>}
       {explanation && <ExplainResult explanation={explanation} />}
-      <div className={`sqd-split${doc ? ' open' : ''}`}>
+      <div className={`sqd-split${doc ? ' sqd-open' : ''}`}>
         <Grid
           columns={columns}
           rows={docs}

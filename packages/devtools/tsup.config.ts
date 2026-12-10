@@ -5,7 +5,7 @@ export default defineConfig([
   {
     // For apps with a bundler: SQLive is the app's own copy, React and TanStack come from the
     // package's dependencies (shared with the app's when the versions fit).
-    entry: { index: 'src/index.tsx' },
+    entry: { index: 'src/index.ts' },
     format: ['esm'],
     dts: true,
     clean: true,
@@ -15,7 +15,7 @@ export default defineConfig([
   },
   {
     // For a page without a bundler: one file with everything inside, next to devtools.html.
-    entry: { standalone: 'src/index.tsx' },
+    entry: { standalone: 'src/index.ts' },
     format: ['esm'],
     sourcemap: true,
     target: 'es2022',

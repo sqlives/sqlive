@@ -154,7 +154,7 @@ export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
           list.map((c) => (
             <button
               key={c.name}
-              className={`sqd-item${c.name === current ? ' on' : ''}`}
+              className={`sqd-item${c.name === current ? ' sqd-on' : ''}`}
               title={c.error}
               onClick={() => pick(c.name)}
             >
@@ -170,7 +170,7 @@ export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
       <main className="sqd-main">
         <div className="sqd-tabs">
           {TABS.map((t) => (
-            <button key={t} className={t === tab ? 'on' : ''} onClick={() => setTab(t)}>
+            <button key={t} className={t === tab ? 'sqd-on' : ''} onClick={() => setTab(t)}>
               {t[0].toUpperCase() + t.slice(1)}
             </button>
           ))}

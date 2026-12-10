@@ -56,7 +56,7 @@ export function QueryView({ inspector }: { inspector: Inspector }) {
         }}
       />
       <div className="sqd-bar">
-        <button className="primary" disabled={running} onClick={() => void run()}>
+        <button className="sqd-primary" disabled={running} onClick={() => void run()}>
           Run
         </button>
         <span className="sqd-note">
@@ -65,14 +65,14 @@ export function QueryView({ inspector }: { inspector: Inspector }) {
       </div>
       {error && <p className="sqd-error">{error}</p>}
       {result && (
-        <div className="sqd-detail grow">
+        <div className="sqd-detail sqd-grow">
           <p className="sqd-note">
             {`${result.rows.length.toLocaleString()} row${result.rows.length === 1 ? '' : 's'}`}
             {result.truncated && ' (cut at 1000)'}
             {` · ${formatMs(result.ms)}`}
           </p>
           {result.columns.length > 0 && (
-            <div className={`sqd-split${opened ? ' open' : ''}`}>
+            <div className={`sqd-split${opened ? ' sqd-open' : ''}`}>
               <Grid
                 columns={result.columns}
                 rows={result.rows}

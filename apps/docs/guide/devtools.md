@@ -93,6 +93,39 @@ The panel is drawn with React, on a page of its own: the app does not need React
 Svelte or vanilla app adds it the same way. With a bundler, the page shares the app's React when
 the versions fit (18 or 19), and brings its own otherwise.
 
+### In the app's page
+
+`mountFloating` puts a button in a corner of the app's own page instead. It opens the devtools in a
+panel docked to the bottom of the window, over the app, which can be resized by its top edge.
+With several databases, a picker in the panel switches between them. The panel opens a database
+the first time it is shown, and keeps it while hidden.
+
+```ts
+// main.ts: only in a development build, so the devtools stay out of the app's bundle
+if (import.meta.env.DEV) {
+  const { mountFloating } = await import('@sqlive/devtools');
+  const worker = () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' });
+  mountFloating({
+    databases: [
+      { fileName: 'app.sqlite3', worker, title: 'App' },
+      { fileName: 'queue.sqlite3', worker, vfsName: 'queue', title: 'Queue' },
+    ],
+    position: 'bottom-right',
+  });
+}
+```
+
+| Option       | Default            | Does                                                                     |
+| ------------ | ------------------ | ------------------------------------------------------------------------ |
+| `databases`  |                    | What `mount` takes, one per database; the first is shown first           |
+| `position`   | `bottom-right`     | The button's corner, `top-*` or `bottom-*`; the panel docks to that edge |
+| `offset`     | `{ x: 16, y: 16 }` | The button's distance from its corner, to clear another tool's button    |
+| `height`     | 45% of the window  | The panel's height the first time it opens                               |
+| `storageKey` | `sqlive-devtools`  | Where open, height and database are kept (`localStorage`); `false`: none |
+| `open`       |                    | Open at start, whatever was kept                                         |
+
+It returns `open()`, `close()`, `toggle()` and `unmount()`.
+
 ### Without a bundler
 
 The package also ships a page that needs nothing else: `dist/devtools.html` and

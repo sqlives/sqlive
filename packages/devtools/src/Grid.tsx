@@ -81,7 +81,7 @@ export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, 
 
   return (
     <div className="sqd-grid" ref={scroller}>
-      <table className="fixed" style={{ width: table.getTotalSize() }}>
+      <table className="sqd-fixed" style={{ width: table.getTotalSize() }}>
         <thead>
           {table.getHeaderGroups().map((group) => (
             <tr key={group.id}>
@@ -89,7 +89,7 @@ export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, 
                 <th key={header.id} style={{ width: header.getSize() }} title={String(header.column.id)}>
                   {header.column.id === '\u0000lead' ? lead?.title : header.column.id}
                   <div
-                    className={`sqd-resize${header.column.getIsResizing() ? ' on' : ''}`}
+                    className={`sqd-resize${header.column.getIsResizing() ? ' sqd-on' : ''}`}
                     onMouseDown={header.getResizeHandler()}
                     onTouchStart={header.getResizeHandler()}
                     onDoubleClick={() => header.column.resetSize()}
@@ -99,9 +99,9 @@ export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, 
             </tr>
           ))}
         </thead>
-        <tbody className={onSelect || onJson ? 'click' : undefined}>
+        <tbody className={onSelect || onJson ? 'sqd-click' : undefined}>
           {top > 0 && (
-            <tr className="spacer" style={{ height: top }}>
+            <tr className="sqd-spacer" style={{ height: top }}>
               <td colSpan={span} />
             </tr>
           )}
@@ -112,13 +112,13 @@ export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, 
                 key={row.id}
                 data-index={index}
                 ref={virtual ? virtualizer.measureElement : undefined}
-                className={selected !== undefined && row.id === selected ? 'on' : undefined}
+                className={selected !== undefined && row.id === selected ? 'sqd-on' : undefined}
                 onClick={onSelect ? () => onSelect(row.original, index) : undefined}
               >
                 {row.getAllCells().map((cell) => {
                   if (cell.column.id === '\u0000lead') {
                     return (
-                      <td key={cell.id} className="number">
+                      <td key={cell.id} className="sqd-number">
                         {lead?.cell(row.original, index)}
                       </td>
                     );
@@ -127,7 +127,9 @@ export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, 
                   const column = cell.column.id;
                   const json = onJson ? jsonOf(value) : undefined;
                   const kind = cellKind(value);
-                  const className = json ? `${kind} json${openCell === `${row.id}:${column}` ? ' open' : ''}` : kind;
+                  const className = json
+                    ? `${kind} json${openCell === `${row.id}:${column}` ? ' sqd-open' : ''}`
+                    : kind;
                   return (
                     <td
                       key={cell.id}
@@ -150,7 +152,7 @@ export function Grid({ columns, rows, lead, rowKey, selected, onSelect, onJson, 
             );
           })}
           {bottom > 0 && (
-            <tr className="spacer" style={{ height: bottom }}>
+            <tr className="sqd-spacer" style={{ height: bottom }}>
               <td colSpan={span} />
             </tr>
           )}

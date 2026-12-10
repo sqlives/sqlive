@@ -15,7 +15,7 @@ export default defineConfig({
       { find: /^sqlive\/web\/(worker|runtime)$/, replacement: `${packages}/sqlive/src/web/$1.ts` },
       { find: /^sqlive\/(\w+)$/, replacement: `${packages}/sqlive/src/$1/index.ts` },
       { find: /^sqlive$/, replacement: `${packages}/sqlive/src/index.ts` },
-      { find: /^@sqlive\/devtools$/, replacement: `${packages}/devtools/src/index.tsx` },
+      { find: /^@sqlive\/devtools$/, replacement: `${packages}/devtools/src/index.ts` },
     ],
     // @sqlive/bench imports React without installing it: this app's copy is the one.
     dedupe: ['react'],

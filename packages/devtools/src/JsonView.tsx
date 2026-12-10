@@ -9,15 +9,15 @@ const isBranch = (value: unknown): value is object => value !== null && typeof v
 
 function Leaf({ value }: { value: unknown }) {
   const kind = cellKind(value);
-  return <span className={`j-${kind}`}>{typeof value === 'string' ? JSON.stringify(value) : String(value)}</span>;
+  return <span className={`sqd-j-${kind}`}>{typeof value === 'string' ? JSON.stringify(value) : String(value)}</span>;
 }
 
 function Node({ name, value, depth, open }: { name?: string; value: unknown; depth: number; open: number }) {
   const [shown, setShown] = useState(depth < open);
-  const label = name !== undefined && <span className="j-key">{name}: </span>;
+  const label = name !== undefined && <span className="sqd-j-key">{name}: </span>;
   if (!isBranch(value)) {
     return (
-      <div className="j-row">
+      <div className="sqd-j-row">
         {label}
         <Leaf value={value} />
       </div>
@@ -28,33 +28,33 @@ function Node({ name, value, depth, open }: { name?: string; value: unknown; dep
   const [start, end] = array ? ['[', ']'] : ['{', '}'];
   if (!entries.length) {
     return (
-      <div className="j-row">
+      <div className="sqd-j-row">
         {label}
-        <span className="j-punct">{start + end}</span>
+        <span className="sqd-j-punct">{start + end}</span>
       </div>
     );
   }
   return (
     <div>
-      <div className="j-row j-branch" onClick={() => setShown((s) => !s)}>
-        <span className="j-toggle">{shown ? '▾' : '▸'}</span>
+      <div className="sqd-j-row sqd-j-branch" onClick={() => setShown((s) => !s)}>
+        <span className="sqd-j-toggle">{shown ? '▾' : '▸'}</span>
         {label}
-        <span className="j-punct">{start}</span>
+        <span className="sqd-j-punct">{start}</span>
         {!shown && (
-          <span className="j-more">
+          <span className="sqd-j-more">
             {` ${entries.length} ${array ? (entries.length === 1 ? 'item' : 'items') : entries.length === 1 ? 'key' : 'keys'} `}
-            <span className="j-punct">{end}</span>
+            <span className="sqd-j-punct">{end}</span>
           </span>
         )}
       </div>
       {shown && (
         <>
-          <div className="j-children">
+          <div className="sqd-j-children">
             {entries.map(([key, child]) => (
               <Node key={key} name={key} value={child} depth={depth + 1} open={open} />
             ))}
           </div>
-          <div className="j-row j-punct">{end}</div>
+          <div className="sqd-j-row sqd-j-punct">{end}</div>
         </>
       )}
     </div>

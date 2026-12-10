@@ -48,7 +48,7 @@ export function SizeView({ inspector }: { inspector: Inspector }) {
   return (
     <>
       <div className="sqd-bar">
-        <button className="primary" disabled={!!state && 'reading' in state} onClick={() => void read()}>
+        <button className="sqd-primary" disabled={!!state && 'reading' in state} onClick={() => void read()}>
           Read sizes
         </button>
         <span className="sqd-note">Each collection, its indexes and search tables. Reads every page of the file.</span>
@@ -65,10 +65,10 @@ export function SizeView({ inspector }: { inspector: Inspector }) {
             <table>
               <tbody>
                 {linesOf(state.size).map((line, i) => (
-                  <tr key={i} className={line.head ? 'head' : 'part'}>
+                  <tr key={i} className={line.head ? 'sqd-head' : 'sqd-part'}>
                     <td>{line.label}</td>
-                    <td className="number">{formatBytes(line.bytes)}</td>
-                    <td className="number share">
+                    <td className="sqd-number">{formatBytes(line.bytes)}</td>
+                    <td className="sqd-number sqd-share">
                       {state.size.bytes ? `${((line.bytes / state.size.bytes) * 100).toFixed(1)}%` : '–'}
                     </td>
                   </tr>
