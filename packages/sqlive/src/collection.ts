@@ -1032,11 +1032,18 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
             {
               // An existing row is never replaced: only the rows inserted come back.
               sql: this.def.upsertSql({ onlyIf: '0', returning: true }),
-              batchParams: indexed.map(({ doc, raw }) => this.def.upsertParams(doc, raw)),
+              batchParams: this.def.inKeyOrder(indexed.map(({ doc, raw }) => this.def.upsertParams(doc, raw))),
             },
             ...this.def.searchWrites(indexed, { conditional: true }),
           ],
-          finish: ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.map((row) => row.k as Key) }),
+          finish: ([rows]) => {
+            // The rows come back in the order written, which is the key order: give them in the order given.
+            const inserted = new Map(rows.map((row) => [String(row.k), row.k as Key]));
+            return {
+              changes: this.changesFromRows(rows),
+              value: [...seen].flatMap((key) => (inserted.has(key) ? [inserted.get(key)!] : [])),
+            };
+          },
         }
       )
     );
@@ -1073,7 +1080,10 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     return this.host.write<number>(
       this.op(ifNewer ? { kind: 'upsert', docs: normalized, ifNewer } : { kind: 'upsert', docs: normalized }, {
         keys: this.def.tracked ? written.map((w) => w.key) : undefined,
-        statements: [{ sql, batchParams }, ...this.def.searchWrites(indexed, { conditional: !!ifNewer })],
+        statements: [
+          { sql, batchParams: this.def.inKeyOrder(batchParams) },
+          ...this.def.searchWrites(indexed, { conditional: !!ifNewer }),
+        ],
         // With a condition, only the rows that came back were written.
         finish: ifNewer
           ? ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.length })
@@ -1287,7 +1297,10 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
                   return this.def.upsertParams(doc, raw);
                 });
                 return batchParams.length
-                  ? [{ sql: this.def.upsertSql(), batchParams }, ...this.def.searchWrites(indexed)]
+                  ? [
+                      { sql: this.def.upsertSql(), batchParams: this.def.inKeyOrder(batchParams) },
+                      ...this.def.searchWrites(indexed),
+                    ]
                   : [];
               },
             },

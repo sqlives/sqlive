@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDatabase, defineCollection, highlight, snippet, t } from '../src';
-import type { CollectionSchema, DocOf, SearchSync, SqlDriver } from '../src';
+import type { CollectionSchema, DocOf, SearchSync, SqlDriver, SqlStatement } from '../src';
 import { migration } from '../src/plugins';
 import { NodeSqliteDriver } from '../src/node';
 import { WasmMemoryDriver } from './wasmDriver';
@@ -411,6 +411,33 @@ describe.each(driverSyncs)('search on %s, searchSync %s', (_, sync, makeDriver) 
     expect(keys(await col.search('cuc'))).toEqual([1]);
     expect(await col.search('lan')).toEqual([]);
     expect(await col.search('mai')).toEqual([]);
+    await expectFreshIndex(driver, collections, 'inboxes');
+  });
+
+  it('writes the entries of a call in rising rowid order, whatever the order of the documents', async () => {
+    const statements: SqlStatement[] = [];
+    const driver = await makeDriver();
+    const collections = { inboxes: inboxesWith(sync), messages: messagesWith(sync) };
+    const db = await createDatabase({
+      driver,
+      collections,
+      plugins: [{ name: 'log', onStatement: (event) => statements.push(...event.statements) }],
+    });
+    const col = db.collection('inboxes');
+    const ids = [907, 3, 52, 1, 640, 18];
+    await col.bulkUpsert(ids.map((id) => inbox(id, `Lan ${id}`)));
+
+    const sorted = [...ids].sort((a, b) => a - b);
+    // The rows themselves, which is the order the triggers of `column` index them in.
+    const [upsert] = statements.filter((s) => /^INSERT INTO "inboxes"/.test(s.sql));
+    expect(upsert.batchParams!.map((p) => p[0])).toEqual(sorted);
+    const inserts = statements.filter((s) => /^INSERT INTO "inboxes___sq[wt]"/.test(s.sql));
+    if (sync === 'column') expect(inserts).toEqual([]);
+    else expect(inserts.length).toBeGreaterThan(0);
+    // The rowid is the last parameter with `hash`, the first with `js`.
+    const rowids = (s: SqlStatement) => s.batchParams!.map((p) => (sync === 'hash' ? p[p.length - 1] : p[0]));
+    for (const insert of inserts) expect(rowids(insert)).toEqual(sorted);
+    expect(keys(await col.search('lan')).sort((a, b) => Number(a) - Number(b))).toEqual([1, 3, 18, 52, 640, 907]);
     await expectFreshIndex(driver, collections, 'inboxes');
   });
 

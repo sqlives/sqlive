@@ -919,6 +919,11 @@ export class TableDef {
     const table = quoteIdent(this.name);
     const pk = quoteIdent(this.primaryPath);
     const keyOf = (doc: any) => this.keyParam(doc[this.primaryPath]);
+    // An integer key is the rowid of the FTS entries: written in rising order. FTS5 collects new
+    // entries in memory only while rowids rise, and flushes a segment to disk at every step down,
+    // so keys in any other order (a hash, say) write a segment per row and merge them as they go:
+    // measured on 500k rows, 437 entries took 1.1 s shuffled and 3 ms sorted.
+    if (this.integerKey) entries.sort((a, b) => Number(keyOf(a.doc)) - Number(keyOf(b.doc)));
     const statements: SqlStatement[] = [];
     const tables = [
       { name: search.wordTable, fields: search.fields.filter((f) => f.words), kind: 'words' as const },
@@ -1226,6 +1231,18 @@ export class TableDef {
       throw new SqliveQueryError(`ifNewer needs a field with one value, and ${path} is an array`);
     }
     return `NOT COALESCE(${stored} > ${incoming}, 0)`;
+  }
+
+  /**
+   * The parameter sets of an upsert, rows of an integer key in rising key order (stable, so of two
+   * rows with the same key the later still wins). The key is the rowid, and the search triggers of
+   * `column` and `sql` write each row's FTS entries as it is written: FTS5 flushes a segment to disk
+   * at every step down in rowid, so rows in any other order cost a segment each (see
+   * {@link searchWrites}). It also writes the table's B-tree in order.
+   */
+  inKeyOrder(batchParams: SqlValue[][]): SqlValue[][] {
+    if (!this.integerKey) return batchParams;
+    return batchParams.sort((a, b) => Number(a[0]) - Number(b[0]));
   }
 
   upsertParams(doc: any, raw: string): SqlValue[] {
