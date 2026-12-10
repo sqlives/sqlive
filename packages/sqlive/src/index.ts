@@ -44,4 +44,12 @@ export type {
 } from './search';
 export type { SearchBy, SearchHit, SearchOptions } from './searchQuery';
 export type { MultiIndex, SearchDef, SearchFieldDef, StoredLayout } from './table';
-export type { PendingWrite, Plugin, QueryEvent, RemovedCollection, SchemaMismatch } from './plugin';
+export type {
+  PendingWrite,
+  Plugin,
+  QueryEvent,
+  RemovedCollection,
+  SchemaMismatch,
+  StatementEvent,
+  StatementSource,
+} from './plugin';

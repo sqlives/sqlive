@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDatabase, defineCollection, t } from '../src';
 import { devtools, migration, statsChannelName } from '../src/plugins';
 import type { StatsMessage } from '../src/plugins';
-import type { ChangeMap, Plugin } from '../src';
+import type { ChangeMap, Plugin, StatementEvent } from '../src';
 import { NodeSqliteDriver } from '../src/node';
 
 const v1Options = {
@@ -383,6 +383,71 @@ describe('plugin hooks', () => {
       ['tasks', '1', 'Task 1'],
       ['tasks', '1', 'Renamed'],
     ]);
+  });
+});
+
+describe('onStatement', () => {
+  const logged = async () => {
+    const events: StatementEvent[] = [];
+    const db = await createDatabase({
+      driver: new NodeSqliteDriver(),
+      collections: { tasks: v1 },
+      plugins: [{ name: 'log', onStatement: (event) => events.push(event) }],
+    });
+    return { db, events, tasks: db.collection('tasks') };
+  };
+
+  it('sees every call to the driver, with where it came from', async () => {
+    const { db, events, tasks } = await logged();
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.every((event) => event.source === 'open')).toBe(true);
+    events.length = 0;
+
+    await tasks.bulkUpsert(docs.slice(0, 3));
+    await tasks.find({ selector: { project_id: 1 } });
+    const live = tasks.live({ selector: { project_id: 2 } });
+    const stop = live.subscribe(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await db.driver.execute([{ sql: 'SELECT 1 AS one' }]);
+    stop();
+
+    const write = events.find((event) => event.transaction)!;
+    expect(write.source).toBe('write');
+    expect(write.statements.length).toBeGreaterThan(0);
+    expect(events.find((event) => event.source === 'read')?.rows).toEqual([2]);
+    expect(events.some((event) => event.source === 'live')).toBe(true);
+    const raw = events.find((event) => event.source === 'driver')!;
+    expect(raw.statements).toEqual([{ sql: 'SELECT 1 AS one' }]);
+    expect(raw.rows).toEqual([1]);
+    expect(events.every((event) => event.ms >= 0 && event.at > 0)).toBe(true);
+    await db.close();
+  });
+
+  it('sees a call that fails, and the caller still gets the error', async () => {
+    const { db, events } = await logged();
+    await expect(db.driver.execute([{ sql: 'SELECT * FROM nowhere' }])).rejects.toThrow();
+    expect(events.at(-1)!.source).toBe('driver');
+    expect(events.at(-1)!.rows).toBeUndefined();
+    expect(String(events.at(-1)!.error)).toMatch(/nowhere/);
+    await db.close();
+  });
+
+  it('ignores a hook that throws', async () => {
+    const db = await createDatabase({
+      driver: new NodeSqliteDriver(),
+      collections: { tasks: v1 },
+      plugins: [
+        {
+          name: 'broken',
+          onStatement: () => {
+            throw new Error('nope');
+          },
+        },
+      ],
+    });
+    await db.collection('tasks').bulkUpsert(docs.slice(0, 2));
+    expect(await db.collection('tasks').count()).toBe(2);
+    await db.close();
   });
 });
 

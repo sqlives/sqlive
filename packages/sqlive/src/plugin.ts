@@ -28,6 +28,30 @@ export type QueryEvent = {
 };
 
 /**
+ * Where a call to the driver came from, as `onStatement` sees it: opening the database, a
+ * collection's read (`read`), a live query's run (`live`), a queue's read, a write transaction and
+ * the reads that prepare it (`write`), compaction, deferred `onDelete` work, or anyone else holding
+ * the driver (`driver`: `db.driver`, a plugin).
+ */
+export type StatementSource = 'open' | 'read' | 'live' | 'queue' | 'write' | 'compact' | 'onDelete' | 'driver';
+
+/** One call to the driver, after it answered: what `onStatement` sees. */
+export type StatementEvent = {
+  source: StatementSource;
+  statements: readonly SqlStatement[];
+  /** Sent as one transaction. */
+  transaction: boolean;
+  /** When the call was made, `Date.now()`. */
+  at: number;
+  /** From the call to the answer, the wait behind earlier calls on the driver included. */
+  ms: number;
+  /** Rows each statement returned, when the call succeeded. */
+  rows?: number[];
+  /** What the call threw. */
+  error?: unknown;
+};
+
+/**
  * What one write call asked for, before it runs: `beforeCommit` sees these. A patch or an update
  * is described by its arguments, not its result, which only the commit computes. A `modify` is an
  * upsert of the document its function returned. Treat every value as read-only.
@@ -89,6 +113,12 @@ export type Plugin = {
   chooseDriver?(table: TableDef, candidates: readonly DriverCandidate[]): number | undefined;
   /** Called with every query a collection compiles (once per `live()`, once per `find`). */
   onQuery?(event: QueryEvent): void;
+  /**
+   * Called after every call to the driver, with its statements, its source and its time: a log of
+   * all the SQL the database runs. Called once the call has answered, never on the way; a hook
+   * that throws is ignored. Keep it cheap: it is on every read and write.
+   */
+  onStatement?(event: StatementEvent): void;
   /** Called while closing, after the last write and before the driver closes. */
   onClose?(driver: SqlDriver): Promise<void> | void;
 };

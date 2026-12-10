@@ -1,9 +1,11 @@
 import type { ChangeMap, SqlRow, SqlStatement, Stats } from './types';
 import type { CompiledQuery } from './query';
+import type { StatementSource } from './plugin';
 import { Throttle } from './throttle';
 
 export type LiveQueryHost = {
-  read(statement: SqlStatement): Promise<SqlRow[]>;
+  /** `source` names the reader for `onStatement`: `read` when left out. */
+  read(statement: SqlStatement, source?: StatementSource): Promise<SqlRow[]>;
   stats: Stats;
 };
 
@@ -186,7 +188,7 @@ export class LiveQuery {
     const started = performance.now();
     let rows: SqlRow[];
     try {
-      rows = await this.host.read(this.select);
+      rows = await this.host.read(this.select, 'live');
     } catch (err) {
       this.running = false;
       this.onError?.(err);
@@ -230,7 +232,7 @@ export class LiveQuery {
 
   private async verify() {
     const revision = this.revision;
-    const expected = await this.host.read(this.select);
+    const expected = await this.host.read(this.select, 'live');
     if (this.destroyed || this.running || revision !== this.revision) return;
     const got = this.result.map((d) => String(d[this.primaryPath]));
     const all = expected.map((r) => String(r.k));

@@ -150,9 +150,26 @@ A plugin is an object with a `name` and any of these hooks:
 | `afterCommit`      | After a commit, with each changed document's final state       | logs, counters, sync queues  |
 | `chooseDriver`     | While compiling a query that several conditions could drive    | query planning               |
 | `onQuery`          | With every query compiled (once per `live()`, once per `find`) | inspection                   |
+| `onStatement`      | After every call to the driver, with its statements and time   | SQL logs, timing             |
 | `onClose`          | While closing, after the last write                            | statistics, flushing         |
 
-The types are exported from `sqlive`: `Plugin`, `PendingWrite`, `SchemaMismatch`, `QueryEvent`.
+The types are exported from `sqlive`: `Plugin`, `PendingWrite`, `SchemaMismatch`, `QueryEvent`,
+`StatementEvent`.
+
+`onStatement` sees every call the database makes to its driver, the reads that prepare a write and
+the SQL sent through `db.driver` included, once the driver answered: its `statements`, `source`
+(`open`, `read`, `live`, `queue`, `write`, `compact`, `onDelete`, or `driver` for `db.driver` and
+plugins), whether it was a `transaction`, `at`, `ms`, the `rows` of each statement, or the `error`.
+A database with no plugin that has it does not time anything.
+
+```ts
+const slowLog: Plugin = {
+  name: 'slow-log',
+  onStatement: ({ ms, source, statements }) => {
+    if (ms > 50) console.warn(`[db] ${source} ${ms.toFixed(0)} ms`, statements[0].sql);
+  },
+};
+```
 
 ### Example: validation
 

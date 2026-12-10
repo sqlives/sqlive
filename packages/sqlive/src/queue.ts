@@ -1,4 +1,5 @@
 import type { WriteOp } from './collection';
+import type { StatementSource } from './plugin';
 import { quoteIdent } from './table';
 import { SqliveError } from './types';
 import type { SqlRow, SqlStatement } from './types';
@@ -72,7 +73,7 @@ export type PeekOptions = {
 
 /** How a queue reaches its database: the same read and write paths the collections use. */
 export type QueueHost = {
-  read(statement: SqlStatement): Promise<SqlRow[]>;
+  read(statement: SqlStatement, source?: StatementSource): Promise<SqlRow[]>;
   write<T>(op: WriteOp): Promise<T>;
 };
 
@@ -132,13 +133,16 @@ export class Queue<P extends QueuePayload = string> {
   /** The oldest records, up to `limit`, oldest first. They stay until acked. */
   async peek(limit: number, options: PeekOptions = {}): Promise<QueueRecord<P>[]> {
     const after = options.after ?? null;
-    const rows = await this.host.read({
-      sql:
-        `SELECT seq, payload FROM ${TABLE} WHERE queue = ?` +
-        (after === null ? '' : ' AND seq > ?') +
-        ' ORDER BY seq LIMIT ?',
-      params: after === null ? [this.name, limit] : [this.name, after, limit],
-    });
+    const rows = await this.host.read(
+      {
+        sql:
+          `SELECT seq, payload FROM ${TABLE} WHERE queue = ?` +
+          (after === null ? '' : ' AND seq > ?') +
+          ' ORDER BY seq LIMIT ?',
+        params: after === null ? [this.name, limit] : [this.name, after, limit],
+      },
+      'queue'
+    );
     return rows.map((row) => ({ seq: Number(row.seq), payload: row.payload }));
   }
 
@@ -171,19 +175,25 @@ export class Queue<P extends QueuePayload = string> {
 
   /** How many records the queue holds, read from the index. */
   async size(): Promise<number> {
-    const [row] = await this.host.read({
-      sql: `SELECT COUNT(*) AS c FROM ${TABLE} WHERE queue = ?`,
-      params: [this.name],
-    });
+    const [row] = await this.host.read(
+      {
+        sql: `SELECT COUNT(*) AS c FROM ${TABLE} WHERE queue = ?`,
+        params: [this.name],
+      },
+      'queue'
+    );
     return Number(row?.c ?? 0);
   }
 
   /** The bytes of every payload of the queue. It reads them all, so it takes time on a long queue. */
   async bytes(): Promise<number> {
-    const [row] = await this.host.read({
-      sql: `SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS b FROM ${TABLE} WHERE queue = ?`,
-      params: [this.name],
-    });
+    const [row] = await this.host.read(
+      {
+        sql: `SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS b FROM ${TABLE} WHERE queue = ?`,
+        params: [this.name],
+      },
+      'queue'
+    );
     return Number(row?.b ?? 0);
   }
 

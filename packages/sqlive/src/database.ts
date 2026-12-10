@@ -8,7 +8,7 @@ import {
 } from './collection';
 import type { CollectionHost, OnDeleteJob, Viewed, WriteOp } from './collection';
 import type { CollectionSchema, DocOf, RelationDef, RelationsOf } from './schema';
-import type { Plugin } from './plugin';
+import type { Plugin, StatementEvent, StatementSource } from './plugin';
 import { Queue, queueCreateStatements, queueNamesStatement, queueStatsStatement } from './queue';
 import type { BatchQueue, QueuePayload, QueueStats } from './queue';
 import { measureSize } from './size';
@@ -16,7 +16,7 @@ import type { DatabaseSize } from './size';
 import { quoteIdent, TableDef } from './table';
 import type { StoredLayout } from './table';
 import { createEmptyStats, SqliveError } from './types';
-import type { ChangeMap, SqlDriver, SqlRow, SqlStatement, SqlValue, Stats } from './types';
+import type { ChangeMap, ExecuteOptions, SqlDriver, SqlRow, SqlStatement, SqlValue, Stats } from './types';
 
 export type { CollectionSize, DatabaseSize } from './size';
 
@@ -186,6 +186,9 @@ export const parseLayout = (signature: string): StoredLayout => {
  */
 export class Database<C extends Record<string, CollectionSchema> = Record<string, CollectionSchema>> {
   private sqlDriver?: SqlDriver;
+  /** What `driver` hands out: the driver itself, or with `onStatement` plugins, one that tells them. */
+  private sharedDriver?: SqlDriver;
+  private readonly onStatement?: (event: StatementEvent) => void;
   private readonly collections = new Map<string, Collection<any>>();
   private readonly pending: Unit[] = [];
   private readonly queues = new Map<string, Queue<any>>();
@@ -216,8 +219,19 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     const plugins = options.plugins || [];
     this.beforeCommit = plugins.flatMap((p) => (p.beforeCommit ? [(writes) => p.beforeCommit!(writes)] : []));
     this.afterCommit = plugins.flatMap((p) => (p.afterCommit ? [(changes) => p.afterCommit!(changes)] : []));
+    const loggers = plugins.filter((p) => p.onStatement);
+    if (loggers.length) {
+      this.onStatement = (event) =>
+        loggers.forEach((plugin) => {
+          try {
+            plugin.onStatement!(event);
+          } catch {
+            // a log must not break the database
+          }
+        });
+    }
     this.host = {
-      read: (statement) => this.read(statement),
+      read: (statement, source) => this.read(statement, source),
       write: (op) => this.write(op),
       stats: this.stats,
       // Someone wants every change, so collections report them even with no live query running.
@@ -250,20 +264,60 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
 
   /** The driver, for SQL the collections do not cover. Writes made through it bypass live queries. */
   get driver(): SqlDriver {
-    if (!this.sqlDriver) throw new SqliveError('the database is not open');
-    return this.sqlDriver;
+    if (!this.sharedDriver) throw new SqliveError('the database is not open');
+    return this.sharedDriver;
+  }
+
+  /** Runs statements on the driver, and tells the `onStatement` plugins once it answers. */
+  private exec(
+    driver: SqlDriver,
+    source: StatementSource,
+    statements: SqlStatement[],
+    options?: ExecuteOptions
+  ): Promise<SqlRow[][]> {
+    const report = this.onStatement;
+    if (!report) return driver.execute(statements, options);
+    const at = Date.now();
+    const started = performance.now();
+    const transaction = !!options?.transaction;
+    return driver.execute(statements, options).then(
+      (results) => {
+        report({
+          source,
+          statements,
+          transaction,
+          at,
+          ms: performance.now() - started,
+          rows: results.map((r) => r.length),
+        });
+        return results;
+      },
+      (error) => {
+        report({ source, statements, transaction, at, ms: performance.now() - started, error });
+        throw error;
+      }
+    );
+  }
+
+  /** {@link exec} on the open driver. */
+  private run(source: StatementSource, statements: SqlStatement[], options?: ExecuteOptions) {
+    return this.exec(this.sqlDriver!, source, statements, options);
   }
 
   /** Opens the driver and brings the tables in line with the schemas. `createDatabase` calls this. */
   async open(): Promise<this> {
     const driver = typeof this.options.driver === 'function' ? await this.options.driver() : this.options.driver;
+    // Plugins and `db.driver` get one whose calls `onStatement` sees too.
+    const shared = this.onStatement
+      ? watchDriver(driver, (statements, options) => this.exec(driver, 'driver', statements, options))
+      : driver;
     const schemas = this.options.collections;
     const plugins = this.options.plugins || [];
     const defs = Object.keys(schemas).map((name) => new TableDef(name, schemas[name]));
     // A write that fires a trigger (every array index has some) keeps a statement journal, and by
     // default SQLite puts that in a temp file: measured, it made such writes five times slower.
-    await driver.execute([{ sql: 'PRAGMA temp_store=MEMORY' }]);
-    const [[objects], [vacuum]] = await driver.execute([
+    await this.exec(driver, 'open', [{ sql: 'PRAGMA temp_store=MEMORY' }]);
+    const [[objects], [vacuum]] = await this.exec(driver, 'open', [
       { sql: 'SELECT COUNT(*) AS c FROM sqlite_master' },
       { sql: 'PRAGMA auto_vacuum' },
     ]);
@@ -272,9 +326,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     if (Number(objects.c) === 0 && Number(Object.values(vacuum || {})[0]) === 0) {
       // The VACUUM is what applies it: a driver that already switched the journal mode has written
       // the file header, and from then on the pragma alone is only a request.
-      await driver.execute([{ sql: 'PRAGMA auto_vacuum=INCREMENTAL' }, { sql: 'VACUUM' }]);
+      await this.exec(driver, 'open', [{ sql: 'PRAGMA auto_vacuum=INCREMENTAL' }, { sql: 'VACUUM' }]);
     }
-    const [, stored, existing] = await driver.execute([
+    const [, stored, existing] = await this.exec(driver, 'open', [
       { sql: `CREATE TABLE IF NOT EXISTS ${META_TABLE} (name TEXT PRIMARY KEY, signature TEXT NOT NULL)` },
       { sql: `SELECT name, signature FROM ${META_TABLE}` },
       { sql: "SELECT name FROM sqlite_master WHERE type = 'table'" },
@@ -299,7 +353,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         if (previous !== undefined) {
           const mismatch = { table: def, stored: parseLayout(previous), dropStatements: drop, metaStatement: meta };
           for (const plugin of plugins) {
-            if (plugin.onSchemaMismatch && (await plugin.onSchemaMismatch(mismatch, driver))) {
+            if (plugin.onSchemaMismatch && (await plugin.onSchemaMismatch(mismatch, shared))) {
               kept = true;
               break;
             }
@@ -318,8 +372,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     // Kept while it may hold work left by an older schema, so that work is still finished or dropped.
     this.onDeleteTable = defers || existing.some((row) => row.name === ON_DELETE_TABLE_NAME);
     if (defers) statements.push(onDeleteCreateStatement());
-    await driver.execute(statements, { transaction: true });
+    await this.exec(driver, 'open', statements, { transaction: true });
     this.sqlDriver = driver;
+    this.sharedDriver = shared;
     if (driver.shared) this.host.shared = true;
     defs.forEach((def) => this.collections.set(def.name, new Collection(this.host, def)));
     this.collections.forEach((collection) => collection.linkRelations((name) => this.collections.get(name)));
@@ -348,9 +403,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
           { sql: `DELETE FROM ${META_TABLE} WHERE name = ?`, params: [name] },
         ],
       }));
-    for (const plugin of plugins) await plugin.onOpen?.({ driver, tables: defs, removed, stats: this.stats });
+    for (const plugin of plugins) await plugin.onOpen?.({ driver: shared, tables: defs, removed, stats: this.stats });
     if (this.compactSettings) {
-      const [[mode]] = await driver.execute([{ sql: 'PRAGMA auto_vacuum' }]);
+      const [[mode]] = await this.exec(driver, 'open', [{ sql: 'PRAGMA auto_vacuum' }]);
       if (Number(Object.values(mode || {})[0]) === 2) {
         this.autoCompact = this.compactSettings;
       } else {
@@ -539,7 +594,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     const run = (async () => {
       await this.freePages(options, () => this.stopping);
       // Only meaningful in WAL mode; other journal modes answer without doing anything.
-      await this.driver.execute([{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
+      await this.run('compact', [{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
     })();
     this.compactRun = run;
     try {
@@ -555,7 +610,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
    */
   private async freePages(options: CompactOptions, stop: () => boolean): Promise<number> {
     const pragma = async (name: string) =>
-      Number(Object.values((await this.driver.execute([{ sql: `PRAGMA ${name}` }]))[0][0] || {})[0]) || 0;
+      Number(Object.values((await this.run('compact', [{ sql: `PRAGMA ${name}` }]))[0][0] || {})[0]) || 0;
     const pageSize = await pragma('page_size');
     const keep = Math.floor((options.keepFreeBytes ?? 0) / pageSize);
     const step = options.stepBytes === undefined ? Infinity : Math.max(1, Math.floor(options.stepBytes / pageSize));
@@ -563,7 +618,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     let free = await pragma('freelist_count');
     while (free > keep && !stop()) {
       // incremental_vacuum(0) would free the whole list, so the count is always at least 1.
-      await this.driver.execute([{ sql: `PRAGMA incremental_vacuum(${Math.min(step, free - keep)})` }]);
+      await this.run('compact', [{ sql: `PRAGMA incremental_vacuum(${Math.min(step, free - keep)})` }]);
       steps++;
       this.stats.compactSteps++;
       if (step !== Infinity) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -666,7 +721,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         do {
           this.onDeleteAgain = false;
           while (!this.stopping) {
-            const [row] = await this.read(nextOnDeleteJobStatement());
+            const [row] = await this.read(nextOnDeleteJobStatement(), 'onDelete');
             if (!row) break;
             const job: OnDeleteJob = {
               id: Number(row.id),
@@ -677,7 +732,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
             const child = this.collections.get(job.child);
             if (child) await child.runOnDeleteJob(job, size);
             else
-              await this.driver.execute([
+              await this.run('onDelete', [
                 { sql: `DELETE FROM ${quoteIdent(ON_DELETE_TABLE_NAME)} WHERE id = ?`, params: [job.id] },
               ]);
             await new Promise((resolve) => setTimeout(resolve, 0));
@@ -719,14 +774,14 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     this.compactRun = (async () => {
       let interrupted = false;
       try {
-        const [[row]] = await this.driver.execute([
+        const [[row]] = await this.run('compact', [
           { sql: 'SELECT freelist_count * page_size AS free FROM pragma_freelist_count, pragma_page_size' },
         ]);
         if (Number(row?.free) < settings.minFreeBytes) return;
         const steps = await this.freePages(settings, () => this.stopping || !!this.onDeleteRun);
         interrupted = !!this.onDeleteRun;
         // Only meaningful in WAL mode; other journal modes answer without doing anything.
-        if (steps) await this.driver.execute([{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
+        if (steps) await this.run('compact', [{ sql: 'PRAGMA wal_checkpoint(TRUNCATE)' }]).catch(() => undefined);
       } catch (err) {
         if (!this.stopping) console.warn('[SQLive] autoCompact failed; trying again after the next write', err);
       } finally {
@@ -738,9 +793,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     })();
   }
 
-  private async read(statement: SqlStatement): Promise<SqlRow[]> {
+  private async read(statement: SqlStatement, source: StatementSource = 'read'): Promise<SqlRow[]> {
     const started = performance.now();
-    const [rows] = await this.driver.execute([statement]);
+    const [rows] = await this.run(source, [statement]);
     this.stats.reads++;
     this.stats.readTotalMs += performance.now() - started;
     return rows;
@@ -816,7 +871,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     const statements = new Map<WriteOp, SqlStatement[]>();
     const prepared = units.flatMap((unit) => unit.ops.filter((op) => op.prepare));
     const reads = prepared.flatMap((op) => op.prepare!.reads);
-    const rows = reads.length ? await this.driver.execute(reads) : [];
+    const rows = reads.length ? await this.run('write', reads) : [];
     let offset = 0;
     const failed = new Set<Unit>();
     for (const unit of units) {
@@ -853,7 +908,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
         const writes = units.flatMap((unit) => unit.ops.flatMap((op) => (op.request ? [op.request] : [])));
         this.beforeCommit.forEach((hook) => hook(writes));
       }
-      results = statements.length ? await this.driver.execute(statements, { transaction: true }) : [];
+      results = statements.length ? await this.run('write', statements, { transaction: true }) : [];
     } catch (err) {
       if (units.length === 1) {
         units[0].reject(err);
@@ -941,6 +996,19 @@ const checkCascades = (collections: Collection<any, any>[]) => {
   };
   collections.forEach((collection) => visit(collection, []));
 };
+
+/**
+ * The driver with `execute` replaced, everything else its own: a driver's methods and getters run
+ * on the driver itself, so private fields still work.
+ */
+const watchDriver = (driver: SqlDriver, execute: SqlDriver['execute']): SqlDriver =>
+  new Proxy(driver, {
+    get(target, key) {
+      if (key === 'execute') return execute;
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 
 /** Opens a database: connects the driver and creates or updates the tables of every collection. */
 export async function createDatabase<C extends Record<string, CollectionSchema>>(
