@@ -1,5 +1,6 @@
 import type { CollectionSchema, FieldDef } from './schema';
-import { hashedText, indexedValue, SEARCH_TEXT_VERSION, textsHash } from './search';
+import { hashedText, indexedValue, resolveCleanup, SEARCH_TEXT_VERSION, textsHash } from './search';
+import type { ResolvedCleanup, SearchCleanup } from './search';
 import type { SearchNormalize, SearchSync } from './search';
 import { SqliveError, SqliveQueryError } from './types';
 import type { SqlRow, SqlStatement, SqlValue } from './types';
@@ -57,6 +58,8 @@ export type SearchFieldDef = {
   substring: boolean;
   digits: boolean;
   normalize: SearchNormalize;
+  /** What the index leaves out of the text, see `SearchFieldOptions.cleanup`. */
+  cleanup?: ResolvedCleanup;
   /**
    * Column of the word table, when `words`. With `searchSync: 'column'` the main table has a
    * column of that name too, holding the text the word table reads.
@@ -118,6 +121,8 @@ export type StoredLayout = {
     text?: number;
     /** Absent for `fold`, the only kind there was before. */
     normalize?: SearchNormalize;
+    /** Absent without cleanup, as before it existed. */
+    cleanup?: SearchCleanup;
   }[];
   /** Absent for `column`, the only sync there was before. */
   searchSync?: SearchSync;
@@ -498,6 +503,11 @@ export class TableDef {
             `search ${path}: searchSync 'sql' cannot fold text (JavaScript does): use normalize 'accents' or 'none'`
           );
         }
+        const cleanup = resolveCleanup(options.cleanup);
+        if (cleanup && digits) fail(`search ${path}: cleanup is for text, not with digits`);
+        if (cleanup && sync === 'sql') fail(`search ${path}: searchSync 'sql' cannot clean text (JavaScript does)`);
+        if (cleanup && !(cleanup.maxWordLength >= 0 && cleanup.maxLength >= 0))
+          fail(`search ${path}: cleanup lengths must be 0 or more`);
         const weight = options.weight ?? 1;
         if (!(weight > 0)) fail(`search ${path}: weight must be a positive number`);
         const { segments, def } = scalarAt(path, 'search field', true);
@@ -518,6 +528,7 @@ export class TableDef {
           digits,
           normalize,
         };
+        if (cleanup) field.cleanup = cleanup;
         if (field.words) field.wordColumn = wordColumnOf(path);
         if (field.substring) field.substringColumn = substringColumnOf(path);
         const read = (doc: any) => getPath(doc, segments);
@@ -621,13 +632,15 @@ export class TableDef {
     };
     // Weights are not stored: they only change how results are ranked.
     if (this.search) {
-      layout.search = this.search.fields.map(({ path, words, substring, digits, normalize }) => ({
+      layout.search = this.search.fields.map(({ path, words, substring, digits, normalize, cleanup }) => ({
         path,
         words,
         substring,
         digits,
         text: SEARCH_TEXT_VERSION,
         ...(normalize === 'fold' ? {} : { normalize }),
+        // What the index holds changes with it: a change rewrites the collection
+        ...(cleanup ? { cleanup } : {}),
       }));
       if (this.search.sync !== 'column') layout.searchSync = this.search.sync;
     }

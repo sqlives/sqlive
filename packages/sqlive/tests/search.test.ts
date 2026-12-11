@@ -941,6 +941,158 @@ describe('search and schema changes', () => {
   });
 });
 
+describe('search cleanup', () => {
+  const notesClean = (cleanup: any, sync: SearchSync = 'js', match: 'words' | 'both' = 'both') =>
+    defineCollection({
+      fields: { id: t.int(), text: t.string() },
+      primaryKey: 'id',
+      search: { text: { match, cleanup } },
+      searchSync: sync,
+    });
+  const open = async (cleanup: any = true, sync: SearchSync = 'js', driver: SqlDriver = new NodeSqliteDriver()) => {
+    const db = await createDatabase({ driver, collections: { notes: notesClean(cleanup, sync) } });
+    return { driver, notes: db.collection('notes') };
+  };
+  /** Every term of a word table, from FTS5's own vocabulary. */
+  const terms = async (driver: SqlDriver, table: string) => {
+    await driver.execute([
+      { sql: `CREATE VIRTUAL TABLE IF NOT EXISTS temp.v USING fts5vocab(main, "${table}", 'row')` },
+    ]);
+    const [rows] = await driver.execute([{ sql: 'SELECT term FROM temp.v ORDER BY term' }]);
+    return rows.map((row) => String(row.term));
+  };
+  const HASH = 'a3f9c2e8b7d14f6a9e0c5b2d8f1a7e3c9b4d6f2a';
+
+  it('indexes a link as its host, and drops long words and held-down letters', async () => {
+    const { driver, notes } = await open();
+    await notes.upsert({ id: 1, text: `Xem https://www.shop.example.com/p/8f3a?ref=zalo nhé, đẹpppppp ${HASH}` });
+    const indexed = await terms(driver, 'notes___sqw');
+    expect(indexed).toEqual(['com', 'depp', 'example', 'nhe', 'shop', 'xem']);
+    // The document keeps its text
+    expect((await notes.get(1))?.text).toContain(HASH);
+  });
+
+  it('finds a cleaned text by a pasted link, its host, or a held-down letter', async () => {
+    const { notes } = await open();
+    await notes.bulkUpsert([
+      { id: 1, text: 'Xem https://www.shop.example.com/p/8f3a?ref=zalo nhé' },
+      { id: 2, text: 'đẹpppppp quá' },
+      { id: 3, text: 'đẹp quá' },
+      { id: 4, text: `mã ${HASH}` },
+    ]);
+    expect(keys(await notes.search('https://shop.example.com/p/other?x=1'))).toEqual([1]);
+    expect(keys(await notes.search('shop.example'))).toEqual([1]);
+    expect(keys(await notes.search('example.com'))).toEqual([1]);
+    // Without its scheme, a path is words: the ones of the link are not in the index
+    expect(keys(await notes.search('xem shop.example.com/p/8f3a'))).toEqual([]);
+    // Two letters or more of a held-down one find it, and only it
+    expect(keys(await notes.search('đẹpppppppppp')).sort()).toEqual([2]);
+    expect(keys(await notes.search('depp quá'))).toEqual([2]);
+    expect(keys(await notes.search('đẹp')).sort()).toEqual([2, 3]);
+    // A hash is not in the index: alone it finds nothing, beside a word it is not asked for
+    expect(keys(await notes.search(HASH))).toEqual([]);
+    expect(keys(await notes.search(`mã ${HASH}`))).toEqual([4]);
+  });
+
+  it('cleans a link inside a message, and only one with a scheme', async () => {
+    const { notes } = await open();
+    await notes.bulkUpsert([
+      { id: 1, text: 'Chị xem mẫu này nhé https://shop.example.com/products/ao-123?ref=zalo rồi báo em' },
+      { id: 2, text: 'đâyhttps://x.com/p/1 nè' },
+      { id: 3, text: 'Giao về TP.HCM/Hà Nội được không' },
+      { id: 4, text: 'fb.com/ngoc.han.bds.5555 inbox em' },
+      { id: 5, text: 'xem tại www.abc-shop.vn/sp/99 nha' },
+    ]);
+    // The words around a link, its host, the link pasted again
+    expect(keys(await notes.search('xem mẫu rồi báo'))).toEqual([1]);
+    expect(keys(await notes.search('nhé shop.example.com rồi'))).toEqual([1]);
+    expect(keys(await notes.search('ao-123'))).toEqual([]);
+    // A scheme right after a word: the word stays whole
+    expect(keys(await notes.search('đây'))).toEqual([2]);
+    // Without a scheme, nothing is a link: all of it stays words
+    expect(keys(await notes.search('hà nội'))).toEqual([3]);
+    expect(keys(await notes.search('ngoc.han.bds'))).toEqual([4]);
+    expect(keys(await notes.search('sp 99'))).toEqual([5]);
+  });
+
+  it('cleans the substring index and its query the same way', async () => {
+    const { notes } = await open();
+    await notes.bulkUpsert([
+      { id: 1, text: 'hàng vềeeeee rồi' },
+      { id: 2, text: 'link https://www.abc-shop.vn/sp/123456' },
+    ]);
+    expect(keys(await notes.search('ngvềeeeeeeee'))).toEqual([1]);
+    expect(keys(await notes.search('ngvee'))).toEqual([1]);
+    expect(keys(await notes.search('bc-shop'))).toEqual([2]);
+    expect(keys(await notes.search('3456'))).toEqual([]);
+  });
+
+  it('keeps spaceless text, which is one long word, and cuts at maxLength', async () => {
+    const { driver, notes } = await open({ maxLength: 20, maxWordLength: 8 });
+    const thai = 'สวัสดีครับยินดีต้อนรับ';
+    await notes.upsert({ id: 1, text: thai });
+    await notes.upsert({ id: 2, text: 'xin chào bạn nhé. Phần sau không được index' });
+    expect(keys(await notes.search('ยินดี'))).toEqual([1]);
+    expect(keys(await notes.search('bạn'))).toEqual([2]);
+    expect(keys(await notes.search('index'))).toEqual([]);
+    expect((await terms(driver, 'notes___sqw')).includes('index')).toBe(false);
+  });
+
+  it.each(['js', 'hash', 'column'] as const)('%s: cleans the same with every JavaScript sync', async (sync) => {
+    const { notes } = await open(true, sync);
+    await notes.upsert({ id: 1, text: 'Xem https://shop.example.com/p/8f3a nhé' });
+    expect(keys(await notes.search('https://shop.example.com/p/9'))).toEqual([1]);
+    expect(keys(await notes.search('8f3a'))).toEqual([]);
+  });
+
+  it('options turn each part off', async () => {
+    const { notes } = await open({ links: false, repeats: false, maxWordLength: 0 });
+    await notes.upsert({ id: 1, text: `https://shop.example.com/p/8f3a đẹpppp ${HASH}` });
+    expect(keys(await notes.search('8f3a'))).toEqual([1]);
+    expect(keys(await notes.search('đẹpppp'))).toEqual([1]);
+    expect(keys(await notes.search(HASH))).toEqual([1]);
+  });
+
+  it('highlights what a cleaned field matched', async () => {
+    const { notes } = await open();
+    await notes.upsert({ id: 1, text: 'đẹpppppp quá https://shop.example.com/p/8f3a' });
+    const [hit] = await notes.search('đẹppp https://shop.example.com/p/1');
+    const text = hit.doc.text;
+    expect(highlight(text, hit.ranges.text)).toBe(
+      '<mark>đẹpppppp</mark> quá https://<mark>shop</mark>.<mark>example</mark>.<mark>com</mark>/p/8f3a'
+    );
+  });
+
+  it('refuses cleanup with digits or searchSync sql, and negative lengths', async () => {
+    const make = (options: any, searchSync: SearchSync = 'js') =>
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: {
+          bad: defineCollection({
+            fields: { id: t.int(), text: t.string() },
+            primaryKey: 'id',
+            search: { text: options },
+            searchSync,
+          }),
+        },
+      });
+    await expect(make({ digits: true, cleanup: true })).rejects.toThrow(/cleanup is for text/);
+    await expect(make({ normalize: 'none', cleanup: true }, 'sql')).rejects.toThrow(/cannot clean text/);
+    await expect(make({ cleanup: { maxWordLength: -1 } })).rejects.toThrow(/0 or more/);
+  });
+
+  it('a change of cleanup reindexes the collection', async () => {
+    const driver = new NodeSqliteDriver();
+    const first = await createDatabase({ driver, collections: { notes: notesClean(false) } });
+    await first.collection('notes').upsert({ id: 1, text: 'https://shop.example.com/p/8f3a' });
+    expect(keys(await first.collection('notes').search('8f3a'))).toEqual([1]);
+    const second = await createDatabase({ driver, collections: { notes: notesClean(true) }, plugins: [migration()] });
+    expect(await second.collection('notes').count()).toBe(1);
+    expect(keys(await second.collection('notes').search('8f3a'))).toEqual([]);
+    expect(keys(await second.collection('notes').search('shop'))).toEqual([1]);
+  });
+});
+
 describe('highlight and snippet', () => {
   it('escapes text but not the marks', () => {
     const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');

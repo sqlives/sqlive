@@ -34,6 +34,7 @@ export type { Explanation } from './explain';
 export { fold, highlight, snippet } from './search';
 export type {
   HighlightOptions,
+  SearchCleanup,
   SearchField,
   SearchFieldOptions,
   SearchMatch,

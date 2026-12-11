@@ -67,6 +67,116 @@ export type SearchFieldOptions = {
   digits?: boolean;
   /** Default `fold`. See {@link SearchNormalize}. */
   normalize?: SearchNormalize;
+  /**
+   * Leaves out of the index what nobody searches for but makes it grow: the path of a link, words
+   * longer than anyone types, a letter held down. Off by default. `true` for the defaults of
+   * {@link SearchCleanup}. Not with `digits`, nor with `searchSync: 'sql'` (JavaScript cleans).
+   */
+  cleanup?: boolean | SearchCleanup;
+};
+
+/**
+ * What `cleanup` leaves out of a field's index. Every distinct word is an entry of the index, and
+ * in chat text most of them come from links, ids and codes that appear once: words of a language
+ * are few and come back again and again. The document keeps its text; only the index skips it.
+ */
+export type SearchCleanup = {
+  /** A link is indexed as its host: `https://shop.example.com/p/8f3a?ref=x` as `shop.example.com`. Default true. */
+  links?: boolean;
+  /** Words longer than this are left out: hashes, tokens, base64. 0 keeps them all. Default 32. */
+  maxWordLength?: number;
+  /**
+   * A letter repeated three times or more counts as two: `soooo` as `soo`. A query is folded the
+   * same way, so `soooooo` still finds it. Default true.
+   */
+  repeats?: boolean;
+  /** Only the first this many characters of the text are indexed. 0 for all of it (the default). */
+  maxLength?: number;
+};
+
+/** A field's cleanup with its defaults, or undefined when it has none. */
+export type ResolvedCleanup = Required<SearchCleanup>;
+
+export const resolveCleanup = (given: boolean | SearchCleanup | undefined): ResolvedCleanup | undefined => {
+  if (!given) return undefined;
+  const options = given === true ? {} : given;
+  return {
+    links: options.links ?? true,
+    maxWordLength: options.maxWordLength ?? 32,
+    repeats: options.repeats ?? true,
+    maxLength: options.maxLength ?? 0,
+  };
+};
+
+/**
+ * A link: `http://` or `https://`, its host (the group), then the rest up to a space. Only with a
+ * scheme: a link without one is typed by hand, and has seldom more than a host, which stays words.
+ * Anywhere, even right after a word (`đâyhttps://…`).
+ */
+const LINK = /https?:\/\/([^\s/?#<>"']+)[^\s<>"']*/gi;
+const LINK_PREFIX = /^https?:\/\//i;
+const REPEATED_LETTER = /(\p{L}\p{M}*)\1{2,}/gu;
+const LONG_WORD = /[\p{L}\p{N}\p{M}]+/gu;
+/** The host a link is indexed as, without `www.`. */
+const hostOf = (host: string): string => host.replace(/^www\./i, '');
+/** Too long to be typed: a word of spaceless text is a whole sentence, and is never too long. */
+const tooLong = (word: string, cleanup: ResolvedCleanup): boolean =>
+  cleanup.maxWordLength > 0 && word.length > cleanup.maxWordLength && !hasSpaceless(word);
+
+/** `soooo` as `soo`: what `repeats` indexes, and how every typed word is looked up. */
+export const collapseRepeats = (text: string): string => text.replace(REPEATED_LETTER, '$1$1');
+
+/** A text as a field with `cleanup` indexes it, before it is normalised. */
+/** A run of text without a space longer than `max`: no word can be longer than that. */
+const hasLongRun = (text: string, max: number): boolean => {
+  let run = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) <= 0x20) run = 0;
+    else if (++run > max) return true;
+  }
+  return false;
+};
+/** Has a letter three times in a row, without the backreference: most text has none. */
+const hasRepeats = (text: string): boolean => {
+  for (let i = 2; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === text.charCodeAt(i - 1) && c === text.charCodeAt(i - 2) && c > 0x40)
+      return REPEATED_LETTER_TEST.test(text);
+  }
+  // A letter with marks repeated (NFD text) is not caught above
+  return /\p{M}/u.test(text) && REPEATED_LETTER_TEST.test(text);
+};
+const REPEATED_LETTER_TEST = /(\p{L}\p{M}*)\1{2,}/u;
+
+/**
+ * Texts cleaned lately, per cleanup: a batch indexes each text in its word and its substring table,
+ * and may do all of one table before the other.
+ */
+const cleaned = new WeakMap<ResolvedCleanup, Map<string, string>>();
+const CLEANED_KEPT = 1024;
+
+export const cleanText = (text: string, cleanup: ResolvedCleanup): string => {
+  let cache = cleaned.get(cleanup);
+  const known = cache?.get(text);
+  if (known !== undefined) return known;
+  let out = text;
+  if (cleanup.maxLength > 0 && out.length > cleanup.maxLength) {
+    out = out.slice(0, cleanup.maxLength);
+    // Not half a surrogate pair
+    if (/[\ud800-\udbff]$/.test(out)) out = out.slice(0, -1);
+  }
+  // Every link has a dot or a scheme's slashes
+  if (cleanup.links && out.includes('://')) {
+    out = out.replace(LINK, (_, host: string) => ` ${hostOf(host)} `);
+  }
+  if (cleanup.repeats && hasRepeats(out)) out = collapseRepeats(out);
+  if (cleanup.maxWordLength > 0 && hasLongRun(out, cleanup.maxWordLength)) {
+    out = out.replace(LONG_WORD, (word) => (tooLong(word, cleanup) ? ' ' : word));
+  }
+  if (!cache) cleaned.set(cleanup, (cache = new Map()));
+  else if (cache.size >= CLEANED_KEPT) cache.clear();
+  cache.set(text, out);
+  return out;
 };
 
 /** A searchable field: its weight, or its options. */
@@ -297,9 +407,13 @@ const withoutDStroke = (text: string): string =>
  */
 export const indexedValue = (
   value: unknown,
-  field: { digits: boolean; normalize: SearchNormalize },
+  field: { digits: boolean; normalize: SearchNormalize; cleanup?: ResolvedCleanup },
   table: 'words' | 'substring'
 ): string | null => {
+  if (field.cleanup && !Array.isArray(value)) {
+    const text = textOf(value);
+    value = text === undefined ? undefined : cleanText(text, field.cleanup);
+  }
   if (Array.isArray(value)) {
     const items: string[] = [];
     for (const item of value) {
@@ -361,11 +475,33 @@ export type ParsedQuery = {
   text: string;
   /** The digits of the query, for `digits` substring fields. */
   digits: string;
+  /** The query as typed, for fields with `cleanup`, which clean it as they clean their text. */
+  raw: string;
+  /** For each typed word, whether it is part of a link but not of its host: `cleanup` drops it. */
+  inLink: boolean[];
+};
+
+/** Which words of `lower` are part of a link but not of its host, as {@link cleanText} drops them. */
+const linkWords = (lower: string, words: RegExpMatchArray[]): boolean[] => {
+  const dropped: [number, number, number, number][] = [];
+  for (const found of lower.matchAll(LINK)) {
+    const start = found.index as number;
+    const host = found[1];
+    const prefix = (found[0].match(LINK_PREFIX) as RegExpMatchArray)[0].length;
+    const hostStart = start + prefix + (host.length - hostOf(host).length);
+    dropped.push([start, start + found[0].length, hostStart, start + prefix + host.length]);
+  }
+  return words.map((word) => {
+    const at = word.index as number;
+    const end = at + word[0].length;
+    return dropped.some(([from, to, host, hostEnd]) => at < to && end > from && !(at >= host && end <= hostEnd));
+  });
 };
 
 export const parseQuery = (text: string): ParsedQuery => {
   const lower = text.toLowerCase();
-  const plain = lower.match(WORD) || [];
+  const found = [...lower.matchAll(WORD)];
+  const plain = found.map((word) => word[0]);
   // Word by word, so `typed[i]` and `plain[i]` are the same typed word.
   const foldedWords = plain.map((word) => fold(word));
   const typed = foldedWords.map((word) => (word ? queryWords(word) : []));
@@ -378,18 +514,37 @@ export const parseQuery = (text: string): ParsedQuery => {
     substring: folded.replace(NOT_WORD_ALL, ''),
     text: lower.trim().replace(/\s+/g, ' '),
     digits: digitsOf(text),
+    raw: text,
+    inLink: linkWords(lower, found),
   };
 };
 
 /** The columns of one FTS5 table that compare a query the same way. */
-export type ColumnGroup = { columns: string[]; normalize: SearchNormalize };
+export type ColumnGroup = { columns: string[]; normalize: SearchNormalize; cleanup?: ResolvedCleanup };
 
-/** What a typed word is looked up by in a group: words that must each start a word of it. */
-const termsOf = (query: ParsedQuery, normalize: SearchNormalize, i: number): string[] => {
-  if (normalize === 'fold') return query.typed[i] || [];
-  const word = query.plain[i];
+/**
+ * What a typed word is looked up by in a group: words that must each start a word of it. Null when
+ * the group's `cleanup` leaves such a word out of its index, so that it cannot be looked up there.
+ */
+const termsOf = (
+  query: ParsedQuery,
+  group: { normalize: SearchNormalize; cleanup?: ResolvedCleanup },
+  i: number
+): string[] | null => {
+  let word = query.plain[i];
+  const { cleanup, normalize } = group;
+  if (cleanup) {
+    if (cleanup.links && query.inLink[i]) return null;
+    if (cleanup.repeats) word = collapseRepeats(word);
+    if (tooLong(word, cleanup)) return null;
+    if (normalize === 'fold') return queryWords(fold(word));
+  } else if (normalize === 'fold') return query.typed[i] || [];
   return normalize === 'accents' ? [withoutDStroke(word)] : [word];
 };
+
+/** The words a query is looked up by in fields compared this way, the ones `cleanup` drops left out. */
+const termsFor = (query: ParsedQuery, group: { normalize: SearchNormalize; cleanup?: ResolvedCleanup }): string[] =>
+  query.plain.flatMap((_, i) => termsOf(query, group, i) ?? []);
 
 /** An FTS5 string: double quotes doubled. */
 const ftsString = (text: string): string => `"${text.replace(/"/g, '""')}"`;
@@ -402,16 +557,26 @@ const columnFilter = (columns: string[]): string => `{${columns.map(ftsString).j
 export const wordsQuery = (groups: ColumnGroup[], query: ParsedQuery): string | undefined => {
   const used = groups.filter((group) => group.columns.length);
   if (!used.length || !query.plain.length) return undefined;
-  const words: string[] = [];
-  for (let i = 0; i < query.plain.length; i++) {
-    const alternatives = used.flatMap((group) => {
-      const terms = termsOf(query, group.normalize, i);
-      return terms.length
-        ? [`${columnFilter(group.columns)} : (${terms.map((t) => `${ftsString(t)}*`).join(' AND ')})`]
-        : [];
-    });
-    if (alternatives.length) words.push(`(${alternatives.join(' OR ')})`);
-  }
+  // A word some group's `cleanup` drops cannot be checked there, so it is not asked for at all: a
+  // pasted link is looked up by its host. Unless every word is: then each is looked for where it
+  // can be, and a hash alone finds no cleaned text.
+  const build = (strict: boolean): string[] => {
+    const words: string[] = [];
+    for (let i = 0; i < query.plain.length; i++) {
+      const terms = used.map((group) => termsOf(query, group, i));
+      if (!strict && terms.includes(null)) continue;
+      const alternatives = used.flatMap((group, g) => {
+        const these = terms[g];
+        return these?.length
+          ? [`${columnFilter(group.columns)} : (${these.map((t) => `${ftsString(t)}*`).join(' AND ')})`]
+          : [];
+      });
+      if (alternatives.length) words.push(`(${alternatives.join(' OR ')})`);
+    }
+    return words;
+  };
+  const loose = build(false);
+  const words = loose.length ? loose : build(true);
   return words.length ? words.join(' AND ') : undefined;
 };
 
@@ -422,8 +587,7 @@ export const wordsQuery = (groups: ColumnGroup[], query: ParsedQuery): string | 
 export const phraseQuery = (groups: ColumnGroup[], query: ParsedQuery): string | undefined => {
   const phrases = groups.flatMap((group) => {
     if (!group.columns.length) return [];
-    const terms =
-      group.normalize === 'fold' ? query.words : query.plain.flatMap((_, i) => termsOf(query, group.normalize, i));
+    const terms = group.normalize === 'fold' && !group.cleanup ? query.words : termsFor(query, group);
     return terms.length < 2 ? [] : [`${columnFilter(group.columns)} : ${ftsString(terms.join(' '))} *`];
   });
   return phrases.length ? phrases.join(' OR ') : undefined;
@@ -435,15 +599,27 @@ export const substringQuery = (columns: string[], text: string): string | undefi
   return `${columnFilter(columns)} : ${ftsString(text)}`;
 };
 
-/** What a substring group is searched by. */
-export const substringText = (query: ParsedQuery, normalize: SearchNormalize, digits: boolean): string =>
-  normalize === 'fold'
+/** What a substring group is searched by. With `cleanup`, the query is cleaned as the text was. */
+export const substringText = (
+  query: ParsedQuery,
+  normalize: SearchNormalize,
+  digits: boolean,
+  cleanup?: ResolvedCleanup
+): string => {
+  if (cleanup) {
+    const cleaned = cleanText(query.raw, cleanup);
+    if (normalize === 'fold') return compact(cleaned);
+    const text = cleaned.toLowerCase().trim().replace(/\s+/g, ' ');
+    return normalize === 'accents' ? withoutDStroke(text) : text;
+  }
+  return normalize === 'fold'
     ? digits
       ? query.digits
       : query.substring
     : normalize === 'accents'
       ? withoutDStroke(query.text)
       : query.text;
+};
 
 const mergeRanges = (ranges: TextRange[]): TextRange[] => {
   if (ranges.length < 2) return ranges;
@@ -459,8 +635,28 @@ const mergeRanges = (ranges: TextRange[]): TextRange[] => {
 
 const toOriginal = (map: Mapped, from: number, to: number): TextRange => [map.start[from], map.end[to - 1]];
 
-/** Words of `text` that a query word starts. */
-const wordRanges = (text: string, words: string[], digits: boolean): TextRange[] => {
+/**
+ * How much of `token` the first `length` characters of its collapsed form cover, with the rest of a
+ * letter held down at the end: `deppppp` for `depp`.
+ */
+const heldPrefix = (token: string, length: number): number => {
+  let covered = 0;
+  let at = 0;
+  let previous = '';
+  let run = 0;
+  for (const ch of token.match(CLUSTER) || []) {
+    const letter = /\p{L}/u.test(ch);
+    if (covered >= length && !(letter && ch === previous)) break;
+    run = ch === previous ? run + 1 : 1;
+    if (!letter || run <= 2) covered += ch.length;
+    previous = ch;
+    at += ch.length;
+  }
+  return at;
+};
+
+/** Words of `text` that a query word starts. With `repeats`, `soooo` is found by `soo` and `sooooo`. */
+const wordRanges = (text: string, words: string[], digits: boolean, repeats = false): TextRange[] => {
   if (!words.length) return [];
   const map = digits ? digitsMapped(text) : foldMapped(text);
   const ranges: TextRange[] = [];
@@ -484,8 +680,13 @@ const wordRanges = (text: string, words: string[], digits: boolean): TextRange[]
   for (const found of map.text.matchAll(WORD)) {
     const token = found[0];
     const at = found.index as number;
+    const collapsed = repeats ? collapseRepeats(token) : token;
     let longest = 0;
-    for (const word of others) if (word.length > longest && token.startsWith(word)) longest = word.length;
+    for (const word of others) {
+      let length = token.startsWith(word) ? word.length : 0;
+      if (repeats && collapsed.startsWith(word)) length = Math.max(length, heldPrefix(token, word.length));
+      if (length > longest) longest = length;
+    }
     if (longest) ranges.push(toOriginal(map, at, at + longest));
   }
   return ranges;
@@ -512,13 +713,14 @@ const lowerMapped = (text: string): Mapped => mapped(text, (ch) => ch.toLowerCas
 const plainRanges = (
   text: string,
   query: ParsedQuery,
-  field: { words: boolean; substring: boolean; normalize: SearchNormalize }
+  field: { words: boolean; substring: boolean; normalize: SearchNormalize; cleanup?: ResolvedCleanup }
 ): TextRange[] => {
   const accents = field.normalize === 'accents';
   const map = accents ? foldMapped(text) : lowerMapped(text);
   const ranges: TextRange[] = [];
-  if (field.words && query.plain.length) {
-    const words = accents ? query.plain.map(fold) : query.plain;
+  const terms = termsFor(query, field);
+  if (field.words && terms.length) {
+    const words = accents ? terms.map(fold) : terms;
     for (const found of map.text.matchAll(WORD)) {
       const token = found[0];
       let longest = 0;
@@ -526,7 +728,8 @@ const plainRanges = (
       if (longest) ranges.push(toOriginal(map, found.index as number, (found.index as number) + longest));
     }
   }
-  const needle = accents ? fold(query.text) : query.text;
+  const typed = field.cleanup ? substringText(query, field.normalize, false, field.cleanup) : query.text;
+  const needle = accents ? fold(typed) : typed;
   if (field.substring && needle.length >= MIN_SUBSTRING) {
     for (let at = map.text.indexOf(needle); at !== -1; at = map.text.indexOf(needle, at + 1)) {
       ranges.push(toOriginal(map, at, at + needle.length));
@@ -539,15 +742,24 @@ const plainRanges = (
 export const matchRanges = (
   text: string,
   query: ParsedQuery,
-  field: { words: boolean; substring: boolean; digits: boolean; normalize?: SearchNormalize }
+  field: { words: boolean; substring: boolean; digits: boolean; normalize?: SearchNormalize; cleanup?: ResolvedCleanup }
 ): TextRange[] => {
   if (field.normalize && field.normalize !== 'fold') {
     return mergeRanges(plainRanges(text, query, { ...field, normalize: field.normalize }));
   }
+  const { cleanup } = field;
   const ranges: TextRange[] = [];
-  if (field.words) ranges.push(...wordRanges(text, field.digits ? query.digitWords : query.words, field.digits));
+  if (field.words) {
+    const words = field.digits
+      ? query.digitWords
+      : cleanup
+        ? termsFor(query, { normalize: 'fold', cleanup })
+        : query.words;
+    ranges.push(...wordRanges(text, words, field.digits, !!cleanup?.repeats));
+  }
   if (field.substring) {
-    ranges.push(...substringRanges(text, field.digits ? query.digits : query.substring, field.digits));
+    const needle = field.digits ? query.digits : substringText(query, 'fold', false, cleanup);
+    ranges.push(...substringRanges(text, needle, field.digits));
   }
   return mergeRanges(ranges);
 };

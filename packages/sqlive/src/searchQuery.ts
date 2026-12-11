@@ -85,12 +85,20 @@ export type CompiledSearch = {
 /** One FTS5 table's matches: its query, and how a match there scores. */
 type MatchPart = { table: string; match: string; score: string; tier: number };
 
-/** Fields of one table, grouped by how they compare a query. */
-const groupsOf = (fields: SearchFieldDef[], column: (f: SearchFieldDef) => string): ColumnGroup[] =>
-  (['fold', 'accents', 'none'] as const).map((normalize) => ({
-    normalize,
-    columns: fields.filter((f) => f.normalize === normalize).map(column),
-  }));
+/** Fields of one table, grouped by how they compare a query: how they normalise, how they clean. */
+const groupsOf = (fields: SearchFieldDef[], column: (f: SearchFieldDef) => string): ColumnGroup[] => {
+  const groups = new Map<string, ColumnGroup>();
+  for (const field of fields) {
+    const key = `${field.normalize} ${JSON.stringify(field.cleanup ?? null)}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { normalize: field.normalize, columns: [], ...(field.cleanup ? { cleanup: field.cleanup } : {}) };
+      groups.set(key, group);
+    }
+    group.columns.push(column(field));
+  }
+  return [...groups.values()];
+};
 
 /** The FTS5 queries a search runs: on the word table, the substring table, or both. */
 const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
@@ -106,20 +114,20 @@ const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
     parts.push({ table: fts, match, score: bm25, tier: 0 });
   }
   const substrings = search.fields.filter((f) => f.substringColumn);
-  // One alternative per way of comparing: folded, digits, accents off, as typed.
-  const kinds = [
-    { normalize: 'fold', digits: false },
-    { normalize: 'fold', digits: true },
-    { normalize: 'accents', digits: false },
-    { normalize: 'none', digits: false },
-  ] as const;
-  const alternatives = kinds
-    .map(({ normalize, digits }) =>
-      substringQuery(
-        substrings.filter((f) => f.normalize === normalize && f.digits === digits).map((f) => f.substringColumn!),
-        substringText(query, normalize, digits)
-      )
-    )
+  // One alternative per way of comparing: folded, digits, accents off, as typed; and per cleanup.
+  const kinds = new Map<string, SearchFieldDef[]>();
+  for (const field of substrings) {
+    const key = `${field.normalize} ${field.digits} ${JSON.stringify(field.cleanup ?? null)}`;
+    kinds.set(key, [...(kinds.get(key) ?? []), field]);
+  }
+  const alternatives = [...kinds.values()]
+    .map((fields) => {
+      const { normalize, digits, cleanup } = fields[0];
+      return substringQuery(
+        fields.map((f) => f.substringColumn!),
+        substringText(query, normalize, digits, cleanup)
+      );
+    })
     .filter((q): q is string => !!q);
   if (search.substringTable && alternatives.length) {
     const fts = quoteIdent(search.substringTable);

@@ -65,6 +65,7 @@ search: {
 | `match`     | `words`, or `substring` with digits | [`words`, `substring` or `both`](#how-a-query-matches)              |
 | `digits`    | `false`                             | Keep only the digits: for phone numbers                             |
 | `normalize` | `fold`                              | [`fold`, `accents` or `none`](#normalize): what is done to the text |
+| `cleanup`   | off                                 | [What the index leaves out](#cleanup): link paths, long words…      |
 
 Next to `search`, the collection's `searchSync` picks [how the index follows the
 documents](#searchsync): `hash` (the default), `js`, `sql` or `column`.
@@ -80,7 +81,7 @@ const comments = defineCollection({
 ```
 
 Changing a weight takes effect at once. Adding a field, removing one, or changing its `match`,
-`digits` or `normalize`, or the collection's `searchSync`, changes how the collection is stored:
+`digits`, `normalize` or `cleanup`, or the collection's `searchSync`, changes how the collection is stored:
 with the [`migration` plugin](./plugins#migration) only the search tables are rebuilt from the
 stored documents (which stay as they are); without it, the collection starts empty. The same
 happens once when a version of SQLive changes how search text is normalised.
@@ -198,6 +199,55 @@ with `accents`).
 The word table of a collection has one tokenizer, and so does its substring table: their fields
 cannot mix `none` and `accents` (opening the database says so). `fold` goes with either. `digits`
 is a kind of `fold`.
+
+### cleanup
+
+Every distinct word of a field is an entry of its index. In chat text the words of the language
+are few and come back again and again; most entries come from what appears once: the path of a
+link, ids, tokens, a letter held down. `cleanup` leaves those out of the index. The document keeps
+its text, and `highlight` and `snippet` mark it as usual.
+
+```ts
+search: {
+  text: {
+    cleanup: true;
+  }
+} // the defaults below
+search: {
+  text: {
+    cleanup: {
+      maxLength: 2000;
+    }
+  }
+} // and only the first 2000 characters
+```
+
+| Option          | Default | What the index gets                                                                            |
+| --------------- | ------- | ---------------------------------------------------------------------------------------------- |
+| `links`         | `true`  | A link as its host: `https://www.shop.example.com/p/8f3a?ref=x` as `shop.example.com`          |
+| `maxWordLength` | `32`    | No word longer than this (hashes, tokens). Text without spaces (Chinese, Thai) is kept. 0: all |
+| `repeats`       | `true`  | A letter three times or more as two: `đẹppppp` as `đẹpp`                                       |
+| `maxLength`     | `0`     | Only the first this many characters. 0: all of it                                              |
+
+A link is `http://` or `https://` and what follows up to a space, anywhere in the text. Without
+the scheme nothing is taken for a link: `shop.vn/p/12` or `TP.HCM/Hà Nội` stay words, as a link
+typed by hand seldom has more than its host.
+
+The query is cleaned the same way, in each field that has `cleanup`:
+
+| Document → query                                       | Found |
+| ------------------------------------------------------ | ----- |
+| `xem https://shop.example.com/p/8f3a` ← the same link  | ✓     |
+| `xem https://shop.example.com/p/8f3a` ← any other path | ✓     |
+| `xem https://shop.example.com/p/8f3a` ← `8f3a`         |       |
+| `đẹppppp` ← `đẹp`, `đẹpp`, `đẹpppppppp`                | ✓     |
+| `đẹp` ← `đẹpppp`                                       |       |
+| `mã <a 40-character hash>` ← `mã <the hash>`           | ✓     |
+| `mã <a 40-character hash>` ← `<the hash>` alone        |       |
+
+A typed word that a cleaned field leaves out is not asked for at all, unless every typed word is.
+Cleaning is done in JavaScript, so not with `searchSync: 'sql'`, and not with `digits`. It costs
+a couple of microseconds per text on write.
 
 ## searchSync
 
