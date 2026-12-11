@@ -9,11 +9,13 @@ import { DataView } from './views/DataView';
 import type { DataState } from './views/DataView';
 import { LogView } from './views/LogView';
 import { QueryView, setQueryText } from './views/QueryView';
+import { SearchView } from './views/SearchView';
 import { SizeView } from './views/SizeView';
 import { StructureView } from './views/StructureView';
 
-type Tab = 'data' | 'query' | 'structure' | 'size' | 'log';
-const TABS: Tab[] = ['data', 'query', 'structure', 'size'];
+type Tab = 'data' | 'search' | 'query' | 'structure' | 'size' | 'log';
+const TABS: Tab[] = ['data', 'search', 'query', 'structure', 'size'];
+const LABELS: Partial<Record<Tab, string>> = { search: 'Full-text search' };
 /** Tabs about the whole database: picking a collection leaves them for Data. */
 const DATABASE_TABS: Tab[] = ['query', 'size', 'log'];
 
@@ -74,7 +76,7 @@ class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {
   }
 }
 
-/** The devtools page: collections on the left, and Data, Query, Structure, Size and Log tabs. */
+/** The devtools page: collections on the left, and Data, Full-text search, Query, Structure, Size and Log tabs. */
 export function Panel({ inspector, heading, status, statsChannel }: PanelProps) {
   const [tab, setTab] = useState<Tab>('data');
   const [current, setCurrent] = useState(() => inspector.collectionList.find((c) => !c.error)?.name);
@@ -89,10 +91,10 @@ export function Panel({ inspector, heading, status, statsChannel }: PanelProps) 
   // The app's calls to its driver, asked for once the Log tab is first shown and kept after.
   const log = useMemo(() => (statsChannel ? new StatementLogStore(statsChannel) : undefined), [statsChannel]);
   useEffect(() => () => log?.stop(), [log]);
-  const tabs = log ? [...TABS, 'log' as const] : TABS;
-
   const list = inspector.collectionList;
   const info = list.find((c) => c.name === current);
+  // Full-text search only for a collection that has some.
+  const tabs = [...TABS, ...(log ? (['log'] as const) : [])].filter((t) => t !== 'search' || !!info?.layout.search);
 
   // Counts of collections not counted yet, or changed since.
   const counted = useRef<Record<string, number>>({});
@@ -144,7 +146,8 @@ export function Panel({ inspector, heading, status, statsChannel }: PanelProps) 
 
   const pick = (name: string) => {
     setCurrent(name);
-    if (DATABASE_TABS.includes(tab)) setTab('data');
+    const picked = inspector.collectionList.find((c) => c.name === name);
+    if (DATABASE_TABS.includes(tab) || (tab === 'search' && !picked?.layout.search)) setTab('data');
   };
 
   const openLog = (source: StatementSource) => {
@@ -186,7 +189,7 @@ export function Panel({ inspector, heading, status, statsChannel }: PanelProps) 
         <div className="sqd-tabs">
           {tabs.map((t) => (
             <button key={t} className={t === tab ? 'sqd-on' : ''} onClick={() => setTab(t)}>
-              {t[0].toUpperCase() + t.slice(1)}
+              {LABELS[t] ?? t[0].toUpperCase() + t.slice(1)}
             </button>
           ))}
         </div>
@@ -207,6 +210,8 @@ export function Panel({ inspector, heading, status, statsChannel }: PanelProps) 
               <SizeView inspector={inspector} />
             ) : !info ? (
               <p className="sqd-note">Pick a collection.</p>
+            ) : tab === 'search' && info.layout.search && !info.error ? (
+              <SearchView key={`${info.name}:${listVersion}`} inspector={inspector} info={info} />
             ) : tab === 'structure' ? (
               <StructureView key={`${info.name}:${listVersion}`} inspector={inspector} info={info} />
             ) : info.error ? (

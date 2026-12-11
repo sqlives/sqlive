@@ -2,6 +2,8 @@ import { Collection } from './collection';
 import type { CollectionHost } from './collection';
 import { META_TABLE_NAME, parseLayout } from './database';
 import type { CollectionSchema, FieldDef, IndexDef } from './schema';
+import { explainSearchText, indexedSearchText, inspectSearch, searchTerms, searchVocabulary } from './searchInspect';
+import type { InspectedSearch, SearchPart, SearchTerm, SearchTermsOptions, SearchVocabulary } from './searchInspect';
 import { measureSize } from './size';
 import type { DatabaseSize } from './size';
 import { quoteIdent, TableDef } from './table';
@@ -63,7 +65,12 @@ export const schemaFromLayout = (layout: StoredLayout): CollectionSchema => {
   for (const field of layout.search || []) {
     if (rootOf(field.path) === field.path) fields[field.path] ??= { kind: 'string' };
     const match = field.words && field.substring ? 'both' : field.words ? 'words' : 'substring';
-    search[field.path] = { match, digits: field.digits, ...(field.normalize ? { normalize: field.normalize } : {}) };
+    search[field.path] = {
+      match,
+      digits: field.digits,
+      ...(field.normalize ? { normalize: field.normalize } : {}),
+      ...(field.cleanup ? { cleanup: field.cleanup } : {}),
+    };
   }
   // An index was declared `virtual` exactly when one of its fields has a generated column: a field
   // any other index stores is stored, so its column says nothing about this index.
@@ -203,6 +210,31 @@ export class Inspector {
   /** `db.size()`, with every recorded collection. */
   size(options: { collections?: boolean } = {}): Promise<DatabaseSize> {
     return measureSize(this.driver, options.collections ? this.list.map((c) => c.name) : undefined);
+  }
+
+  /** A collection's search: its fields, and for each FTS5 table its documents, segments and size. */
+  search(name: string): Promise<InspectedSearch> {
+    return inspectSearch(this.driver, this.collection(name).def);
+  }
+
+  /** How big a search table's dictionary is, and what its terms are made of. Reads all of it. */
+  searchVocabulary(name: string, kind: 'words' | 'substring'): Promise<SearchVocabulary> {
+    return searchVocabulary(this.driver, this.collection(name).def, kind);
+  }
+
+  /** A page of a search table's dictionary: each term with its documents and occurrences. */
+  searchTerms(name: string, kind: 'words' | 'substring', options?: SearchTermsOptions): Promise<SearchTerm[]> {
+    return searchTerms(this.driver, this.collection(name).def, kind, options);
+  }
+
+  /** The FTS5 queries a search for `text` runs, with the documents each matches on its own. */
+  explainSearch(name: string, text: string): Promise<SearchPart[]> {
+    return explainSearchText(this.driver, this.collection(name).def, text);
+  }
+
+  /** What a search field's tables would hold for `text`: cleaned and normalised as it is indexed. */
+  indexedText(name: string, path: string, text: string): { words: string | null; substring: string | null } {
+    return indexedSearchText(this.collection(name).def, path, text);
   }
 
   /** Tables, indexes, triggers and views, as SQLite lists them. */

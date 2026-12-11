@@ -6,3 +6,13 @@ export { devtools, statsChannelName } from './devtools';
 export type { DevtoolsOptions, LoggedStatement, QueryReport, StatementLogEntry, StatsMessage } from './devtools';
 export { inspect, Inspector, schemaFromLayout } from '../inspect';
 export type { InspectedCollection, SqlResult, SqliteObject } from '../inspect';
+export type {
+  InspectedSearch,
+  InspectedSearchField,
+  InspectedSearchTable,
+  SearchPart,
+  SearchTerm,
+  SearchTermKind,
+  SearchTermsOptions,
+  SearchVocabulary,
+} from '../searchInspect';

@@ -83,7 +83,7 @@ export type CompiledSearch = {
 };
 
 /** One FTS5 table's matches: its query, and how a match there scores. */
-type MatchPart = { table: string; match: string; score: string; tier: number };
+export type MatchPart = { table: string; match: string; score: string; tier: number };
 
 /** Fields of one table, grouped by how they compare a query: how they normalise, how they clean. */
 const groupsOf = (fields: SearchFieldDef[], column: (f: SearchFieldDef) => string): ColumnGroup[] => {
@@ -140,6 +140,9 @@ const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
   }
   return parts;
 };
+
+/** The FTS5 queries a search for `text` runs, best tier first: for the devtools' Search tab. */
+export const searchParts = (search: SearchDef, text: string): MatchPart[] => matchParts(search, parseQuery(text));
 
 /**
  * One statement for a search: the FTS5 matches, joined to the collection's rows, filtered by the

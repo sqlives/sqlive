@@ -46,11 +46,11 @@ const task = (id: number) => ({
   project_id: id % 3,
   archived: id % 4 === 0,
   updated_at: 1000 + ((id * 37) % 101),
-  title: `Task ${id} ${['Fix login', 'Release notes', 'Đăng nhập lỗi'][id % 3]}`,
+  title: `Task ${id} ${['Fix login', 'Release notes', 'Écran de connexion'][id % 3]}`,
   status: ['open', 'review', 'done'][id % 3],
   priority: id % 5,
   ...(id % 2 ? { phone: `090 ${String(id).padStart(3, '0')} 4567` } : {}),
-  assignee: id % 6 ? { id: id % 6, name: ['', 'Lan', 'Minh', 'Huệ', 'An', 'Bảo'][id % 6] } : null,
+  assignee: id % 6 ? { id: id % 6, name: ['', 'Ana', 'Mia', 'Zoë', 'Leo', 'Noé'][id % 6] } : null,
   labels: Array.from({ length: id % 4 }, (_, i) => ({ id: (id + i) % 7 })),
   watcher_keys: id % 5 ? [`u${id % 5}`] : [],
 });
@@ -120,12 +120,51 @@ describe.each(drivers)('inspect() on %s', (_, makeDriver) => {
 
   it('searches as the app does', async () => {
     const { db, inspector } = await open();
-    for (const text of ['login', 'dang nhap', 'Huệ', 'elea', '0904567']) {
+    for (const text of ['login', 'ecran de', 'Zoë', 'elea', '0904567']) {
       const keys = (hits: { key: unknown }[]) => hits.map((hit) => hit.key);
       expect(keys(await inspector.collection('tasks').search(text, { limit: 20 }))).toEqual(
         keys(await db.collection('tasks').search(text, { limit: 20 }))
       );
     }
+  });
+
+  it('shows a collection search: its fields, tables, dictionary and queries', async () => {
+    const { inspector } = await open();
+    const info = await inspector.search('tasks');
+    expect(info.sync).toBe('hash');
+    expect(info.fields.map((f) => [f.path, f.words, f.substring, f.digits])).toEqual([
+      ['title', true, true, false],
+      ['assignee.name', true, false, false],
+      ['phone', false, true, true],
+    ]);
+    const words = info.tables.find((table) => table.kind === 'words')!;
+    expect(words.name).toBe('tasks___sqw');
+    expect(words.tokenizer).toContain('unicode61');
+    expect(words.documents).toBe(300);
+    expect(words.segments).toBeGreaterThan(0);
+    expect(info.tables.find((table) => table.kind === 'substring')!.tokenizer).toContain('trigram');
+
+    const vocabulary = await inspector.searchVocabulary('tasks', 'words');
+    expect(vocabulary.terms).toBeGreaterThan(300);
+    expect(vocabulary.kinds.reduce((sum, kind) => sum + kind.terms, 0)).toBe(vocabulary.terms);
+    // `task` is in every title; a title's number appears once
+    const [top] = await inspector.searchTerms('tasks', 'words', { order: 'documents', descending: true, limit: 1 });
+    expect(top).toEqual({ term: 'task', documents: 300, count: 300 });
+    // The prefix is folded as the fields fold text
+    expect((await inspector.searchTerms('tasks', 'words', { prefix: 'ÉCRAN' })).map((term) => term.term)).toEqual([
+      'ecran',
+    ]);
+    const digits = await inspector.searchTerms('tasks', 'words', { kind: 'digits', hapax: true, limit: 500 });
+    expect(digits.length).toBeGreaterThan(0);
+    expect(digits.every((term) => /^[0-9]+$/.test(term.term) && term.count === 1)).toBe(true);
+
+    const parts = await inspector.explainSearch('tasks', 'ecran de');
+    expect(parts.map((part) => part.by)).toEqual(['phrase', 'words', 'substring']);
+    expect(parts[0].hits).toBe(100);
+    expect(inspector.indexedText('tasks', 'title', 'Écran de CONNEXION')).toEqual({
+      words: 'ecran de connexion',
+      substring: 'ecrandeconnexion',
+    });
   });
 
   it('refuses writes through collections', async () => {
