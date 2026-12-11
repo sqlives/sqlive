@@ -165,12 +165,12 @@ export const floatingCss = /* css */ `
   display: flex; gap: 8px; align-items: center; padding: 4px 8px; background: var(--fbar);
   border-bottom: 1px solid var(--fline);
 }
-.sqd-float-bar select, .sqd-float-bar button {
+.sqd-float-bar button {
   font: inherit; color: inherit; background: var(--fbg); border: 1px solid var(--fline); border-radius: 6px;
   padding: 2px 8px;
 }
 .sqd-float-bar button { cursor: pointer; font-size: 14px; line-height: 1; padding: 3px 8px; }
-.sqd-float-bar button:hover, .sqd-float-bar select:hover { border-color: var(--faccent); }
+.sqd-float-bar button:hover { border-color: var(--faccent); }
 .sqd-float-grow { flex: 1; }
 .sqd-float-body { position: relative; flex: 1; min-height: 0; }
 .sqd-float-body > .sqd-host { position: absolute; inset: 0; }

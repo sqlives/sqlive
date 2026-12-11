@@ -14,8 +14,12 @@
       import { mount } from './standalone.js';
 
       mount(document.body, {
-        fileName: 'app.sqlite3',
-        worker: () => new Worker('/db.worker.js', { type: 'module' }),
+        databases: [
+          {
+            fileName: 'app.sqlite3',
+            worker: () => new Worker('/db.worker.js', { type: 'module' }),
+          },
+        ],
       });
     </script>
   </body>

@@ -22,7 +22,8 @@ export type Status = { get(): string; subscribe(listener: () => void): () => voi
 
 export type PanelProps = {
   inspector: Inspector;
-  title: string;
+  /** At the top left: the database's name, or the picker between several. */
+  heading: ReactNode;
   status: Status;
   /** Where the app's tabs answer with their counters (`statsChannelName`), when it has tabs. */
   statsChannel?: string;
@@ -74,7 +75,7 @@ class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {
 }
 
 /** The devtools page: collections on the left, and Data, Query, Structure, Size and Log tabs. */
-export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
+export function Panel({ inspector, heading, status, statsChannel }: PanelProps) {
   const [tab, setTab] = useState<Tab>('data');
   const [current, setCurrent] = useState(() => inspector.collectionList.find((c) => !c.error)?.name);
   // Bumped after `inspector.reload()`: the list of collections is read again.
@@ -154,7 +155,7 @@ export function Panel({ inspector, title, status, statsChannel }: PanelProps) {
   return (
     <>
       <div className="sqd-top">
-        <strong>{title}</strong>
+        {heading}
         <span className="sqd-status">{statusText}</span>
         {total && <span className="sqd-status">{total}</span>}
         <span style={{ flex: 1 }} />

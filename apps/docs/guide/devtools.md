@@ -96,8 +96,12 @@ Add a second page next to the app's `index.html`:
 import { mount } from '@sqlive/devtools';
 
 mount(document.body, {
-  fileName: 'app.sqlite3', // as passed to webDriver
-  worker: () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
+  databases: [
+    {
+      fileName: 'app.sqlite3', // as passed to webDriver
+      worker: () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' }),
+    },
+  ],
 });
 ```
 
@@ -115,11 +119,35 @@ The panel is drawn with React, on a page of its own: the app does not need React
 Svelte or vanilla app adds it the same way. With a bundler, the page shares the app's React when
 the versions fit (18 or 19), and brings its own otherwise.
 
+### Several databases
+
+An app with more than one file (its data and a queue, say) lists them all. A picker at the top of
+the devtools shows one at a time; picking another closes the one shown.
+
+```ts
+const worker = () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' });
+mount(document.body, {
+  databases: [
+    { fileName: 'app.sqlite3', worker, title: 'App' },
+    { fileName: 'queue.sqlite3', worker, vfsName: 'queue', title: 'Queue' },
+  ],
+});
+```
+
+| Option      | Default | Does                                                                         |
+| ----------- | ------- | ---------------------------------------------------------------------------- |
+| `databases` |         | The databases, each `{ fileName, worker, vfsName?, title? }` or `{ driver }` |
+| `initial`   | `0`     | The place in `databases` of the one shown first                              |
+| `onSelect`  |         | Called with the place of the database picked, say to keep it for next time   |
+
+It returns `selected`, `inspector` (the shown database's, once open), `select(index)` and
+`unmount()`.
+
 ### In the app's page
 
 `mountFloating` puts a button in a corner of the app's own page instead. It opens the devtools in a
 panel docked to the bottom of the window, over the app, which can be resized by its top edge.
-With several databases, a picker in the panel switches between them. The panel opens a database
+With several databases, the devtools' own picker switches between them. The panel opens a database
 the first time it is shown, and keeps it while hidden.
 
 ```ts
@@ -139,7 +167,7 @@ if (import.meta.env.DEV) {
 
 | Option       | Default            | Does                                                                     |
 | ------------ | ------------------ | ------------------------------------------------------------------------ |
-| `databases`  |                    | What `mount` takes, one per database; the first is shown first           |
+| `databases`  |                    | As `mount` takes them; the first is shown first                          |
 | `position`   | `bottom-right`     | The button's corner, `top-*` or `bottom-*`; the panel docks to that edge |
 | `offset`     | `{ x: 16, y: 16 }` | The button's distance from its corner, to clear another tool's button    |
 | `height`     | 45% of the window  | The panel's height the first time it opens                               |
@@ -159,8 +187,12 @@ the file name and the worker's URL at the bottom of `devtools.html`:
   import { mount } from './standalone.js';
 
   mount(document.body, {
-    fileName: 'app.sqlite3',
-    worker: () => new Worker('/db.worker.js', { type: 'module' }),
+    databases: [
+      {
+        fileName: 'app.sqlite3',
+        worker: () => new Worker('/db.worker.js', { type: 'module' }),
+      },
+    ],
   });
 </script>
 ```
@@ -171,7 +203,7 @@ the file name and the worker's URL at the bottom of `devtools.html`:
 desktop app, a second connection in a worker. The driver is left open on `unmount()`.
 
 ```ts
-const devtools = await mount(element, { driver, title: 'local copy' });
+const devtools = await mount(element, { databases: [{ driver, title: 'local copy' }] });
 await devtools.unmount();
 ```
 

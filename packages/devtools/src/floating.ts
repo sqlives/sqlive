@@ -1,16 +1,13 @@
-import { mount } from './mount';
-import type { Devtools, MountOptions } from './mount';
+import { mount, titleOf } from './mount';
+import type { DatabaseOptions, Devtools } from './mount';
 import { floatingCss } from './styles';
 
 /** The corner the button sits in. The panel docks to the same edge: the bottom or the top. */
 export type FloatingPosition = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
 
-/** A database the panel can show: what `mount` takes. Its `title` (or file name) names it in the picker. */
-export type FloatingDatabase = MountOptions;
-
 export type FloatingOptions = {
-  /** The databases to pick from, the first one shown first. A picker appears when there are several. */
-  databases: FloatingDatabase[];
+  /** What `mount` takes: the databases to pick from, the first one shown first. */
+  databases: DatabaseOptions[];
   /** Default: `bottom-right`. */
   position?: FloatingPosition;
   /** Distance of the button from its corner, in pixels, say to clear another tool's button. Default: 16 each. */
@@ -40,9 +37,6 @@ type Saved = { open?: boolean; height?: number; database?: string };
 
 const MIN_HEIGHT = 120;
 
-const labelOf = (database: FloatingDatabase, index: number) =>
-  database.title || ('fileName' in database ? database.fileName : `Database ${index + 1}`);
-
 // Storage may be missing or throw (a private window, blocked site data): the panel then keeps nothing.
 const load = (key: string | undefined): Saved => {
   if (!key) return {};
@@ -64,7 +58,8 @@ const save = (key: string | undefined, saved: Saved) => {
 /**
  * Shows a button in a corner of the app's page that opens the devtools in a panel docked to the
  * bottom (or top) of the window, over the app, like the devtools of some data libraries. The
- * panel can be resized by its edge, and picks between several databases.
+ * panel can be resized by its edge. With several databases, the picker is `mount`'s, at the top of
+ * the devtools.
  *
  *     if (import.meta.env.DEV) {
  *       const { mountFloating } = await import('@sqlive/devtools');
@@ -73,7 +68,6 @@ const save = (key: string | undefined, saved: Saved) => {
  *
  * The panel opens a database the first time it is shown, joining the app's tabs as `mount` does
  * (the app's own tab included), and keeps it while hidden, so it opens again where it was.
- * Picking another database closes the one shown.
  */
 export function mountFloating(options: FloatingOptions): FloatingDevtools {
   const { databases } = options;
@@ -82,11 +76,12 @@ export function mountFloating(options: FloatingOptions): FloatingDevtools {
   const [edge, side] = (options.position || 'bottom-right').split('-') as ['top' | 'bottom', 'left' | 'right'];
   const key = options.storageKey === false ? undefined : options.storageKey || 'sqlive-devtools';
   const saved = load(key);
-  const labels = databases.map(labelOf);
-  let selected = Math.max(0, labels.indexOf(saved.database ?? ''));
+  // Kept by name, so a list that changes order still opens the same database
+  const titles = databases.map(titleOf);
+  let selected = Math.max(0, titles.indexOf(saved.database ?? ''));
   let height = saved.height || options.height || Math.round(window.innerHeight * 0.45);
   let isOpen = options.open ?? saved.open ?? false;
-  const persist = () => save(key, { open: isOpen, height, database: labels[selected] });
+  const persist = () => save(key, { open: isOpen, height, database: titles[selected] });
 
   const button = document.createElement('button');
   button.type = 'button';
@@ -109,47 +104,31 @@ export function mountFloating(options: FloatingOptions): FloatingDevtools {
   bar.className = 'sqd-float-bar';
   const name = document.createElement('strong');
   name.textContent = 'SQLive';
-  bar.append(name);
-  if (databases.length > 1) {
-    const picker = document.createElement('select');
-    picker.title = 'Database';
-    labels.forEach((label, index) => picker.append(new Option(label, String(index), false, index === selected)));
-    picker.addEventListener('change', () => {
-      selected = Number(picker.value);
-      persist();
-      void show();
-    });
-    bar.append(picker);
-  }
   const spacer = document.createElement('span');
   spacer.className = 'sqd-float-grow';
   const close = document.createElement('button');
   close.type = 'button';
   close.title = 'Close';
   close.textContent = '×';
-  bar.append(spacer, close);
+  bar.append(name, spacer, close);
 
   const body = document.createElement('div');
   body.className = 'sqd-float-body';
   panel.append(handle, bar, body);
 
   let current: Devtools | undefined;
-  // Bumped on every switch: a database that finishes opening after another was picked closes again.
-  let generation = 0;
+  let unmounted = false;
   const show = async () => {
-    const mine = ++generation;
-    const previous = current;
-    current = undefined;
-    await previous?.unmount();
-    if (mine !== generation) return;
-    body.replaceChildren();
-    try {
-      const devtools = await mount(body, databases[selected]);
-      if (mine !== generation) await devtools.unmount();
-      else current = devtools;
-    } catch {
-      // `mount` shows the error in the panel
-    }
+    const devtools = await mount(body, {
+      databases,
+      initial: selected,
+      onSelect(index) {
+        selected = index;
+        persist();
+      },
+    });
+    if (unmounted) await devtools.unmount();
+    else current = devtools;
   };
 
   const setHeight = (next: number) => {
@@ -201,7 +180,7 @@ export function mountFloating(options: FloatingOptions): FloatingDevtools {
       return current;
     },
     async unmount() {
-      generation++;
+      unmounted = true;
       const shown = current;
       current = undefined;
       container.remove();
