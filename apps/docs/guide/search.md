@@ -90,7 +90,7 @@ happens once when a version of SQLive changes how search text is normalised.
 
 The query and the stored text go through the same normalising. With the default,
 [`normalize: 'fold'`](#normalize): lowercase, and the accents of Latin, Greek and Cyrillic letters
-removed (`é`, `ü`, `ñ`, `ç`, `ã`, `ư`…), with `đ` as `d`. Then each field matches the way it was
+removed (`é`, `ü`, `ñ`, `ç`, `ã`, `å`…), with `đ` as `d`. Then each field matches the way it was
 declared.
 
 The marks of other scripts are kept, because there they make a different word: Thai, Lao and
@@ -185,8 +185,8 @@ on the rest of the table:
 
 | Document → query                         | `fold` | `accents` | `none` |
 | ---------------------------------------- | ------ | --------- | ------ |
-| `Đăng nhập` ← `dang nhap`                | ✓      | ✓         |        |
-| `Đăng nhập` ← `đăng`                     | ✓      | ✓         | ✓      |
+| `Đakovo` ← `dakovo`                      | ✓      | ✓         |        |
+| `Đakovo` ← `đak`                         | ✓      | ✓         | ✓      |
 | `修复登录错误` ← `登录`                  | ✓      |           |        |
 | `build_448` ← `build448` (substring)     | ✓      |           |        |
 | `0912 345 678` ← `0912345678` (`digits`) | ✓      |           |        |
@@ -226,24 +226,24 @@ search: {
 | --------------- | ------- | ---------------------------------------------------------------------------------------------- |
 | `links`         | `true`  | A link as its host: `https://www.shop.example.com/p/8f3a?ref=x` as `shop.example.com`          |
 | `maxWordLength` | `32`    | No word longer than this (hashes, tokens). Text without spaces (Chinese, Thai) is kept. 0: all |
-| `repeats`       | `true`  | A letter three times or more as two: `đẹppppp` as `đẹpp`                                       |
+| `repeats`       | `true`  | A letter three times or more as two: `soooo` as `soo`                                          |
 | `maxLength`     | `0`     | Only the first this many characters. 0: all of it                                              |
 
 A link is `http://` or `https://` and what follows up to a space, anywhere in the text. Without
-the scheme nothing is taken for a link: `shop.vn/p/12` or `TP.HCM/Hà Nội` stay words, as a link
+the scheme nothing is taken for a link: `shop.com/p/12` or `Paris/Île-de-France` stay words, as a link
 typed by hand seldom has more than its host.
 
 The query is cleaned the same way, in each field that has `cleanup`:
 
 | Document → query                                       | Found |
 | ------------------------------------------------------ | ----- |
-| `xem https://shop.example.com/p/8f3a` ← the same link  | ✓     |
-| `xem https://shop.example.com/p/8f3a` ← any other path | ✓     |
-| `xem https://shop.example.com/p/8f3a` ← `8f3a`         |       |
-| `đẹppppp` ← `đẹp`, `đẹpp`, `đẹpppppppp`                | ✓     |
-| `đẹp` ← `đẹpppp`                                       |       |
-| `mã <a 40-character hash>` ← `mã <the hash>`           | ✓     |
-| `mã <a 40-character hash>` ← `<the hash>` alone        |       |
+| `see https://shop.example.com/p/8f3a` ← the same link  | ✓     |
+| `see https://shop.example.com/p/8f3a` ← any other path | ✓     |
+| `see https://shop.example.com/p/8f3a` ← `8f3a`         |       |
+| `soooo` ← `so`, `soo`, `sooooooo`                      | ✓     |
+| `so` ← `soooo`                                         |       |
+| `code <a 40-character hash>` ← `code <the hash>`       | ✓     |
+| `code <a 40-character hash>` ← `<the hash>` alone      |       |
 
 A typed word that a cleaned field leaves out is not asked for at all, unless every typed word is.
 Cleaning is done in JavaScript, so not with `searchSync: 'sql'`, and not with `digits`. It costs
@@ -592,6 +592,24 @@ collections.tasks.search; // { words: 1_363_968, substring: 1_273_856 }
   once no document has it and every segment that held it has been merged.
 - Right after a large removal, `search` in `db.size()` may therefore barely move. Once the segments
   are merged, their pages turn into free pages, and `db.compact()` gives those back.
+
+### optimizeSearch
+
+```ts
+await db.optimizeSearch(); // every search index merged into one segment
+await db.compact(); // the pages it freed given back to the file system
+```
+
+FTS5 merges its segments as it is written, so an index that only grows needs nothing more. A
+document indexed again is another matter: its old entries stay in an older segment until a merge
+reaches it, and with [`searchSync: 'js'`](#searchsync) every upsert indexes the text again, changed
+or not. Measured on 100k messages each upserted three more times, the index grew 13% and searches
+got 30% slower; `optimizeSearch()` brought both back in 0.3 s. Better still is not to index the
+same text again: `hash` skips it.
+
+It rewrites the whole index, `stepPages` pages per transaction (default 64, a few milliseconds),
+with a turn of the event loop between them so reads and writes go in between. Call it when the
+app is idle after a large sync, not after every write.
 
 ## Platforms
 

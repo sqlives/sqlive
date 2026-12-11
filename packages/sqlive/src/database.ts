@@ -190,6 +190,8 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   private sharedDriver?: SqlDriver;
   private readonly onStatement?: (event: StatementEvent) => void;
   private readonly collections = new Map<string, Collection<any>>();
+  /** The FTS5 tables of the collections' search, for {@link optimizeSearch}. */
+  private searchTables: string[] = [];
   private readonly pending: Unit[] = [];
   private readonly queues = new Map<string, Queue<any>>();
   private flushing = false;
@@ -377,6 +379,9 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     this.sharedDriver = shared;
     if (driver.shared) this.host.shared = true;
     defs.forEach((def) => this.collections.set(def.name, new Collection(this.host, def)));
+    this.searchTables = defs.flatMap((def) =>
+      [def.search?.wordTable, def.search?.substringTable].filter((table): table is string => !!table)
+    );
     this.collections.forEach((collection) => collection.linkRelations((name) => this.collections.get(name)));
     checkCascades([...this.collections.values()]);
     for (const def of defs) {
@@ -628,6 +633,45 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
       free = left;
     }
     return steps;
+  }
+
+  /**
+   * Merges each search index into one segment, after the writes queued so far, and drops what
+   * removed and reindexed documents left in it. FTS5 merges its segments as it is written, and a
+   * removal gives its space back soon, so this is seldom needed: it helps after many documents were
+   * indexed again (an upsert with `searchSync: 'js'` indexes the text again even when it did not
+   * change). It rewrites the whole index, `stepPages` pages per transaction (default 64, about 5 ms)
+   * with a turn of the event loop between them, so reads and writes go in between. The pages it
+   * frees are free pages of the file: `compact()` gives them back. Resolves early if the database
+   * closes meanwhile.
+   */
+  async optimizeSearch(options: { stepPages?: number } = {}): Promise<void> {
+    const pages = Math.max(1, Math.floor(options.stepPages ?? 64));
+    await this.drain();
+    while (this.compactRun) await this.compactRun;
+    const run = (async () => {
+      for (const table of this.searchTables) {
+        const fts = `"${table.replace(/"/g, '""')}"`;
+        // A first step with -N puts every segment on one level and starts merging them all; the next
+        // ones, with N, carry that merge on even if writes add segments meanwhile. A step that
+        // changes fewer than 2 rows found nothing left to merge.
+        for (let first = true; !this.stopping; first = false) {
+          const [[before], , [after]] = await this.run('compact', [
+            { sql: 'SELECT total_changes() AS n' },
+            { sql: `INSERT INTO ${fts}(${fts}, rank) VALUES('merge', ?)`, params: [first ? -pages : pages] },
+            { sql: 'SELECT total_changes() AS n' },
+          ]);
+          if (Number(after?.n) - Number(before?.n) < 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      }
+    })();
+    this.compactRun = run;
+    try {
+      await run;
+    } finally {
+      if (this.compactRun === run) this.compactRun = undefined;
+    }
   }
 
   /**

@@ -48,7 +48,7 @@ export const SEARCH_EXAMPLES: SearchExampleGroup[] = [
   {
     language: 'Tiếng Việt',
     examples: [
-      { query: 'dang nhap', note: 'không dấu, words in a row: “đăng nhập”' },
+      { query: 'dang nhap', note: 'without accents, words in a row: “đăng nhập”' },
       { query: 'dangnhap', note: 'no space: a piece of the title' },
       { query: 'sua', note: '“Sửa lỗi …” titles, then “Đã sửa xong …”', both: true },
     ],

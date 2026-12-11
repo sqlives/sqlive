@@ -941,6 +941,46 @@ describe('search and schema changes', () => {
   });
 });
 
+describe('optimizeSearch', () => {
+  const dataBytes = async (driver: SqlDriver, table: string) => {
+    const [[row]] = await driver.execute([{ sql: `SELECT SUM(LENGTH(block)) AS n FROM "${table}_data"` }]);
+    return Number(row.n);
+  };
+
+  it('drops what reindexed documents left in the index, and finds the same', async () => {
+    const driver = new NodeSqliteDriver();
+    const { db, messages } = await openWith(driver, 'js');
+    const docs = Array.from({ length: 3000 }, (_, id) => ({
+      id,
+      inbox_id: id % 7,
+      created_at: id,
+      text: `note ${id % 50} shipping order sku${id} ${['great', 'ok', 'in stock'][id % 3]}`,
+    }));
+    for (let round = 0; round < 4; round++) {
+      // Upserted again in small batches, as a socket would: js indexes the same text each time
+      for (let i = 0; i < docs.length; i += 25) await messages.bulkUpsert(docs.slice(i, i + 25));
+    }
+    const before = await dataBytes(driver, 'messages___sqw');
+    const found = keys(await messages.search('shipping great', { limit: 1000 })).sort();
+    await db.optimizeSearch({ stepPages: 16 });
+    expect(await dataBytes(driver, 'messages___sqw')).toBeLessThan(before);
+    expect(keys(await messages.search('shipping great', { limit: 1000 })).sort()).toEqual(found);
+    await integrity(driver, 'messages___sqw');
+    // Nothing left to merge: a second call is quick and changes nothing
+    const merged = await dataBytes(driver, 'messages___sqw');
+    await db.optimizeSearch();
+    expect(await dataBytes(driver, 'messages___sqw')).toBe(merged);
+  });
+
+  it('does nothing without search', async () => {
+    const db = await createDatabase({
+      driver: new NodeSqliteDriver(),
+      collections: { plain: defineCollection({ fields: { id: t.int() }, primaryKey: 'id' }) },
+    });
+    await db.optimizeSearch();
+  });
+});
+
 describe('search cleanup', () => {
   const notesClean = (cleanup: any, sync: SearchSync = 'js', match: 'words' | 'both' = 'both') =>
     defineCollection({
@@ -965,9 +1005,9 @@ describe('search cleanup', () => {
 
   it('indexes a link as its host, and drops long words and held-down letters', async () => {
     const { driver, notes } = await open();
-    await notes.upsert({ id: 1, text: `Xem https://www.shop.example.com/p/8f3a?ref=zalo nhé, đẹpppppp ${HASH}` });
+    await notes.upsert({ id: 1, text: `See https://www.shop.example.com/p/8f3a?ref=mail now, goooood ${HASH}` });
     const indexed = await terms(driver, 'notes___sqw');
-    expect(indexed).toEqual(['com', 'depp', 'example', 'nhe', 'shop', 'xem']);
+    expect(indexed).toEqual(['com', 'example', 'good', 'now', 'see', 'shop']);
     // The document keeps its text
     expect((await notes.get(1))?.text).toContain(HASH);
   });
@@ -975,10 +1015,10 @@ describe('search cleanup', () => {
   it('finds a cleaned text by a pasted link, its host, or a held-down letter', async () => {
     const { notes } = await open();
     await notes.bulkUpsert([
-      { id: 1, text: 'Xem https://www.shop.example.com/p/8f3a?ref=zalo nhé' },
-      { id: 2, text: 'đẹpppppp quá' },
-      { id: 3, text: 'đẹp quá' },
-      { id: 4, text: `mã ${HASH}` },
+      { id: 1, text: 'See https://www.shop.example.com/p/8f3a?ref=mail now' },
+      { id: 2, text: 'Crèèèème brûlée' },
+      { id: 3, text: 'Crème brûlée' },
+      { id: 4, text: `code ${HASH}` },
     ]);
     expect(keys(await notes.search('https://shop.example.com/p/other?x=1'))).toEqual([1]);
     expect(keys(await notes.search('shop.example'))).toEqual([1]);
@@ -986,43 +1026,43 @@ describe('search cleanup', () => {
     // Without its scheme, a path is words: the ones of the link are not in the index
     expect(keys(await notes.search('xem shop.example.com/p/8f3a'))).toEqual([]);
     // Two letters or more of a held-down one find it, and only it
-    expect(keys(await notes.search('đẹpppppppppp')).sort()).toEqual([2]);
-    expect(keys(await notes.search('depp quá'))).toEqual([2]);
-    expect(keys(await notes.search('đẹp')).sort()).toEqual([2, 3]);
+    expect(keys(await notes.search('crèèèèèèèème')).sort()).toEqual([2]);
+    expect(keys(await notes.search('creeme brulee'))).toEqual([2]);
+    expect(keys(await notes.search('crè')).sort()).toEqual([2, 3]);
     // A hash is not in the index: alone it finds nothing, beside a word it is not asked for
     expect(keys(await notes.search(HASH))).toEqual([]);
-    expect(keys(await notes.search(`mã ${HASH}`))).toEqual([4]);
+    expect(keys(await notes.search(`code ${HASH}`))).toEqual([4]);
   });
 
   it('cleans a link inside a message, and only one with a scheme', async () => {
     const { notes } = await open();
     await notes.bulkUpsert([
-      { id: 1, text: 'Chị xem mẫu này nhé https://shop.example.com/products/ao-123?ref=zalo rồi báo em' },
-      { id: 2, text: 'đâyhttps://x.com/p/1 nè' },
-      { id: 3, text: 'Giao về TP.HCM/Hà Nội được không' },
-      { id: 4, text: 'fb.com/ngoc.han.bds.5555 inbox em' },
-      { id: 5, text: 'xem tại www.abc-shop.vn/sp/99 nha' },
+      { id: 1, text: 'Have a look at https://shop.example.com/products/tee-123?ref=mail and tell me' },
+      { id: 2, text: 'voilàhttps://x.com/p/1 here' },
+      { id: 3, text: 'Ship to Paris/Île-de-France please' },
+      { id: 4, text: 'fb.com/jane.doe.shop.5555 message me' },
+      { id: 5, text: 'see www.abc-shop.com/sp/99 there' },
     ]);
     // The words around a link, its host, the link pasted again
-    expect(keys(await notes.search('xem mẫu rồi báo'))).toEqual([1]);
-    expect(keys(await notes.search('nhé shop.example.com rồi'))).toEqual([1]);
-    expect(keys(await notes.search('ao-123'))).toEqual([]);
+    expect(keys(await notes.search('have a look tell'))).toEqual([1]);
+    expect(keys(await notes.search('at shop.example.com and'))).toEqual([1]);
+    expect(keys(await notes.search('tee-123'))).toEqual([]);
     // A scheme right after a word: the word stays whole
-    expect(keys(await notes.search('đây'))).toEqual([2]);
+    expect(keys(await notes.search('voilà'))).toEqual([2]);
     // Without a scheme, nothing is a link: all of it stays words
-    expect(keys(await notes.search('hà nội'))).toEqual([3]);
-    expect(keys(await notes.search('ngoc.han.bds'))).toEqual([4]);
+    expect(keys(await notes.search('île de france'))).toEqual([3]);
+    expect(keys(await notes.search('jane.doe.shop'))).toEqual([4]);
     expect(keys(await notes.search('sp 99'))).toEqual([5]);
   });
 
   it('cleans the substring index and its query the same way', async () => {
     const { notes } = await open();
     await notes.bulkUpsert([
-      { id: 1, text: 'hàng vềeeeee rồi' },
+      { id: 1, text: 'it is sooooo late' },
       { id: 2, text: 'link https://www.abc-shop.vn/sp/123456' },
     ]);
-    expect(keys(await notes.search('ngvềeeeeeeee'))).toEqual([1]);
-    expect(keys(await notes.search('ngvee'))).toEqual([1]);
+    expect(keys(await notes.search('isssooooooooo'))).toEqual([1]);
+    expect(keys(await notes.search('soola'))).toEqual([1]);
     expect(keys(await notes.search('bc-shop'))).toEqual([2]);
     expect(keys(await notes.search('3456'))).toEqual([]);
   });
@@ -1031,35 +1071,35 @@ describe('search cleanup', () => {
     const { driver, notes } = await open({ maxLength: 20, maxWordLength: 8 });
     const thai = 'สวัสดีครับยินดีต้อนรับ';
     await notes.upsert({ id: 1, text: thai });
-    await notes.upsert({ id: 2, text: 'xin chào bạn nhé. Phần sau không được index' });
+    await notes.upsert({ id: 2, text: 'hello there friend. The rest is not indexed' });
     expect(keys(await notes.search('ยินดี'))).toEqual([1]);
-    expect(keys(await notes.search('bạn'))).toEqual([2]);
-    expect(keys(await notes.search('index'))).toEqual([]);
-    expect((await terms(driver, 'notes___sqw')).includes('index')).toBe(false);
+    expect(keys(await notes.search('friend'))).toEqual([2]);
+    expect(keys(await notes.search('indexed'))).toEqual([]);
+    expect((await terms(driver, 'notes___sqw')).includes('indexed')).toBe(false);
   });
 
   it.each(['js', 'hash', 'column'] as const)('%s: cleans the same with every JavaScript sync', async (sync) => {
     const { notes } = await open(true, sync);
-    await notes.upsert({ id: 1, text: 'Xem https://shop.example.com/p/8f3a nhé' });
+    await notes.upsert({ id: 1, text: 'See https://shop.example.com/p/8f3a now' });
     expect(keys(await notes.search('https://shop.example.com/p/9'))).toEqual([1]);
     expect(keys(await notes.search('8f3a'))).toEqual([]);
   });
 
   it('options turn each part off', async () => {
     const { notes } = await open({ links: false, repeats: false, maxWordLength: 0 });
-    await notes.upsert({ id: 1, text: `https://shop.example.com/p/8f3a đẹpppp ${HASH}` });
+    await notes.upsert({ id: 1, text: `https://shop.example.com/p/8f3a goooood ${HASH}` });
     expect(keys(await notes.search('8f3a'))).toEqual([1]);
-    expect(keys(await notes.search('đẹpppp'))).toEqual([1]);
+    expect(keys(await notes.search('goooood'))).toEqual([1]);
     expect(keys(await notes.search(HASH))).toEqual([1]);
   });
 
   it('highlights what a cleaned field matched', async () => {
     const { notes } = await open();
-    await notes.upsert({ id: 1, text: 'đẹpppppp quá https://shop.example.com/p/8f3a' });
-    const [hit] = await notes.search('đẹppp https://shop.example.com/p/1');
+    await notes.upsert({ id: 1, text: 'goooood one https://shop.example.com/p/8f3a' });
+    const [hit] = await notes.search('gooooooood https://shop.example.com/p/1');
     const text = hit.doc.text;
     expect(highlight(text, hit.ranges.text)).toBe(
-      '<mark>đẹpppppp</mark> quá https://<mark>shop</mark>.<mark>example</mark>.<mark>com</mark>/p/8f3a'
+      '<mark>goooood</mark> one https://<mark>shop</mark>.<mark>example</mark>.<mark>com</mark>/p/8f3a'
     );
   });
 

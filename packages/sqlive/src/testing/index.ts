@@ -73,7 +73,7 @@ export const driverChecks: DriverCheck[] = [
   }),
 
   check('binds and returns every SqlValue type unchanged', async (driver) => {
-    const sent = [0, -7, 2 ** 52, 1.5, '', 'chữ 漢字 🙂', null, new Uint8Array([0, 1, 255])];
+    const sent = [0, -7, 2 ** 52, 1.5, '', 'café 漢字 🙂', null, new Uint8Array([0, 1, 255])];
     await driver.execute([{ sql: 'INSERT INTO t (v) VALUES (?)', batchParams: sent.map((v) => [v]) }]);
     const [rows] = await driver.execute([{ sql: 'SELECT v FROM t ORDER BY id' }]);
     const got = values(rows);

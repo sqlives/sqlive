@@ -19,8 +19,8 @@ export type SearchMatch = 'words' | 'substring' | 'both';
  * - `accents`: SQLite's tokenizer takes the accents off (`đ` is replaced on the way in). Same as
  *   `fold` for Latin text, Vietnamese included; but a sentence without spaces is one word, and
  *   `substring` keeps separators. Needs nothing from JavaScript, so it works with `sql`.
- * - `none`: the text as it is, only lowercased by the tokenizer. `nguyễn` finds "Nguyễn",
- *   `nguyen` does not.
+ * - `none`: the text as it is, only lowercased by the tokenizer. `zoë` finds "Zoë",
+ *   `zoe` does not.
  *
  * `none` and `accents` set the tokenizer of the collection's word (or substring) table, so the
  * fields that share one cannot mix them. `fold` goes with either.
@@ -53,7 +53,7 @@ export type SearchFieldOptions = {
   weight?: number;
   /**
    * - `words` (the default): whole words, each typed word matching the start of one, in any order.
-   *   `muller zoe` finds "Zoë Müller", `dang nhap` finds "đăng nhập".
+   *   `muller zoe` finds "Zoë Müller", `echeance` finds "échéance".
    * - `substring`: any run of 3 or more characters, separators ignored. `guyen`, `myname448`.
    * - `both`: either. Ranked as a word match when it is one.
    *
@@ -111,7 +111,7 @@ export const resolveCleanup = (given: boolean | SearchCleanup | undefined): Reso
 /**
  * A link: `http://` or `https://`, its host (the group), then the rest up to a space. Only with a
  * scheme: a link without one is typed by hand, and has seldom more than a host, which stays words.
- * Anywhere, even right after a word (`đâyhttps://…`).
+ * Anywhere, even right after a word (`voilàhttps://…`).
  */
 const LINK = /https?:\/\/([^\s/?#<>"']+)[^\s<>"']*/gi;
 const LINK_PREFIX = /^https?:\/\//i;
