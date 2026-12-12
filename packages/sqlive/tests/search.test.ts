@@ -939,6 +939,41 @@ describe('search and schema changes', () => {
     await col.upsert(inbox(2, 'Mai'));
     expect(keys(await col.search('mai'))).toEqual([2]);
   });
+
+  it('records each weight, and a weight change rewrites nothing', async () => {
+    const notes = (weight: number) =>
+      defineCollection({
+        fields: { id: t.int(), title: t.string(), body: t.string() },
+        primaryKey: 'id',
+        search: { title: weight, body: 1 },
+      });
+    const recorded = async (driver: NodeSqliteDriver) => {
+      const [[row]] = await driver.execute([{ sql: "SELECT signature FROM _sqlive_meta WHERE name = 'notes'" }]);
+      return JSON.parse(String(row.signature)).search.map((f: { weight?: number }) => f.weight);
+    };
+    const driver = new NodeSqliteDriver();
+    const first = await createDatabase({ driver, collections: { notes: notes(3) } });
+    await first.collection('notes').bulkUpsert([
+      { id: 1, title: 'Weekly report', body: 'draft' },
+      { id: 2, title: 'Budget', body: 'see the report' },
+    ]);
+    expect(await recorded(driver)).toEqual([3, undefined]);
+
+    // No migration plugin: a layout that changed would come back empty.
+    const second = await createDatabase({ driver, collections: { notes: notes(1) } });
+    expect(await recorded(driver)).toEqual([undefined, undefined]);
+    expect(keys(await second.collection('notes').search('report'))).toEqual([1, 2]);
+
+    // A file written before weights were recorded keeps its table too.
+    await driver.execute([
+      {
+        sql: "UPDATE _sqlive_meta SET signature = json_remove(signature, '$.search[0].weight') WHERE name = 'notes'",
+      },
+    ]);
+    const third = await createDatabase({ driver, collections: { notes: notes(5) } });
+    expect(await recorded(driver)).toEqual([5, undefined]);
+    expect(await third.collection('notes').count()).toBe(2);
+  });
 });
 
 describe('optimizeSearch', () => {

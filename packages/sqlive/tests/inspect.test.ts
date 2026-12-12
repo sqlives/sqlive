@@ -132,10 +132,10 @@ describe.each(drivers)('inspect() on %s', (_, makeDriver) => {
     const { inspector } = await open();
     const info = await inspector.search('tasks');
     expect(info.sync).toBe('hash');
-    expect(info.fields.map((f) => [f.path, f.words, f.substring, f.digits])).toEqual([
-      ['title', true, true, false],
-      ['assignee.name', true, false, false],
-      ['phone', false, true, true],
+    expect(info.fields.map((f) => [f.path, f.weight, f.words, f.substring, f.digits])).toEqual([
+      ['title', 5, true, true, false],
+      ['assignee.name', 1, true, false, false],
+      ['phone', 1, false, true, true],
     ]);
     const words = info.tables.find((table) => table.kind === 'words')!;
     expect(words.name).toBe('tasks___sqw');

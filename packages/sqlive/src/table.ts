@@ -118,6 +118,11 @@ export type StoredLayout = {
     words: boolean;
     substring: boolean;
     digits: boolean;
+    /**
+     * Absent for 1. Not part of the layout's identity ({@link TableDef.signature}): a weight only
+     * ranks results, so changing one rewrites nothing.
+     */
+    weight?: number;
     text?: number;
     /** Absent for `fold`, the only kind there was before. */
     normalize?: SearchNormalize;
@@ -127,6 +132,14 @@ export type StoredLayout = {
   /** Absent for `column`, the only sync there was before. */
   searchSync?: SearchSync;
 };
+
+/** A layout without what does not change the table (search weights), as {@link TableDef.signature} compares it. */
+export const layoutIdentity = (layout: StoredLayout | Record<string, any>): string =>
+  JSON.stringify(
+    layout.search
+      ? { ...layout, search: layout.search.map(({ weight: _weight, ...field }: { weight?: number }) => field) }
+      : layout
+  );
 
 /** Column names of a side table. Short, and unlikely to be a field name. */
 export const SIDE_VALUE = '_sqv';
@@ -630,13 +643,13 @@ export class TableDef {
       indexes: this.indexes,
       multis: this.multis.map(({ path, orderBy }) => ({ path, orderBy })),
     };
-    // Weights are not stored: they only change how results are ranked.
     if (this.search) {
-      layout.search = this.search.fields.map(({ path, words, substring, digits, normalize, cleanup }) => ({
+      layout.search = this.search.fields.map(({ path, words, substring, digits, weight, normalize, cleanup }) => ({
         path,
         words,
         substring,
         digits,
+        ...(weight === 1 ? {} : { weight }),
         text: SEARCH_TEXT_VERSION,
         ...(normalize === 'fold' ? {} : { normalize }),
         // What the index holds changes with it: a change rewrites the collection
@@ -649,6 +662,11 @@ export class TableDef {
 
   /** Identity of the layout. A stored table whose signature differs no longer matches the schema. */
   signature(): string {
+    return layoutIdentity(this.layout());
+  }
+
+  /** What the file records of the table: its layout, with what ranks results. */
+  storedLayout(): string {
     return JSON.stringify(this.layout());
   }
 

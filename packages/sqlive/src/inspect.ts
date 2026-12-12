@@ -68,6 +68,7 @@ export const schemaFromLayout = (layout: StoredLayout): CollectionSchema => {
     search[field.path] = {
       match,
       digits: field.digits,
+      ...(field.weight ? { weight: field.weight } : {}),
       ...(field.normalize ? { normalize: field.normalize } : {}),
       ...(field.cleanup ? { cleanup: field.cleanup } : {}),
     };

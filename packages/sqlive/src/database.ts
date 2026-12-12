@@ -13,7 +13,7 @@ import { Queue, queueCreateStatements, queueNamesStatement, queueStatsStatement 
 import type { BatchQueue, QueuePayload, QueueStats } from './queue';
 import { measureSize } from './size';
 import type { DatabaseSize } from './size';
-import { quoteIdent, TableDef } from './table';
+import { layoutIdentity, quoteIdent, TableDef } from './table';
 import type { StoredLayout } from './table';
 import { createEmptyStats, SqliveError } from './types';
 import type { ChangeMap, ExecuteOptions, SqlDriver, SqlRow, SqlStatement, SqlValue, Stats } from './types';
@@ -143,6 +143,15 @@ const META_TABLE = quoteIdent(META_TABLE_NAME);
  */
 export const ownTables = (tables: string[], collection: string): string[] =>
   tables.filter((table) => table.startsWith(`${collection}__`)).sort((a, b) => a.length - b.length);
+
+/** The identity of a stored signature, as {@link TableDef.signature} gives it; the text itself when it is not JSON. */
+const identityOf = (signature: string): string => {
+  try {
+    return layoutIdentity(JSON.parse(signature) || {});
+  } catch {
+    return signature;
+  }
+};
 
 /** A stored signature as a layout. One written by an older release may lack parts; they read as empty. */
 export const parseLayout = (signature: string): StoredLayout => {
@@ -338,13 +347,16 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     const signatures = new Map(stored.map((row) => [String(row.name), String(row.signature)]));
     const statements: SqlStatement[] = [];
     for (const def of defs) {
-      const signature = def.signature();
+      const recorded = def.storedLayout();
       const previous = signatures.get(def.name);
-      if (previous !== signature) {
-        const meta: SqlStatement = {
-          sql: `INSERT OR REPLACE INTO ${META_TABLE} (name, signature) VALUES (?, ?)`,
-          params: [def.name, signature],
-        };
+      const meta: SqlStatement = {
+        sql: `INSERT OR REPLACE INTO ${META_TABLE} (name, signature) VALUES (?, ?)`,
+        params: [def.name, recorded],
+      };
+      if (previous !== undefined && previous !== recorded && identityOf(previous) === def.signature()) {
+        // Only what ranks results changed (or a release that did not record it wrote it): the table stays.
+        statements.push(meta);
+      } else if (previous !== recorded) {
         // Its index tables go with it, including those of indexes the schema no longer declares.
         const drop: SqlStatement[] = ownTables(
           existing.map((row) => String(row.name)),
