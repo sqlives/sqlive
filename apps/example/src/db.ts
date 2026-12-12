@@ -1,5 +1,5 @@
 import { createDatabase } from 'sqlive';
-import { devtools } from 'sqlive/plugins';
+import { devtools, migration } from 'sqlive/plugins';
 import type { Database } from 'sqlive';
 import { TabsSqlDriver, WorkerSqlDriver } from 'sqlive/web';
 import { collections } from '@sqlive/bench';
@@ -64,12 +64,14 @@ export const openDatabase = async (persistent: boolean, multiTab: boolean): Prom
     addEventListener('pagehide', () => worker.terminate());
     driver = await WorkerSqlDriver.open(worker, { fileName: FILE_NAME, persistent });
   }
-  // devtools(): plan warnings in the console, and counters for the devtools page. autoCompact: the
-  // space a deleted project leaves goes back to OPFS in the background.
+  // devtools(): plan warnings in the console, and counters for the devtools page. migration(): a
+  // schema change (an index, a search field's cleanup) is applied to the stored data instead of
+  // starting the collection over. autoCompact: the space a deleted project leaves goes back to OPFS
+  // in the background.
   const db = await createDatabase({
     driver,
     collections,
-    plugins: [devtools()],
+    plugins: [devtools(), migration()],
     autoCompact: autoCompactOption(savedAutoCompact()),
   });
   return { db, driver, openMs: performance.now() - started };

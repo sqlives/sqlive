@@ -264,7 +264,13 @@ export const TASK_SEARCH: Record<string, SearchField> = {
   tags: { weight: 3, match: 'both' },
   phones: { digits: true },
 };
-export const COMMENT_SEARCH: Record<string, SearchField> = { body: 1 };
+/**
+ * A comment is written by hand, so its body is cleaned before it is indexed: a link counts as its host
+ * (`https://ci.example.com/builds/…?job=web` as `ci.example.com`), a stretched word as two letters
+ * (`Sooooo` as `soo`, so `sooooooo` finds it too), and a word longer than 32 characters, a trace id
+ * or a token, is left out of the dictionary.
+ */
+export const COMMENT_SEARCH: Record<string, SearchField> = { body: { cleanup: true } };
 export type SchemaOptions = { search?: boolean };
 
 /** Integer keys are the rowid. Fields no index names live in the document alone. */
@@ -413,6 +419,9 @@ const ENGLISH: Locale = {
     'Pushed a fix, please take another look.',
     'Customers keep asking about this one.',
     'Moving to the next milestone.',
+    'CI failed again: https://ci.example.com/builds/8f3a9c2e?job=web',
+    'Sooooo much faster now, thanks!',
+    'Trace id 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 in the logs.',
   ],
 };
 

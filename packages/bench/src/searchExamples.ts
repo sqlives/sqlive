@@ -20,6 +20,13 @@ export const SEARCH_EXAMPLES: SearchExampleGroup[] = [
     ],
   },
   {
+    language: 'Cleanup (comments)',
+    examples: [
+      { query: 'ci.example.com', note: 'a link is indexed as its host: “https://ci.example.com/builds/…”' },
+      { query: 'soooooooo', note: 'a stretched word, however long: “Sooooo much faster”' },
+    ],
+  },
+  {
     language: 'English',
     examples: [
       { query: 'cache', note: 'a word of the title' },
