@@ -2,6 +2,13 @@
  * The panel's styles, put in its shadow root (`mount`): the page's do not reach the panel, and these
  * do not reach the page. The class names start with `sqd-` all the same, for a page that reads them.
  */
+// The dark palette: used by `data-theme='dark'`, and by `data-theme='system'` while the OS prefers dark
+const dark = `
+    --bg: #11131a; --panel: #181b24; --line: #2a2e3a; --text: #e6e8ee; --muted: #8b92a5;
+    --accent: #8b8cf8; --accent-soft: #23253a; --warn: #f2b45a; --error: #f28b82;
+    --num: #5fd3c8; --str: #e6e8ee; --bool: #c4a5ff; --null: #6b7280;
+`;
+
 export const css = /* css */ `
 :host { position: fixed; inset: 0; }
 .sqd {
@@ -13,12 +20,9 @@ export const css = /* css */ `
   font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--text); background: var(--bg);
 }
 @media (prefers-color-scheme: dark) {
-  .sqd {
-    --bg: #11131a; --panel: #181b24; --line: #2a2e3a; --text: #e6e8ee; --muted: #8b92a5;
-    --accent: #8b8cf8; --accent-soft: #23253a; --warn: #f2b45a; --error: #f28b82;
-    --num: #5fd3c8; --str: #e6e8ee; --bool: #c4a5ff; --null: #6b7280;
-  }
+  .sqd[data-theme='system'] { ${dark} }
 }
+.sqd[data-theme='dark'] { ${dark} }
 .sqd * { box-sizing: border-box; }
 .sqd button, .sqd input, .sqd textarea, .sqd select { font: inherit; color: inherit; }
 .sqd button {

@@ -24,6 +24,9 @@ export type DatabaseOptions = (WebDatabaseOptions | { driver: SqlDriver }) & {
   title?: string;
 };
 
+/** The panel's colors: light, dark, or the OS's choice (`prefers-color-scheme`). */
+export type DevtoolsTheme = 'light' | 'dark' | 'system';
+
 export type MountOptions = {
   /** The databases to show, one at a time. A picker at the top switches between them when there are several. */
   databases: DatabaseOptions[];
@@ -31,6 +34,11 @@ export type MountOptions = {
   initial?: number;
   /** Called when another database is picked, with its place in `databases`, say to keep it for the next visit. */
   onSelect?: (index: number) => void;
+  /**
+   * The panel's colors. Default: `system`, which follows the OS. Pass the app's own choice when it has one: a
+   * window other than the app's (a Picture-in-Picture window) may report another OS preference than the page.
+   */
+  theme?: DevtoolsTheme;
 };
 
 export type Devtools = {
@@ -40,6 +48,8 @@ export type Devtools = {
   readonly inspector: Inspector | undefined;
   /** Shows another database, as the picker does: the one shown is closed first. */
   select(index: number): Promise<void>;
+  /** Changes the panel's colors, as the `theme` option does. */
+  setTheme(theme: DevtoolsTheme): void;
   /** Removes the panel. A driver the page opened is closed too; one passed in is left open. */
   unmount(): Promise<void>;
 };
@@ -86,13 +96,16 @@ export async function mount(element: HTMLElement, options: MountOptions): Promis
   // React draws into a box of its own, not into `element` (which may be <body>), inside the shadow
   // root of `host`. The host fills the window (`:host` in the styles); `mountFloating` puts it in its
   // panel instead.
-  const host = document.createElement('div');
+  // Created in the document `element` belongs to, which is not the page's inside a Picture-in-Picture window
+  const doc = element.ownerDocument;
+  const host = doc.createElement('div');
   host.className = 'sqd-host';
   const shadow = host.attachShadow({ mode: 'open' });
-  const style = document.createElement('style');
+  const style = doc.createElement('style');
   style.textContent = css;
-  const box = document.createElement('div');
+  const box = doc.createElement('div');
   box.className = 'sqd';
+  box.dataset.theme = options.theme ?? 'system';
   shadow.append(style, box);
   element.append(host);
   const root = createRoot(box);
@@ -171,6 +184,9 @@ export async function mount(element: HTMLElement, options: MountOptions): Promis
       selected = index;
       options.onSelect?.(index);
       await show();
+    },
+    setTheme(theme) {
+      box.dataset.theme = theme;
     },
     async unmount() {
       if (unmounted) return;

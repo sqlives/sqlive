@@ -134,14 +134,18 @@ mount(document.body, {
 });
 ```
 
-| Option      | Default | Does                                                                         |
-| ----------- | ------- | ---------------------------------------------------------------------------- |
-| `databases` |         | The databases, each `{ fileName, worker, vfsName?, title? }` or `{ driver }` |
-| `initial`   | `0`     | The place in `databases` of the one shown first                              |
-| `onSelect`  |         | Called with the place of the database picked, say to keep it for next time   |
+| Option      | Default  | Does                                                                         |
+| ----------- | -------- | ---------------------------------------------------------------------------- |
+| `databases` |          | The databases, each `{ fileName, worker, vfsName?, title? }` or `{ driver }` |
+| `initial`   | `0`      | The place in `databases` of the one shown first                              |
+| `onSelect`  |          | Called with the place of the database picked, say to keep it for next time   |
+| `theme`     | `system` | `light`, `dark`, or `system` to follow the OS (`prefers-color-scheme`)       |
 
-It returns `selected`, `inspector` (the shown database's, once open), `select(index)` and
-`unmount()`.
+It returns `selected`, `inspector` (the shown database's, once open), `select(index)`,
+`setTheme(theme)` and `unmount()`.
+
+Pass `theme` when the app has a theme of its own, and `setTheme` when it changes. A window other
+than the app's, such as a Picture-in-Picture window, may report another OS preference than the page.
 
 ### In the app's page
 
