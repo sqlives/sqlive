@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { useSqliveDevtools } from '@sqlive/devtools-rozenite';
 import { BenchScreen } from './src/BenchScreen';
-import { openPlayground } from './src/device';
+import { devtoolsLink, openPlayground } from './src/device';
 import type { Mode, PlaygroundDB } from './src/device';
 import { Playground } from './src/playground/Playground';
 import { colors, Segmented } from './src/ui';
@@ -15,6 +16,7 @@ export default function App() {
   const [opened, setOpened] = useState<Opened>();
   const [error, setError] = useState<string>();
   const current = useRef<Opened | undefined>(undefined);
+  useSqliveDevtools(devtoolsLink);
 
   /** Closes the playground's database, if open, and opens it again in `mode`. */
   const openIn = useCallback(async (mode: Mode) => {

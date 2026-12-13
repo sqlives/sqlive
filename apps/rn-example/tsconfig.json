@@ -8,6 +8,8 @@
       "@sqlive/driver-op-sqlite": ["../../packages/driver-op-sqlite/src/index.ts"],
       "@sqlive/bench": ["../../packages/bench/src/index.ts"],
       "@sqlive/bench/react": ["../../packages/bench/src/react/index.ts"],
+      "@sqlive/devtools-rozenite": ["../../packages/devtools-rozenite/react-native.ts"],
+      "@rozenite/plugin-bridge": ["./node_modules/@rozenite/plugin-bridge"],
       "react": ["./node_modules/@types/react"]
     },
     "types": ["react-native"]

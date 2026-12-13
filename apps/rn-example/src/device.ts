@@ -1,5 +1,6 @@
 import { open } from '@op-engineering/op-sqlite';
 import { OpSqliteDriver } from '@sqlive/driver-op-sqlite';
+import { sqliveDevtools } from '@sqlive/devtools-rozenite';
 import { collections } from '@sqlive/bench';
 import type { Collections } from '@sqlive/bench';
 import { createDatabase } from 'sqlive';
@@ -35,6 +36,9 @@ export const runChecks = (mode: Mode): Promise<DriverCheckResult[]> =>
 
 export type PlaygroundDB = Database<Collections>;
 
+/** The playground's database in React Native DevTools (the SQLive panel), while developing. */
+export const devtoolsLink = sqliveDevtools();
+
 /**
  * The playground's database: one file shared by both modes, kept across launches like an app's
  * own data. Switching mode closes it and opens it again with the other driver mode.
@@ -42,7 +46,7 @@ export type PlaygroundDB = Database<Collections>;
 export const openPlayground = async (mode: Mode): Promise<{ db: PlaygroundDB; openMs: number }> => {
   const started = performance.now();
   const driver = new OpSqliteDriver(open({ name: 'playground.db' }), driverOptions(mode));
-  const db = await createDatabase({ driver, collections });
+  const db = await createDatabase({ driver, collections, plugins: [devtoolsLink.plugin({ title: 'Playground' })] });
   return { db, openMs: performance.now() - started };
 };
 

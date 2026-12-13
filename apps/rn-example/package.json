@@ -4,16 +4,18 @@
   "private": true,
   "description": "React Native app that checks and measures @sqlive/driver-op-sqlite on a device",
   "scripts": {
-    "start": "react-native start",
+    "start": "WITH_ROZENITE=true react-native start",
     "ios": "react-native run-ios",
     "ios:release": "react-native run-ios --mode Release",
     "android": "react-native run-android",
     "android:release": "react-native run-android --mode release",
     "pods": "cd ios && pod install",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "postinstall": "node link-plugins.js"
   },
   "dependencies": {
     "@op-engineering/op-sqlite": "19.0.5",
+    "@rozenite/plugin-bridge": "2.5.0",
     "react": "19.2.3",
     "react-native": "0.87.1",
     "react-native-safe-area-context": "5.11.1"
@@ -28,6 +30,7 @@
     "@react-native/babel-preset": "0.87.1",
     "@react-native/metro-config": "0.87.1",
     "@react-native/typescript-config": "0.87.1",
+    "@rozenite/metro": "2.5.0",
     "@types/react": "^19.2.0",
     "typescript": "5.9.3"
   },
