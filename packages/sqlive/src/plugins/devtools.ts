@@ -12,9 +12,16 @@ export type DevtoolsOptions = {
   maxStatements?: number;
   /**
    * Answer the devtools page with this database's counters (`db.stats`) when it asks, so it can
-   * show live queries, writes and reads. Only on the web, with the multi-tab driver. Default true.
+   * show live queries, writes and reads. On the web with the multi-tab driver, or anywhere with
+   * `statsPort`. Default true.
    */
   shareStats?: boolean;
+  /**
+   * Where the devtools page asks, when it is not a tab on the same origin: a bridge to a debugger,
+   * say. Default: a `BroadcastChannel` named after the driver's channel, on the web with the
+   * multi-tab driver. The plugin only listens to the port it is given; closing it is the caller's.
+   */
+  statsPort?: StatsPort;
   /**
    * Keep the last statements the database ran, every call to the driver, for the devtools page's
    * Log tab. Only with `shareStats`. Default true.
@@ -103,6 +110,43 @@ const logEntry = (seq: number, event: StatementEvent): StatementLogEntry => {
 /** The channel the devtools page asks for counters on, from the driver's `channel`. */
 export const statsChannelName = (driverChannel: string) => `${driverChannel}:stats`;
 
+/**
+ * How the devtools page and the app exchange {@link StatsMessage}s. Neither side hears its own
+ * messages, only the other side's.
+ */
+export type StatsPort = {
+  post(message: StatsMessage): void;
+  /** Returns the unsubscribe. */
+  subscribe(listener: (message: StatsMessage) => void): () => void;
+};
+
+/** What this file uses of `BroadcastChannel`: typed here, as the plugin also runs where the DOM's types are not (React Native). */
+type Channel = {
+  postMessage(message: unknown): void;
+  onmessage: ((event: { data: StatsMessage }) => void) | null;
+  close(): void;
+};
+const Broadcast = (globalThis as unknown as { BroadcastChannel?: new (name: string) => Channel }).BroadcastChannel;
+
+/** A {@link StatsPort} over a `BroadcastChannel`, plus `close()` for the channel. */
+export const broadcastStatsPort = (name: string): StatsPort & { close(): void } => {
+  if (!Broadcast) throw new Error('broadcastStatsPort: no BroadcastChannel here');
+  const channel = new Broadcast(name);
+  const listeners = new Set<(message: StatsMessage) => void>();
+  channel.onmessage = (event) => listeners.forEach((listener) => listener(event.data));
+  return {
+    post: (message) => channel.postMessage(message),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    close() {
+      listeners.clear();
+      channel.close();
+    },
+  };
+};
+
 /** The last calls to the driver, oldest first. */
 class StatementLog {
   private readonly entries: StatementLogEntry[] = [];
@@ -121,27 +165,30 @@ class StatementLog {
 /**
  * Answers every `ask` with a copy of the counters, and every `log` with the calls the page does
  * not have. Nothing is sent until a devtools page asks, so an app with no page open pays one idle
- * channel, and with `log`, a copy of each call's statements kept.
+ * listener, and with `log`, a copy of each call's statements kept.
  */
-const shareStats = (driver: SqlDriver, stats: Readonly<Stats>, log: StatementLog | undefined) => {
-  const channelName = (driver as { channel?: unknown }).channel;
-  if (typeof channelName !== 'string' || typeof BroadcastChannel === 'undefined') return undefined;
-  const channel = new BroadcastChannel(statsChannelName(channelName));
+const shareStats = (port: StatsPort, stats: Readonly<Stats>, log: StatementLog | undefined) => {
   const tab = Math.random().toString(36).slice(2);
   const openedAt = Date.now();
-  channel.onmessage = (event: { data: StatsMessage }) => {
-    const message = event.data;
+  const unsubscribe = port.subscribe((message) => {
     if (message?.type === 'ask') {
-      channel.postMessage({ type: 'stats', tab, openedAt, at: Date.now(), stats: { ...stats } } satisfies StatsMessage);
+      port.post({ type: 'stats', tab, openedAt, at: Date.now(), stats: { ...stats } });
     } else if (message?.type === 'log' && log) {
       const entries = log.after(message.after?.[tab] ?? 0);
-      if (entries.length) channel.postMessage({ type: 'logEntries', tab, openedAt, entries } satisfies StatsMessage);
+      if (entries.length) port.post({ type: 'logEntries', tab, openedAt, entries });
     }
-  };
+  });
   return () => {
-    channel.postMessage({ type: 'bye', tab } satisfies StatsMessage);
-    channel.close();
+    port.post({ type: 'bye', tab });
+    unsubscribe();
   };
+};
+
+/** The port of the multi-tab driver on the web: a channel named after the driver's, closed with the database. */
+const webStatsPort = (driver: SqlDriver) => {
+  const channelName = (driver as { channel?: unknown }).channel;
+  if (typeof channelName !== 'string' || !Broadcast) return undefined;
+  return broadcastStatsPort(statsChannelName(channelName));
 };
 
 /**
@@ -174,10 +221,16 @@ export const devtools = (options: DevtoolsOptions = {}): Plugin => {
     onOpen(context) {
       driver = context.driver;
       if (options.shareStats ?? true) {
-        const kept =
-          (options.logStatements ?? true) ? new StatementLog(Math.max(1, options.logSize ?? 1000)) : undefined;
-        stopSharing = shareStats(context.driver, context.stats, kept);
-        if (stopSharing) log = kept;
+        const owned = options.statsPort ? undefined : webStatsPort(context.driver);
+        const port = options.statsPort ?? owned;
+        if (port) {
+          log = (options.logStatements ?? true) ? new StatementLog(Math.max(1, options.logSize ?? 1000)) : undefined;
+          const stop = shareStats(port, context.stats, log);
+          stopSharing = () => {
+            stop();
+            owned?.close();
+          };
+        }
       }
     },
     onClose() {

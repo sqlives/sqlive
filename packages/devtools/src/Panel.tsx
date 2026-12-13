@@ -1,7 +1,7 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { StatementSource } from 'sqlive';
-import type { Inspector } from 'sqlive/plugins';
+import type { Inspector, StatsPort } from 'sqlive/plugins';
 import { AppStats } from './AppStats';
 import { formatBytes } from './format';
 import { StatementLogStore } from './statementLog';
@@ -27,8 +27,8 @@ export type PanelProps = {
   /** At the top left: the database's name, or the picker between several. */
   heading: ReactNode;
   status: Status;
-  /** Where the app's tabs answer with their counters (`statsChannelName`), when it has tabs. */
-  statsChannel?: string;
+  /** Where the app answers with its counters and calls, when the page can reach it. */
+  stats?: StatsPort;
 };
 
 /** How often each table changed, counted at most twice a second. */
@@ -77,7 +77,7 @@ class Boundary extends Component<{ children: ReactNode }, { error?: unknown }> {
 }
 
 /** The devtools page: collections on the left, and Data, Full-text search, Query, Structure, Size and Log tabs. */
-export function Panel({ inspector, heading, status, statsChannel }: PanelProps) {
+export function Panel({ inspector, heading, status, stats }: PanelProps) {
   const [tab, setTab] = useState<Tab>('data');
   const [current, setCurrent] = useState(() => inspector.collectionList.find((c) => !c.error)?.name);
   // Bumped after `inspector.reload()`: the list of collections is read again.
@@ -89,7 +89,7 @@ export function Panel({ inspector, heading, status, statsChannel }: PanelProps) 
   // What the Data tab had per collection, kept while another one is shown.
   const dataStates = useRef(new Map<string, DataState>());
   // The app's calls to its driver, asked for once the Log tab is first shown and kept after.
-  const log = useMemo(() => (statsChannel ? new StatementLogStore(statsChannel) : undefined), [statsChannel]);
+  const log = useMemo(() => (stats ? new StatementLogStore(stats) : undefined), [stats]);
   useEffect(() => () => log?.stop(), [log]);
   const list = inspector.collectionList;
   const info = list.find((c) => c.name === current);
@@ -183,7 +183,7 @@ export function Panel({ inspector, heading, status, statsChannel }: PanelProps) 
         ) : (
           <p className="sqd-note">No collections yet: SQLive records them the first time the app opens the file.</p>
         )}
-        {statsChannel && <AppStats channel={statsChannel} onOpenLog={log ? openLog : undefined} />}
+        {stats && <AppStats port={stats} onOpenLog={log ? openLog : undefined} />}
       </nav>
       <main className="sqd-main">
         <div className="sqd-tabs">

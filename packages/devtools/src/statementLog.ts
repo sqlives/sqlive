@@ -1,5 +1,5 @@
 import type { StatementSource } from 'sqlive';
-import type { StatementLogEntry, StatsMessage } from 'sqlive/plugins';
+import type { StatementLogEntry, StatsMessage, StatsPort } from 'sqlive/plugins';
 
 /** A call to the driver with the tab of the app that made it. */
 export type LoggedCall = StatementLogEntry & { tab: string };
@@ -19,7 +19,7 @@ const MAX_CALLS = 5000;
 export const emptyFilter: LogFilter = { text: '', source: 'all', minMs: 0, errorsOnly: false };
 
 /**
- * The calls the app's tabs made to their driver, asked for twice a second on the stats channel
+ * The calls the app's tabs made to their driver, asked for twice a second on the stats port
  * while the page is open and not paused. Each tab keeps its last calls (`logSize`), so a pause
  * loses nothing it still has. Lives as long as the panel, so switching tabs keeps the log.
  */
@@ -27,12 +27,12 @@ export class StatementLogStore {
   private calls: LoggedCall[] = [];
   /** Per tab: the last `seq` the page has, and when the tab's database opened. */
   private readonly tabs = new Map<string, { seq: number; openedAt: number }>();
-  private channel?: BroadcastChannel;
+  private unsubscribe?: () => void;
   private timer?: ReturnType<typeof setInterval>;
   private readonly listeners = new Set<() => void>();
   private snapshot = { calls: this.calls, paused: false, filter: emptyFilter, tabs: 0 };
 
-  constructor(private readonly channelName: string) {}
+  constructor(private readonly port: StatsPort) {}
 
   get = () => this.snapshot;
 
@@ -43,18 +43,16 @@ export class StatementLogStore {
 
   /** Starts asking, unless it already does or is paused. */
   start() {
-    if (this.channel || this.snapshot.paused) return;
-    const channel = new BroadcastChannel(this.channelName);
-    channel.onmessage = (event: MessageEvent<StatsMessage>) => {
-      const message = event.data;
+    if (this.unsubscribe || this.snapshot.paused) return;
+    const port = this.port;
+    this.unsubscribe = port.subscribe((message) => {
       if (message?.type === 'logEntries') this.receive(message);
       else if (message?.type === 'bye') this.tabs.delete(message.tab);
-    };
-    this.channel = channel;
+    });
     const ask = () => {
       const after: Record<string, number> = {};
       for (const [tab, { seq }] of this.tabs) after[tab] = seq;
-      channel.postMessage({ type: 'log', after } satisfies StatsMessage);
+      port.post({ type: 'log', after });
     };
     ask();
     this.timer = setInterval(ask, ASK_EVERY_MS);
@@ -63,8 +61,8 @@ export class StatementLogStore {
   stop() {
     clearInterval(this.timer);
     this.timer = undefined;
-    this.channel?.close();
-    this.channel = undefined;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
   }
 
   setPaused(paused: boolean) {

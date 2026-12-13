@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { StatementSource, Stats } from 'sqlive';
-import type { StatsMessage } from 'sqlive/plugins';
+import type { StatsMessage, StatsPort } from 'sqlive/plugins';
 
 type Report = Extract<StatsMessage, { type: 'stats' }>;
 /** The last two answers of one tab of the app: rates come from the difference. */
@@ -11,13 +11,11 @@ const ASK_EVERY_MS = 1000;
 const GONE_AFTER_MS = 3500;
 
 /** Asks the app's tabs for their counters every second and keeps their last two answers. */
-function useAppTabs(channelName: string): Tab[] {
+function useAppTabs(port: StatsPort): Tab[] {
   const [tabs, setTabs] = useState<Tab[]>([]);
   useEffect(() => {
     const known = new Map<string, Tab>();
-    const channel = new BroadcastChannel(channelName);
-    channel.onmessage = (event: MessageEvent<StatsMessage>) => {
-      const message = event.data;
+    const unsubscribe = port.subscribe((message) => {
       if (message?.type === 'stats') {
         const tab = known.get(message.tab);
         // A tab whose database reset its counters starts over.
@@ -26,20 +24,20 @@ function useAppTabs(channelName: string): Tab[] {
       } else if (message?.type === 'bye') {
         known.delete(message.tab);
       }
-    };
+    });
     const ask = () => {
       const now = Date.now();
       for (const [id, tab] of known) if (now - tab.heardAt > GONE_AFTER_MS) known.delete(id);
       setTabs([...known.values()]);
-      channel.postMessage({ type: 'ask' } satisfies StatsMessage);
+      port.post({ type: 'ask' });
     };
     ask();
     const timer = setInterval(ask, ASK_EVERY_MS);
     return () => {
       clearInterval(timer);
-      channel.close();
+      unsubscribe();
     };
-  }, [channelName]);
+  }, [port]);
   return tabs;
 }
 
@@ -91,14 +89,14 @@ function Group({ title, rows, onTitle }: { title: string; rows: Row[]; onTitle?:
  * plugin. Rates are over the last second; "since open" from when each tab opened the database.
  */
 export function AppStats({
-  channel,
+  port,
   onOpenLog,
 }: {
-  channel: string;
+  port: StatsPort;
   /** Opens the Log tab on the calls of one source. */
   onOpenLog?: (source: StatementSource) => void;
 }) {
-  const tabs = useAppTabs(channel);
+  const tabs = useAppTabs(port);
   if (!tabs.length) {
     return (
       <>

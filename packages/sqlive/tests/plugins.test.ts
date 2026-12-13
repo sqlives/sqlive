@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDatabase, defineCollection, t } from '../src';
 import { devtools, migration, statsChannelName } from '../src/plugins';
-import type { StatementLogEntry, StatsMessage } from '../src/plugins';
+import type { StatementLogEntry, StatsMessage, StatsPort } from '../src/plugins';
 import type { ChangeMap, Plugin, StatementEvent } from '../src';
 import { NodeSqliteDriver } from '../src/node';
 
@@ -537,5 +537,42 @@ describe('devtools plugin', () => {
 
     page.close();
     await db.close();
+  });
+
+  it('answers on a port it is given, with a driver that has no channel', async () => {
+    // Two ends of one link: each hears only what the other posts, as a bridge to a debugger would.
+    const ends = [new Set<(message: StatsMessage) => void>(), new Set<(message: StatsMessage) => void>()];
+    const end = (mine: number): StatsPort => ({
+      post: (message) => queueMicrotask(() => ends[1 - mine].forEach((listener) => listener(message))),
+      subscribe(listener) {
+        ends[mine].add(listener);
+        return () => void ends[mine].delete(listener);
+      },
+    });
+    const db = await createDatabase({
+      driver: new NodeSqliteDriver(),
+      collections: { tasks: v1 },
+      plugins: [devtools({ onWarning: () => undefined, statsPort: end(0) })],
+    });
+    await db.collection('tasks').bulkUpsert(docs.slice(0, 3));
+
+    const page = end(1);
+    const heard: StatsMessage[] = [];
+    page.subscribe((message) => heard.push(message));
+    const wait = async (type: StatsMessage['type']) => {
+      for (let i = 0; i < 50 && !heard.some((message) => message.type === type); i++) await Promise.resolve();
+      return heard.find((message) => message.type === type)!;
+    };
+    page.post({ type: 'ask' });
+    const stats = await wait('stats');
+    expect(stats).toMatchObject({ type: 'stats', stats: { writeOps: 1, transactions: 1 } });
+    page.post({ type: 'log', after: {} });
+    const log = await wait('logEntries');
+    expect(log.type === 'logEntries' && log.entries.some((entry) => entry.source === 'write')).toBe(true);
+
+    await db.close();
+    expect(await wait('bye')).toEqual({ type: 'bye', tab: stats.type === 'stats' && stats.tab });
+    // The port is the caller's: the plugin only stopped listening.
+    expect(ends[0].size).toBe(0);
   });
 });

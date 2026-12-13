@@ -1,8 +1,8 @@
 import { createRoot } from 'react-dom/client';
 import type { ReactNode } from 'react';
 import type { SqlDriver } from 'sqlive';
-import { inspect, statsChannelName } from 'sqlive/plugins';
-import type { Inspector } from 'sqlive/plugins';
+import { broadcastStatsPort, inspect, statsChannelName } from 'sqlive/plugins';
+import type { Inspector, StatsPort } from 'sqlive/plugins';
 import { TabsSqlDriver } from 'sqlive/web';
 import { Panel } from './Panel';
 import type { Status } from './Panel';
@@ -22,6 +22,12 @@ export type WebDatabaseOptions = {
 export type DatabaseOptions = (WebDatabaseOptions | { driver: SqlDriver }) & {
   /** Its name, at the top and in the picker. Default: the file name, or `Database 1`, `Database 2`… */
   title?: string;
+  /**
+   * Where the app answers with its counters and calls (the `devtools()` plugin's `statsPort`), for the
+   * App stats and the Log tab. Default on the web: the channel of the app's tabs. Elsewhere, without
+   * it, the page shows the database only. Closing it is the caller's.
+   */
+  stats?: StatsPort;
 };
 
 /** The panel's colors: light, dark, or the OS's choice (`prefers-color-scheme`). */
@@ -149,7 +155,7 @@ export async function mount(element: HTMLElement, options: MountOptions): Promis
     opened = undefined;
     await previous?.close();
     if (mine !== generation) return;
-    let next: Opened & { status: Status; statsChannel?: string };
+    let next: Opened & { status: Status; stats?: StatsPort };
     try {
       next = await open(database);
     } catch (err: any) {
@@ -162,13 +168,7 @@ export async function mount(element: HTMLElement, options: MountOptions): Promis
     }
     opened = next;
     root.render(
-      <Panel
-        key={index}
-        inspector={next.inspector}
-        heading={heading()}
-        status={next.status}
-        statsChannel={next.statsChannel}
-      />
+      <Panel key={index} inspector={next.inspector} heading={heading()} status={next.status} stats={next.stats} />
     );
   };
 
@@ -205,7 +205,7 @@ export async function mount(element: HTMLElement, options: MountOptions): Promis
 }
 
 /** Opens one database: its driver (unless one was passed in), an inspector on it, and its status line. */
-async function open(database: DatabaseOptions): Promise<Opened & { status: Status; statsChannel?: string }> {
+async function open(database: DatabaseOptions): Promise<Opened & { status: Status; stats?: StatsPort }> {
   let driver: SqlDriver;
   let owned = false;
   if ('driver' in database) {
@@ -253,14 +253,17 @@ async function open(database: DatabaseOptions): Promise<Opened & { status: Statu
 
   // The app's tabs answer with their counters on a channel named after the driver's.
   const channel = (driver as { channel?: unknown }).channel;
-  const statsChannel =
-    typeof channel === 'string' && typeof BroadcastChannel !== 'undefined' ? statsChannelName(channel) : undefined;
+  const ownedPort =
+    !database.stats && typeof channel === 'string' && typeof BroadcastChannel !== 'undefined'
+      ? broadcastStatsPort(statsChannelName(channel))
+      : undefined;
 
   return {
     inspector,
     status,
-    statsChannel,
+    stats: database.stats ?? ownedPort,
     async close() {
+      ownedPort?.close();
       inspector.close();
       if (owned) await driver.close();
     },
