@@ -7,3 +7,4 @@ coverage
 .env*
 .bench_results/
 **/.vitepress/cache
+.rozenite/

@@ -7,3 +7,4 @@ apps/rn-example/android
 apps/rn-example/node_modules
 apps/rn-example/vendor
 apps/docs/.vitepress/cache
+**/.rozenite

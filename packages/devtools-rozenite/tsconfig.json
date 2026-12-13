@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  // `rozenite build` compiles the app's entry with this file: SQLive and its devtools resolve as the
+  // app would get them, from their builds. `tsconfig.check.json` checks against their sources.
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "jsx": "react-jsx"
+  },
+  "include": ["src", "tests", "react-native.ts", "rozenite.config.ts", "vite.config.ts", "vitest.config.ts"]
+}

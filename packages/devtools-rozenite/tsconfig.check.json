@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    // Straight to the sources of SQLive and its devtools: no build step before checking this package.
+    "paths": {
+      "sqlive": ["../sqlive/src/index.ts"],
+      "sqlive/*": ["../sqlive/src/*/index.ts"],
+      "@sqlive/devtools": ["../devtools/src/index.ts"]
+    }
+  }
+}
