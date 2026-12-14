@@ -10,6 +10,13 @@ import type { Query, Selector, SqlRow, SqlStatement, SqlValue } from './types';
 export type SearchOptions<Doc = any> = {
   /** Only documents that also match this selector. */
   selector?: Selector<Doc>;
+  /**
+   * Looks for the text only in these search fields (their paths, as the schema lists them: `name`,
+   * `phones`), not in all of them. For a result per field: a contact found by name, then the ones
+   * found by phone, each with its own `limit` and `skip`. The hits' `fields` and `ranges` are
+   * those of these fields alone. A path that is not a search field is an error.
+   */
+  fields?: string[];
   /** Results to return. Default 50. */
   limit?: number;
   /** Results to leave out first, for the next page. */
@@ -80,6 +87,8 @@ export type CompiledSearch = {
   grouped: boolean;
   /** Ranked by bm25; otherwise the score column holds the tier alone. */
   scored: boolean;
+  /** The search fields asked for (`SearchOptions.fields`); all of them when not set. */
+  fields?: ReadonlySet<string>;
 };
 
 /** One FTS5 table's matches: its query, and how a match there scores. */
@@ -100,11 +109,16 @@ const groupsOf = (fields: SearchFieldDef[], column: (f: SearchFieldDef) => strin
   return [...groups.values()];
 };
 
-/** The FTS5 queries a search runs: on the word table, the substring table, or both. */
-const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
+/**
+ * The FTS5 queries a search runs: on the word table, the substring table, or both. With `only`, the
+ * match looks in the columns of those fields; the scores still list the weights of every column of
+ * the table, as bm25 reads them by position.
+ */
+const matchParts = (search: SearchDef, query: ParsedQuery, only?: ReadonlySet<string>): MatchPart[] => {
   const parts: MatchPart[] = [];
+  const inScope = (field: SearchFieldDef) => !only || only.has(field.path);
   const words = search.fields.filter((f) => f.wordColumn);
-  const groups = groupsOf(words, (f) => f.wordColumn!);
+  const groups = groupsOf(words.filter(inScope), (f) => f.wordColumn!);
   const match = wordsQuery(groups, query);
   if (search.wordTable && match) {
     const fts = quoteIdent(search.wordTable);
@@ -116,7 +130,7 @@ const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
   const substrings = search.fields.filter((f) => f.substringColumn);
   // One alternative per way of comparing: folded, digits, accents off, as typed; and per cleanup.
   const kinds = new Map<string, SearchFieldDef[]>();
-  for (const field of substrings) {
+  for (const field of substrings.filter(inScope)) {
     const key = `${field.normalize} ${field.digits} ${JSON.stringify(field.cleanup ?? null)}`;
     kinds.set(key, [...(kinds.get(key) ?? []), field]);
   }
@@ -142,7 +156,22 @@ const matchParts = (search: SearchDef, query: ParsedQuery): MatchPart[] => {
 };
 
 /** The FTS5 queries a search for `text` runs, best tier first: for the devtools' Search tab. */
-export const searchParts = (search: SearchDef, text: string): MatchPart[] => matchParts(search, parseQuery(text));
+export const searchParts = (search: SearchDef, text: string, only?: ReadonlySet<string>): MatchPart[] =>
+  matchParts(search, parseQuery(text), only);
+
+/** The fields a search is limited to, checked against the schema's search fields. `undefined`: all of them. */
+const scopeOf = (table: TableDef, fields: string[] | undefined): ReadonlySet<string> | undefined => {
+  if (!fields) return undefined;
+  const known = table.search!.fields.map((field) => field.path);
+  if (!fields.length) throw new SqliveQueryError(`search fields of ${table.name} are empty: name at least one`);
+  const unknown = fields.filter((path) => !known.includes(path));
+  if (unknown.length) {
+    throw new SqliveQueryError(
+      `${unknown.join(', ')} is not a search field of ${table.name} (search fields: ${known.join(', ')})`
+    );
+  }
+  return new Set(fields);
+};
 
 /**
  * One statement for a search: the FTS5 matches, joined to the collection's rows, filtered by the
@@ -162,7 +191,8 @@ export const compileSearch = (
   const search = table.search;
   if (!search) throw new SqliveQueryError(`collection ${table.name} declares no search fields`);
   const query = parseQuery(text);
-  const parts = matchParts(search, query);
+  const only = scopeOf(table, options.fields);
+  const parts = matchParts(search, query, only);
   if (!parts.length) return undefined;
   const order = options.order || 'relevance';
   const sorted = Array.isArray(order);
@@ -239,6 +269,7 @@ export const compileSearch = (
       query,
       grouped: false,
       scored,
+      fields: only,
     };
   }
 
@@ -295,6 +326,7 @@ export const compileSearch = (
     query,
     grouped: true,
     scored,
+    fields: only,
   };
 };
 
@@ -315,6 +347,7 @@ export const searchHits = <Doc>(table: TableDef, compiled: CompiledSearch, rows:
       ranges: {},
     };
     for (const field of fields) {
+      if (compiled.fields && !compiled.fields.has(field.path)) continue;
       const value = getPath(doc, field.segments);
       if (Array.isArray(value)) {
         // Each item on its own, as it is indexed: `phones.1` for the second item.

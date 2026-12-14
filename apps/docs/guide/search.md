@@ -285,12 +285,13 @@ renumber the rows of a collection with a string primary key, and neither should 
 ## search
 
 ```ts
-const hits = await tasks.search(text, { selector, limit, skip, order, groupBy });
+const hits = await tasks.search(text, { selector, fields, limit, skip, order, groupBy });
 ```
 
 | Option     | Default     | What                                                                |
 | ---------- | ----------- | ------------------------------------------------------------------- |
 | `selector` |             | Only documents that also match this [selector](./queries#selectors) |
+| `fields`   | all         | [Look only in these search fields](#fields)                         |
 | `limit`    | `50`        | Results to return                                                   |
 | `skip`     | `0`         | Results to leave out first: the next page                           |
 | `order`    | `relevance` | [`relevance`, `matches` or a sort](#order)                          |
@@ -338,6 +339,22 @@ filter on.
 await tasks.search('revis'); // 4 (Revisar), 5 (Revisão)
 await tasks.search('revis', { selector: { project_id: 8 } }); // 4
 ```
+
+### fields
+
+By default a search looks in every search field. `fields` limits it to some, by the paths the
+schema lists, so that each kind of result is a search of its own, with its own `limit` and `skip`:
+
+```ts
+// search: { name: { weight: 10, match: 'both' }, phone: { digits: true } }
+const byName = await contacts.search(text, { fields: ['name'], limit: 5 });
+const byPhone = await contacts.search(text, { fields: ['phone'], limit: 5 });
+```
+
+The index is not touched: the match looks in the columns of those fields, and ranks as it always
+does, with the weights of the schema. `fields` and `ranges` of the hits name those fields alone.
+A text that has nothing to look for in them, such as letters for a `digits` field, resolves to `[]`
+without a query. A path that is not a search field, or an empty list, is an error.
 
 ### order
 

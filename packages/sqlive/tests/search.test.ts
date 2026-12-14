@@ -270,6 +270,46 @@ describe.each(driverSyncs)('search on %s, searchSync %s', (_, sync, makeDriver) 
     expect(relevance.map((hit) => hit.group).sort()).toEqual([2, 3]);
   });
 
+  it('looks only in the fields asked for, each result with its own limit and skip', async () => {
+    const { inboxes: col } = await open();
+    await col.bulkUpsert([
+      inbox(1, 'Anna Smith', { phone: '0905 123 456' }),
+      inbox(2, 'Agent 0905', { phone: '0911 222 333' }),
+      inbox(3, 'Anna Lee', { phone: '0905 999 000' }),
+      inbox(4, 'Carl', { last_message: { text: 'anna called' } }),
+    ]);
+
+    // Without the option, every search field
+    expect(keys(await col.search('anna')).sort()).toEqual([1, 3, 4]);
+    expect(keys(await col.search('0905')).sort()).toEqual([1, 2, 3]);
+    // With it, only those: the name of 2 holds the digits, the phones of 1 and 3 are the same digits
+    expect(keys(await col.search('anna', { fields: ['name'] })).sort()).toEqual([1, 3]);
+    expect(keys(await col.search('anna', { fields: ['last_message.text'] }))).toEqual([4]);
+    expect(keys(await col.search('0905', { fields: ['phone'] })).sort()).toEqual([1, 3]);
+    expect(keys(await col.search('0905', { fields: ['name'] }))).toEqual([2]);
+    expect(keys(await col.search('anna', { fields: ['name', 'last_message.text'] })).sort()).toEqual([1, 3, 4]);
+    // Text with no digits has nothing to look for in a phone
+    expect(await col.search('anna', { fields: ['phone'] })).toEqual([]);
+
+    // The hits tell the fields asked for only, and where in them
+    const [byPhone] = await col.search('0905', { fields: ['phone'], selector: { id: 1 } });
+    expect(byPhone.fields).toEqual(['phone']);
+    expect(Object.keys(byPhone.ranges)).toEqual(['phone']);
+    const [byAnyField] = await col.search('0905', { selector: { id: 2 } });
+    expect(byAnyField.fields).toEqual(['name']);
+
+    // A page of a field is a page of that field alone
+    const first = await col.search('anna', { fields: ['name'], limit: 1 });
+    const second = await col.search('anna', { fields: ['name'], limit: 1, skip: 1 });
+    expect([...keys(first), ...keys(second)].sort()).toEqual([1, 3]);
+    expect(await col.search('anna', { fields: ['name'], limit: 1, skip: 2 })).toEqual([]);
+
+    // Not a search field, or none at all: an error, not an empty result
+    await expect(col.search('anna', { fields: ['id'] })).rejects.toThrow(/not a search field/);
+    await expect(col.search('anna', { fields: ['nope'] })).rejects.toThrow(/not a search field/);
+    await expect(col.search('anna', { fields: [] })).rejects.toThrow(/name at least one/);
+  });
+
   it('ranks words in a row above words anywhere, and groups by their best match, then count', async () => {
     const { messages: col } = await open();
     const docs = [
