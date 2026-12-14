@@ -30,7 +30,8 @@ and refreshed every second:
 
 These come from `db.stats`, which only the app's tabs have. The app answers the page when it has
 the [`devtools()` plugin](./plugins#devtools) (in a development build) and opens with the
-multi-tab driver; without it the page says so. Nothing is sent while no devtools page is open.
+multi-tab driver, or in React Native, [the plugin of its link](#in-react-native); without it the
+page says so. Nothing is sent while no devtools page is open.
 
 ```ts
 plugins: [...(import.meta.env.DEV ? [devtools()] : [])],
@@ -247,5 +248,56 @@ await inspector.size({ collections: true });
 
 ## In React Native
 
-Not yet: the page needs a browser that can reach the database. For now, the
-[`devtools` plugin](./plugins#devtools) reports slow query plans in the Metro console.
+`@sqlive/devtools-rozenite` shows the same page inside React Native DevTools, as a
+[Rozenite](https://www.rozenite.dev) plugin: a **SQLive** panel next to the debugger, with every
+tab, the Log and the app's counters. The panel has no SQLite of its own: each statement it reads
+with goes over the Rozenite bridge and runs in the app, on the database's own driver. It needs
+Rozenite 2 (`@rozenite/metro` 2.0 or newer).
+
+```bash
+npm install -D @sqlive/devtools-rozenite @rozenite/metro
+```
+
+Turn Rozenite on in `metro.config.js`, if the app does not have it yet:
+
+```js
+const { withRozenite } = require('@rozenite/metro');
+
+module.exports = withRozenite(config, { enabled: process.env.WITH_ROZENITE === 'true' });
+```
+
+Make one link at module level, and give each database its plugin in place of `devtools()`; it is
+`devtools()`, with its options, plus a `title` for the panel's picker:
+
+```ts
+import { sqliveDevtools } from '@sqlive/devtools-rozenite';
+
+export const devtoolsLink = sqliveDevtools();
+
+const db = await createDatabase({
+  driver,
+  collections: { tasks },
+  plugins: [devtoolsLink.plugin({ title: 'App' })],
+});
+```
+
+and connect it in the app's root component:
+
+```tsx
+import { useSqliveDevtools } from '@sqlive/devtools-rozenite';
+
+export default function App() {
+  useSqliveDevtools(devtoolsLink);
+  // ...
+}
+```
+
+Start Metro with `WITH_ROZENITE=true`, open React Native DevTools, and pick **SQLive** in the
+Rozenite tab.
+
+In a production build (`NODE_ENV` is `production`) the link shares nothing: its plugin has no hooks
+and the hook does nothing, so both can stay in the code. In a development build nothing is sent
+until the panel opens; then the app sends its counters and new Log entries as the panel asks, and
+what its commits changed, gathered for 250 ms. The panel stays read only: the app refuses a write
+from it. Its reads queue on the app's driver with the app's own calls, so a large scan from the
+Query tab delays them while it runs.

@@ -39,6 +39,9 @@ React Native has a package of its own, [`@sqlive/driver-op-sqlite`](packages/dri
 npm install sqlive @sqlive/driver-op-sqlite @op-engineering/op-sqlite
 ```
 
+To look into the database from React Native DevTools, add the Rozenite plugin
+[`@sqlive/devtools-rozenite`](packages/devtools-rozenite).
+
 Heavier drivers and plugins (ones with dependencies of their own) get packages of their own, named
 `@sqlive/driver-<name>` and `@sqlive/plugin-<name>`; outside the `@sqlive` scope, use
 `sqlive-driver-<name>` / `sqlive-plugin-<name>`.
