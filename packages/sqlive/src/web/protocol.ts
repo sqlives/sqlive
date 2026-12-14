@@ -58,4 +58,11 @@ export type WorkerRequest =
 
 export type WorkerResponse =
   | { id: number; ok: true; result: WorkerOpenResult | SqlRow[][] | null; workerMs?: number }
-  | { id: number; ok: false; error: { name: string; message: string } };
+  | { id: number; ok: false; error: WorkerError };
+
+/** An error, as it crosses from the worker. `resultCode`: SQLite's extended result code, when SQLite raised it. */
+export type WorkerError = { name: string; message: string; resultCode?: number };
+
+/** The error the worker sent, as an `Error` again: its name, and SQLite's code for `sqliteErrorCode`. */
+export const workerError = ({ name, message, resultCode }: WorkerError): Error =>
+  Object.assign(new Error(message), resultCode === undefined ? { name } : { name, resultCode });

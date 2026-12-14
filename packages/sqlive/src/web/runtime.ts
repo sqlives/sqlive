@@ -288,7 +288,12 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
   const failure = (id: number, err: any): WorkerResponse => ({
     id,
     ok: false,
-    error: { name: err?.name || 'Error', message: String(err?.message || err) },
+    error: {
+      name: err?.name || 'Error',
+      message: String(err?.message || err),
+      // sqlite-wasm's SQLite3Error; extended, as oo1 turns extended result codes on
+      ...(typeof err?.resultCode === 'number' ? { resultCode: err.resultCode } : {}),
+    },
   });
 
   // One request at a time, in arrival order, whichever tab sent it. Every handler but `open` is

@@ -31,6 +31,8 @@ export { TableDef } from './table';
 export { compileQuery, compileSelector, selectStatement } from './query';
 export type { CompiledQuery, DriverCandidate } from './query';
 export type { Explanation } from './explain';
+export { sqliteCodeName, sqliteErrorCode } from './errors';
+export type { SqliteErrorCode } from './errors';
 export { fold, highlight, snippet } from './search';
 export type {
   HighlightOptions,

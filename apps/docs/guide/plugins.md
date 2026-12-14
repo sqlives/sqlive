@@ -174,6 +174,24 @@ const slowLog: Plugin = {
 };
 ```
 
+An `error` is the driver's own, and each driver keeps SQLite's result code in a place of its own.
+`sqliteErrorCode(error)` reads it from any of them: the primary `code`, the `extendedCode` and its
+`name`. The extended code is the one to report: SQLite says "disk I/O error" for every
+`SQLITE_IOERR_*`, a failed fsync and a `-shm` file it cannot map alike.
+
+```ts
+import { sqliteErrorCode } from 'sqlive';
+
+const reportDiskErrors: Plugin = {
+  name: 'report-disk-errors',
+  onStatement: ({ error, source }) => {
+    const sqlite = error ? sqliteErrorCode(error) : undefined;
+    // SQLITE_IOERR (10) and SQLITE_FULL (13), whatever the extended code
+    if (sqlite?.code === 10 || sqlite?.code === 13) report(error, { source, sqlite: sqlite.name });
+  },
+};
+```
+
 ### Example: validation
 
 `beforeCommit` sees what each call asked for. Throwing rejects that call (or that whole

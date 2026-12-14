@@ -1,6 +1,8 @@
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { describe, expect, it } from 'vitest';
 import { startSqliteWasmWorker } from '../src/web/runtime';
+import { sqliteErrorCode } from '../src';
+import { workerError } from '../src/web/protocol';
 import type { WorkerOpenOptions, WorkerResponse } from '../src/web/protocol';
 
 const init = sqlite3InitModule as unknown as (options: object) => Promise<any>;
@@ -24,6 +26,7 @@ const startWorker = () => {
       scope.onmessage({ data: { ...request, id: requestId } });
     });
   return {
+    call,
     open: (options: Partial<WorkerOpenOptions> = {}) =>
       call({ type: 'open', options: { fileName: 'test.sqlite3', persistent: false, ...options } }),
     sql: async (sql: string) => {
@@ -33,6 +36,31 @@ const startWorker = () => {
     },
   };
 };
+
+describe('web runtime: errors', () => {
+  it("sends SQLite's extended code out of the worker, for sqliteErrorCode", async () => {
+    const worker = startWorker();
+    await worker.open();
+    await worker.sql('CREATE TABLE t (a UNIQUE)');
+    await worker.sql('INSERT INTO t VALUES (1)');
+    const response = await worker.call({ type: 'execute', statements: [{ sql: 'INSERT INTO t VALUES (1)' }] });
+    expect(response.ok).toBe(false);
+    if (response.ok) return;
+    expect(response.error.resultCode).toBe(2067);
+    expect(sqliteErrorCode(workerError(response.error))).toEqual({
+      code: 19,
+      extendedCode: 2067,
+      name: 'SQLITE_CONSTRAINT_UNIQUE',
+    });
+  });
+
+  it('sends no code for an error SQLite did not raise', async () => {
+    const worker = startWorker();
+    const response = await worker.call({ type: 'execute', statements: [{ sql: 'SELECT 1' }] });
+    expect(response).toMatchObject({ ok: false, error: { message: 'database is not open' } });
+    expect(!response.ok && 'resultCode' in response.error).toBe(false);
+  });
+});
 
 describe('web runtime: pageSize', () => {
   it('creates the database with the page size asked for', async () => {

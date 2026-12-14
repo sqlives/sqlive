@@ -1,5 +1,6 @@
 import type { ExecuteOptions, SqlDriver, SqlRow, SqlStatement } from '../types';
 import type { WorkerOpenOptions, WorkerOpenResult, WorkerRequest, WorkerResponse } from './protocol';
+import { workerError } from './protocol';
 
 /** Omit that keeps each member of the request union apart. */
 type RequestBody = WorkerRequest extends infer R ? (R extends any ? Omit<R, 'id'> : never) : never;
@@ -28,9 +29,7 @@ export class WorkerSqlDriver implements SqlDriver {
         if (response.workerMs !== undefined) this.lastWorkerMs = response.workerMs;
         pending.resolve(response.result);
       } else {
-        const err = new Error(response.error.message);
-        err.name = response.error.name;
-        pending.reject(err);
+        pending.reject(workerError(response.error));
       }
     };
     worker.onerror = (event: ErrorEvent) => {

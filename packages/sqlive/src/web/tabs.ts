@@ -1,6 +1,7 @@
 import type { ExecuteOptions, SharedChanges, SqlDriver, SqlRow, SqlStatement, TableChange } from '../types';
 import { SqliveError } from '../types';
 import type { TabMessage, WorkerOpenOptions, WorkerOpenResult, WorkerRequest, WorkerResponse } from './protocol';
+import { workerError } from './protocol';
 
 export type TabsDriverOptions = WorkerOpenOptions & {
   /** Starts a worker whose file imports `sqlive/web/worker`. Called in the tab that holds the database. */
@@ -145,7 +146,7 @@ export class TabsSqlDriver implements SqlDriver {
         const response = event.data;
         if (response.id !== 0) return this.settle(response);
         if (response.ok) resolve(response.result as WorkerOpenResult);
-        else reject(Object.assign(new Error(response.error.message), { name: response.error.name }));
+        else reject(workerError(response.error));
       };
       worker.onerror = (event: ErrorEvent) => reject(new Error(`sqlite worker failed: ${event.message}`));
     });
@@ -206,7 +207,7 @@ export class TabsSqlDriver implements SqlDriver {
       if (response.workerMs !== undefined) this.lastWorkerMs = response.workerMs;
       call.resolve(response.result);
     } else {
-      call.reject(Object.assign(new Error(response.error.message), { name: response.error.name }));
+      call.reject(workerError(response.error));
     }
   }
 
