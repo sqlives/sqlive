@@ -5,6 +5,7 @@ export type { OptimizerOptions, OptimizerPlugin } from './optimizer';
 export { broadcastStatsPort, devtools, statsChannelName } from './devtools';
 export type {
   DevtoolsOptions,
+  DevtoolsWrite,
   LoggedStatement,
   QueryReport,
   StatementLogEntry,

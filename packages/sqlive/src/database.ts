@@ -420,7 +420,8 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
           { sql: `DELETE FROM ${META_TABLE} WHERE name = ?`, params: [name] },
         ],
       }));
-    for (const plugin of plugins) await plugin.onOpen?.({ driver: shared, tables: defs, removed, stats: this.stats });
+    for (const plugin of plugins)
+      await plugin.onOpen?.({ database: this, driver: shared, tables: defs, removed, stats: this.stats });
     if (this.compactSettings) {
       const [[mode]] = await this.exec(driver, 'open', [{ sql: 'PRAGMA auto_vacuum' }]);
       if (Number(Object.values(mode || {})[0]) === 2) {

@@ -1,4 +1,5 @@
 import { planLines, planWarnings } from '../explain';
+import type { Database } from '../database';
 import type { Plugin, QueryEvent, StatementEvent, StatementSource } from '../plugin';
 import type { SqlDriver, SqlStatement, SqlValue, Stats } from '../types';
 
@@ -29,7 +30,18 @@ export type DevtoolsOptions = {
   logStatements?: boolean;
   /** Calls to the driver kept for the Log tab. Default 1000. */
   logSize?: number;
+  /**
+   * Let the devtools page edit and delete documents. Its writes go through this database, as the
+   * app's own do: computed fields, search, `beforeCommit` and live queries all see them. Only with
+   * `shareStats`. Default false.
+   */
+  allowWrites?: boolean;
 };
+
+/** A write the devtools page asks a tab of the app to make, through its database. */
+export type DevtoolsWrite =
+  | { op: 'upsert'; collection: string; doc: Record<string, unknown> }
+  | { op: 'remove'; collection: string; key: string | number };
 
 /** A statement as the Log tab gets it: a bulk statement keeps its first parameter sets, and how many it ran. */
 export type LoggedStatement = SqlStatement & { runs?: number };
@@ -55,12 +67,17 @@ export type StatementLogEntry = {
 /** What a tab of the app answers on {@link statsChannelName} when the devtools page asks. */
 export type StatsMessage =
   | { type: 'ask' }
-  | { type: 'stats'; tab: string; openedAt: number; at: number; stats: Stats }
+  /** `writes`: the tab takes `write` messages (`allowWrites`). */
+  | { type: 'stats'; tab: string; openedAt: number; at: number; stats: Stats; writes?: boolean }
   | { type: 'bye'; tab: string }
   /** The page asks each tab for the calls after the last `seq` it has of it (`after[tab]`). */
   | { type: 'log'; after: Record<string, number> }
   /** A tab's calls the page did not have yet. Sent only when there are some. */
-  | { type: 'logEntries'; tab: string; openedAt: number; entries: StatementLogEntry[] };
+  | { type: 'logEntries'; tab: string; openedAt: number; entries: StatementLogEntry[] }
+  /** The page asks one tab (`tab`) to write; it answers with `written` and the same `id`. */
+  | ({ type: 'write'; tab: string; id: string } & DevtoolsWrite)
+  /** How a `write` went: `error` when it failed. */
+  | { type: 'written'; tab: string; id: string; error?: string };
 
 const MAX_STATEMENTS = 50;
 const MAX_PARAMS = 50;
@@ -167,12 +184,24 @@ class StatementLog {
  * not have. Nothing is sent until a devtools page asks, so an app with no page open pays one idle
  * listener, and with `log`, a copy of each call's statements kept.
  */
-const shareStats = (port: StatsPort, stats: Readonly<Stats>, log: StatementLog | undefined) => {
+const shareStats = (
+  port: StatsPort,
+  stats: Readonly<Stats>,
+  log: StatementLog | undefined,
+  database: Database<any> | undefined
+) => {
   const tab = Math.random().toString(36).slice(2);
   const openedAt = Date.now();
+  const writes = !!database;
   const unsubscribe = port.subscribe((message) => {
     if (message?.type === 'ask') {
-      port.post({ type: 'stats', tab, openedAt, at: Date.now(), stats: { ...stats } });
+      port.post({ type: 'stats', tab, openedAt, at: Date.now(), stats: { ...stats }, writes });
+    } else if (message?.type === 'write' && message.tab === tab) {
+      const { id } = message;
+      write(database, message).then(
+        () => port.post({ type: 'written', tab, id }),
+        (err) => port.post({ type: 'written', tab, id, error: String(err?.message ?? err) })
+      );
     } else if (message?.type === 'log' && log) {
       const entries = log.after(message.after?.[tab] ?? 0);
       if (entries.length) port.post({ type: 'logEntries', tab, openedAt, entries });
@@ -182,6 +211,16 @@ const shareStats = (port: StatsPort, stats: Readonly<Stats>, log: StatementLog |
     port.post({ type: 'bye', tab });
     unsubscribe();
   };
+};
+
+/** Makes one of the page's writes through the app's database. */
+const write = async (database: Database<any> | undefined, request: DevtoolsWrite) => {
+  if (!database) throw new Error('writes are off: devtools({ allowWrites: true }) turns them on');
+  if (!database.hasCollection(request.collection)) throw new Error(`unknown collection ${request.collection}`);
+  const collection = database.collection(request.collection);
+  if (request.op === 'upsert') await collection.upsert(request.doc);
+  else if (request.op === 'remove') await collection.remove(request.key);
+  else throw new Error(`unknown write ${(request as { op: unknown }).op}`);
 };
 
 /** The port of the multi-tab driver on the web: a channel named after the driver's, closed with the database. */
@@ -225,7 +264,7 @@ export const devtools = (options: DevtoolsOptions = {}): Plugin => {
         const port = options.statsPort ?? owned;
         if (port) {
           log = (options.logStatements ?? true) ? new StatementLog(Math.max(1, options.logSize ?? 1000)) : undefined;
-          const stop = shareStats(port, context.stats, log);
+          const stop = shareStats(port, context.stats, log, options.allowWrites ? context.database : undefined);
           stopSharing = () => {
             stop();
             owned?.close();

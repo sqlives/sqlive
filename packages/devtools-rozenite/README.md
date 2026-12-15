@@ -60,7 +60,7 @@ Start Metro with `WITH_ROZENITE=true`, open React Native DevTools (`j` in Metro)
 ## Options
 
 `link.plugin(options)` is the [`devtools()` plugin](../../apps/docs/guide/plugins.md#devtools), so
-it takes the same options (`onWarning`, `logSize`, `logStatements`, `shareStats`…), and one more:
+it takes the same options (`onWarning`, `logSize`, `logStatements`, `shareStats`, `allowWrites`…), and one more:
 
 | Option  | Default                     | What                                        |
 | ------- | --------------------------- | ------------------------------------------- |

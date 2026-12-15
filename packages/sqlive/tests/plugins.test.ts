@@ -575,4 +575,78 @@ describe('devtools plugin', () => {
     // The port is the caller's: the plugin only stopped listening.
     expect(ends[0].size).toBe(0);
   });
+
+  it('writes for the devtools page through the database, only with allowWrites', async () => {
+    const ends = [new Set<(message: StatsMessage) => void>(), new Set<(message: StatsMessage) => void>()];
+    const end = (mine: number): StatsPort => ({
+      post: (message) => queueMicrotask(() => ends[1 - mine].forEach((listener) => listener(message))),
+      subscribe(listener) {
+        ends[mine].add(listener);
+        return () => void ends[mine].delete(listener);
+      },
+    });
+    const open = (allowWrites?: boolean) =>
+      createDatabase({
+        driver: new NodeSqliteDriver(),
+        collections: { tasks: v1 },
+        plugins: [devtools({ onWarning: () => undefined, statsPort: end(0), allowWrites })],
+      });
+    const page = end(1);
+    const heard: StatsMessage[] = [];
+    page.subscribe((message) => heard.push(message));
+    const answer = async <T extends StatsMessage['type']>(type: T, id?: string) => {
+      const match = (m: StatsMessage) => m.type === type && (id === undefined || (m as { id?: string }).id === id);
+      for (let i = 0; i < 200 && !heard.some(match); i++) await new Promise((resolve) => setTimeout(resolve, 1));
+      return heard.find(match) as Extract<StatsMessage, { type: T }>;
+    };
+
+    // Off by default: the tab says so, and refuses.
+    let db = await open();
+    page.post({ type: 'ask' });
+    let stats = await answer('stats');
+    expect(stats.writes).toBe(false);
+    page.post({ type: 'write', tab: stats.tab, id: 'w0', op: 'remove', collection: 'tasks', key: 1 });
+    expect((await answer('written', 'w0')).error).toMatch(/allowWrites/);
+    await db.close();
+    heard.length = 0;
+
+    db = await open(true);
+    const tasks = db.collection('tasks');
+    await tasks.bulkUpsert(docs.slice(0, 3));
+    const seen: unknown[][] = [];
+    const stop = tasks.live({ selector: {}, sort: [{ id: 'asc' }] }).subscribe((list) => seen.push(list));
+    page.post({ type: 'ask' });
+    stats = await answer('stats');
+    expect(stats.writes).toBe(true);
+
+    // A write addressed to another tab is not this one's.
+    page.post({ type: 'write', tab: 'other', id: 'w1', op: 'remove', collection: 'tasks', key: 1 });
+    page.post({
+      type: 'write',
+      tab: stats.tab,
+      id: 'w2',
+      op: 'upsert',
+      collection: 'tasks',
+      doc: { ...docs[0], title: 'Edited' },
+    });
+    expect(await answer('written', 'w2')).toEqual({ type: 'written', tab: stats.tab, id: 'w2' });
+    page.post({ type: 'write', tab: stats.tab, id: 'w3', op: 'remove', collection: 'tasks', key: 2 });
+    await answer('written', 'w3');
+    expect(heard.some((m) => m.type === 'written' && m.id === 'w1')).toBe(false);
+    expect((await tasks.find()).map((doc) => [doc.id, doc.title])).toEqual([
+      [1, 'Edited'],
+      [3, 'Task 3'],
+    ]);
+    // The app's live queries follow the page's writes.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((seen.at(-1) as { id: number }[]).map((doc) => doc.id)).toEqual([1, 3]);
+
+    page.post({ type: 'write', tab: stats.tab, id: 'w4', op: 'upsert', collection: 'nope', doc: { id: 9 } });
+    expect((await answer('written', 'w4')).error).toMatch(/unknown collection nope/);
+    page.post({ type: 'write', tab: stats.tab, id: 'w5', op: 'upsert', collection: 'tasks', doc: { id: 'x' } });
+    expect((await answer('written', 'w5')).error).toBeTruthy();
+
+    stop();
+    await db.close();
+  });
 });

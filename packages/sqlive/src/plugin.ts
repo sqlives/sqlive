@@ -1,3 +1,4 @@
+import type { Database } from './database';
 import type { DriverCandidate } from './query';
 import type { StoredLayout, TableDef } from './table';
 import type { ChangeMap, Query, SqlDriver, SqlStatement, Stats, UpdateQuery } from './types';
@@ -86,8 +87,10 @@ export type Plugin = {
    * collections an earlier schema stored and this one does not declare: their tables are still in
    * the file, and `dropStatements` (run in one transaction) removes them and their record.
    * `stats` is the database's own counters, kept current as it runs: read them, never write.
+   * `database` is the database being opened, for a plugin that writes through it (devtools).
    */
   onOpen?(context: {
+    database: Database<any>;
     driver: SqlDriver;
     tables: TableDef[];
     removed: RemovedCollection[];

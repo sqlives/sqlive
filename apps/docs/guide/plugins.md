@@ -126,14 +126,15 @@ devtools({
 });
 ```
 
-| Option          | Default        | What                                                                       |
-| --------------- | -------------- | -------------------------------------------------------------------------- |
-| `onWarning`     | `console.warn` | Called once per distinct statement whose plan has warnings                 |
-| `maxStatements` | `500`          | Distinct statements remembered, so each is explained once                  |
-| `shareStats`    | `true`         | Answer the [devtools page](./devtools#the-app-s-counters) with `db.stats`  |
-| `logStatements` | `true`         | Keep the last calls to the driver for the page's [Log tab](./devtools#log) |
-| `logSize`       | `1000`         | Calls kept for the Log tab                                                 |
-| `statsPort`     | web channel    | Where the page asks when it is not a tab of the app (a debugger bridge)    |
+| Option          | Default        | What                                                                                          |
+| --------------- | -------------- | --------------------------------------------------------------------------------------------- |
+| `onWarning`     | `console.warn` | Called once per distinct statement whose plan has warnings                                    |
+| `maxStatements` | `500`          | Distinct statements remembered, so each is explained once                                     |
+| `shareStats`    | `true`         | Answer the [devtools page](./devtools#the-app-s-counters) with `db.stats`                     |
+| `logStatements` | `true`         | Keep the last calls to the driver for the page's [Log tab](./devtools#log)                    |
+| `logSize`       | `1000`         | Calls kept for the Log tab                                                                    |
+| `statsPort`     | web channel    | Where the page asks when it is not a tab of the app (a debugger bridge)                       |
+| `allowWrites`   | `false`        | Let the page [edit and delete documents](./devtools#editing-documents), through this database |
 
 A report has the query's `collection`, `kind` (`find`, `live`, `count`), `statement`, `plan` and
 `warnings`. Meant for development builds: each new statement costs an extra round trip.
