@@ -36,6 +36,14 @@ export type UpsertOptions<Doc = any> = {
    * statement as the write.
    */
   ifNewer?: (keyof Doc & string) | (string & {});
+  /**
+   * Replaces an existing document only if the incoming one differs from it, so writing again what
+   * is stored changes nothing and tells no live query: for data that comes along with others, such
+   * as a record embedded in every event, written each time it arrives. Compared as stored (the
+   * document's JSON), in SQLite, in the same statement as the write; the same fields in another
+   * order count as a change. With `ifNewer` too, both must hold.
+   */
+  ifChanged?: boolean;
 };
 
 export type WriteOp = {
@@ -1051,19 +1059,25 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
 
   /**
    * Inserts the document, or replaces the one with the same primary key. Resolves to whether it
-   * was written, which is always the case without `ifNewer`.
+   * was written, which is always the case without `ifNewer` or `ifChanged`.
    */
   async upsert(doc: Doc, options?: UpsertOptions<Doc>): Promise<boolean> {
     return (await this.bulkUpsert([doc], options)) > 0;
   }
 
-  /** Resolves to how many documents were written: all of them without `ifNewer`. */
+  /** Resolves to how many documents were written: all of them without `ifNewer` or `ifChanged`. */
   async bulkUpsert(docs: Doc[], options?: UpsertOptions<Doc>): Promise<number> {
     if (!docs.length) return 0;
     const ifNewer = options?.ifNewer as string | undefined;
+    const ifChanged = !!options?.ifChanged;
     // Built first: a field that cannot be compared throws before anything is queued.
-    const sql = ifNewer
-      ? this.def.upsertSql({ onlyIf: this.def.notOlderCondition(ifNewer), returning: true })
+    const conditions = [
+      ...(ifNewer ? [this.def.notOlderCondition(ifNewer)] : []),
+      ...(ifChanged ? [this.def.changedCondition()] : []),
+    ];
+    const conditional = conditions.length > 0;
+    const sql = conditional
+      ? this.def.upsertSql({ onlyIf: conditions.join(' AND '), returning: true })
       : this.def.upsertSql();
     const batchParams: SqlValue[][] = [];
     const written: Written[] = [];
@@ -1078,17 +1092,25 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
       indexed.push({ doc, raw });
     }
     return this.host.write<number>(
-      this.op(ifNewer ? { kind: 'upsert', docs: normalized, ifNewer } : { kind: 'upsert', docs: normalized }, {
-        keys: this.def.tracked ? written.map((w) => w.key) : undefined,
-        statements: [
-          { sql, batchParams: this.def.inKeyOrder(batchParams) },
-          ...this.def.searchWrites(indexed, { conditional: !!ifNewer }),
-        ],
-        // With a condition, only the rows that came back were written.
-        finish: ifNewer
-          ? ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.length })
-          : () => ({ changes: this.changesFromWritten(written), value: written.length }),
-      })
+      this.op(
+        {
+          kind: 'upsert',
+          docs: normalized,
+          ...(ifNewer ? { ifNewer } : {}),
+          ...(ifChanged ? { ifChanged } : {}),
+        },
+        {
+          keys: this.def.tracked ? written.map((w) => w.key) : undefined,
+          statements: [
+            { sql, batchParams: this.def.inKeyOrder(batchParams) },
+            ...this.def.searchWrites(indexed, { conditional }),
+          ],
+          // With a condition, only the rows that came back were written.
+          finish: conditional
+            ? ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.length })
+            : () => ({ changes: this.changesFromWritten(written), value: written.length }),
+        }
+      )
     );
   }
 

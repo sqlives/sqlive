@@ -69,6 +69,26 @@ await tasks.upsert({ ...task, updated_at: 250, title: 'newer' }, { ifNewer: 'upd
   field with a column is compared through it.
 - Live queries hear only about documents that were written.
 
+### Only changes: `ifChanged`
+
+Some data comes along with other data and is written every time it arrives, such as the author
+embedded in each message of a feed. Written as is, every copy replaces the stored one and every
+live query that shows it runs again, though nothing changed. With `ifChanged`, an existing document
+is replaced only when the incoming one differs:
+
+```ts
+await users.upsert({ id: 'u1', name: 'Ann' }); // true
+await users.upsert({ id: 'u1', name: 'Ann' }, { ifChanged: true }); // false: the same, nothing written
+await users.upsert({ id: 'u1', name: 'Ann B.' }, { ifChanged: true }); // true
+```
+
+- The documents are compared as stored, as JSON, in SQLite, in the statement that writes. The same
+  fields in another order count as a change: the write then happens, which is never wrong.
+- A document that is not stored yet is always inserted.
+- Live queries hear only about documents that were written, so a query that shows or populates
+  the document does not run again for an equal one.
+- With `ifNewer` too, a document is written only when both hold.
+
 ## bulkUpsert
 
 `upsert` for many documents: one statement, reused for every document, in one transaction. This is
@@ -79,6 +99,9 @@ const written = await tasks.bulkUpsert(page.tasks); // page.tasks.length
 
 // With ifNewer: resolves to how many were not older than what was stored.
 const fresh = await tasks.bulkUpsert(page.tasks, { ifNewer: 'updated_at' });
+
+// With ifChanged: how many differed from what was stored.
+const changed = await users.bulkUpsert(page.users, { ifChanged: true });
 ```
 
 When a primary key appears twice in one call, the later document wins.

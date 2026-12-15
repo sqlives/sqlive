@@ -210,6 +210,27 @@ describe('views', () => {
     expect(after[1]).toBe(before[1]);
     live.stop();
   });
+
+  it.each([
+    ['held in memory', 'labelsInMemory', 'label_mem'],
+    ['read from SQLite', 'labels', 'label_docs'],
+  ] as const)('runs no query again for labels %s written unchanged with ifChanged', async (_, relation, source) => {
+    const { db, tasks } = await open();
+    const live = watch<any>(tasks.live({ sort: [{ at: 'asc' }] }, { populate: [relation] }));
+    await settle();
+    const emitted = live.seen.length;
+    expect(await db.collection(source).bulkUpsert(LABELS, { ifChanged: true })).toBe(0);
+    await settle();
+    expect(live.seen.length).toBe(emitted);
+    // A changed one is written, and the query runs again with it.
+    expect(
+      await db.collection(source).bulkUpsert([{ ...LABELS[1], name: 'guide' }, LABELS[0]], { ifChanged: true })
+    ).toBe(1);
+    await settle();
+    expect(live.last()[0][relation].map((label: any) => label.name)).toEqual(['guide', 'bug']);
+    expect(await db.collection(source).get(2)).toEqual({ id: 2, name: 'guide', archived: false });
+    live.stop();
+  });
 });
 
 describe('populate on search', () => {

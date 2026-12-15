@@ -935,7 +935,7 @@ export class TableDef {
    * triggers do it.
    *
    * - `js` replaces each document's entries. With `conditional` (an upsert that may skip rows, as
-   *   `ifNewer` does), only where the row now holds this very document.
+   *   `ifNewer` and `ifChanged` do), only where the row now holds this very document.
    * - `hash` indexes the rows the triggers noted as pending, those whose texts the write changed,
    *   and empties the pending table. Rows a condition skipped were never noted.
    *
@@ -1262,6 +1262,16 @@ export class TableDef {
       throw new SqliveQueryError(`ifNewer needs a field with one value, and ${path} is an array`);
     }
     return `NOT COALESCE(${stored} > ${incoming}, 0)`;
+  }
+
+  /**
+   * The `onlyIf` of an upsert that leaves an equal document alone: true when the stored row's JSON
+   * differs from the incoming one's. The other columns are read from the document, so they cannot
+   * differ while it is the same.
+   */
+  changedCondition(): string {
+    const data = quoteIdent(DATA_COLUMN);
+    return `${quoteIdent(this.name)}.${data} IS NOT excluded.${data}`;
   }
 
   /**

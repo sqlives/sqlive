@@ -358,6 +358,49 @@ describe('writes', () => {
     stop();
   });
 
+  it('upsert with ifChanged writes only what differs, and tells live queries only about that', async () => {
+    const { db, tasks } = await open();
+    const live = tasks.live({ selector: { project_id: 1 }, sort: [{ id: 'asc' }] });
+    const seen: Task[][] = [];
+    const stop = live.subscribe((docs) => seen.push(docs));
+    const task = { ...makeTask(2, rng(1)), project_id: 1, title: 'first' };
+    // Not stored yet: inserted.
+    expect(await tasks.upsert(task, { ifChanged: true })).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const emitted = seen.length;
+    // The same again: nothing written, nothing told.
+    expect(await tasks.upsert({ ...task }, { ifChanged: true })).toBe(false);
+    await db.batch((tx) => tx.collection('tasks').bulkUpsert([{ ...task }], { ifChanged: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen.length).toBe(emitted);
+    // Different: written.
+    expect(await tasks.upsert({ ...task, title: 'second' }, { ifChanged: true })).toBe(true);
+    expect(live.getSnapshot().map((d) => d.title)).toEqual(['second']);
+
+    // A bulk upsert counts the ones it wrote.
+    const others = [3, 4].map((id) => ({ ...makeTask(id, rng(id)), project_id: 2 }));
+    await tasks.bulkUpsert(others);
+    const count = await tasks.bulkUpsert(
+      [{ ...task, title: 'second' }, others[0], { ...others[1], title: 'changed' }, { ...makeTask(5, rng(5)) }],
+      { ifChanged: true }
+    );
+    expect(count).toBe(2);
+    expect((await tasks.findByIds([4, 5])).map((d) => d.id)).toEqual([4, 5]);
+    expect((await tasks.get(4))!.title).toBe('changed');
+
+    // With ifNewer, both must hold: an older document is skipped even when it differs.
+    const versioned = { ...task, updated_at: 100 };
+    await tasks.upsert(versioned);
+    expect(
+      await tasks.upsert({ ...versioned, updated_at: 50, title: 'old' }, { ifNewer: 'updated_at', ifChanged: true })
+    ).toBe(false);
+    expect(await tasks.upsert({ ...versioned }, { ifNewer: 'updated_at', ifChanged: true })).toBe(false);
+    expect(await tasks.upsert({ ...versioned, title: 'same time' }, { ifNewer: 'updated_at', ifChanged: true })).toBe(
+      true
+    );
+    stop();
+  });
+
   it('insert leaves stored documents alone and says which keys it inserted', async () => {
     const { db, tasks, comments } = await open();
     const live = tasks.live({ selector: { project_id: 1 }, sort: [{ id: 'asc' }] });
