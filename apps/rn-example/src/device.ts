@@ -46,7 +46,11 @@ export const devtoolsLink = sqliveDevtools();
 export const openPlayground = async (mode: Mode): Promise<{ db: PlaygroundDB; openMs: number }> => {
   const started = performance.now();
   const driver = new OpSqliteDriver(open({ name: 'playground.db' }), driverOptions(mode));
-  const db = await createDatabase({ driver, collections, plugins: [devtoolsLink.plugin({ title: 'Playground' })] });
+  const db = await createDatabase({
+    driver,
+    collections,
+    plugins: [devtoolsLink.plugin({ title: 'Playground', allowWrites: true })],
+  });
   return { db, openMs: performance.now() - started };
 };
 

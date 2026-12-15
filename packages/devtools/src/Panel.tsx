@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { StatementSource } from 'sqlive';
 import type { Inspector, StatsPort } from 'sqlive/plugins';
 import { AppStats } from './AppStats';
+import { AppWriter } from './appWriter';
 import { formatBytes } from './format';
 import { StatementLogStore } from './statementLog';
 import { DataView } from './views/DataView';
@@ -91,6 +92,9 @@ export function Panel({ inspector, heading, status, stats }: PanelProps) {
   // The app's calls to its driver, asked for once the Log tab is first shown and kept after.
   const log = useMemo(() => (stats ? new StatementLogStore(stats) : undefined), [stats]);
   useEffect(() => () => log?.stop(), [log]);
+  // Edits and deletes of the Data tab, made by the app's own database.
+  const writer = useMemo(() => (stats ? new AppWriter(stats) : undefined), [stats]);
+  useEffect(() => () => writer?.stop(), [writer]);
   const list = inspector.collectionList;
   const info = list.find((c) => c.name === current);
   // Full-text search only for a collection that has some.
@@ -222,6 +226,7 @@ export function Panel({ inspector, heading, status, stats }: PanelProps) {
                 inspector={inspector}
                 info={info}
                 version={changes.tables[info.name] || 0}
+                writer={writer}
                 initial={dataStates.current.get(info.name)}
                 onState={(state) => dataStates.current.set(info.name, state)}
               />

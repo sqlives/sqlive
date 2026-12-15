@@ -20,6 +20,11 @@ export default defineConfig([
     sourcemap: true,
     target: 'es2022',
     noExternal: [/.*/],
+    // The JSON editor (CodeMirror) is a file of its own, loaded the first time Edit opens.
+    splitting: true,
+    esbuildOptions(options) {
+      options.chunkNames = 'standalone-[name]';
+    },
     env: { NODE_ENV: 'production' },
     minify: true,
     onSuccess: async () => copyFileSync('src/devtools.html', 'dist/devtools.html'),

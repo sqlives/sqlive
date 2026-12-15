@@ -5,14 +5,14 @@ their documents, queries with their plans, full-text search, read-only SQL, stru
 It is a page of its own, opened next to the app, not a browser extension: nothing to install in
 the browser, and it works in any browser the app runs in.
 
-| Tab       | Shows                                                                                |
-| --------- | ------------------------------------------------------------------------------------ |
-| Data      | Documents of a collection by selector, sort and page; search; one document as JSON   |
-| Explain   | (on Data) the SQL a query compiles to, SQLite's plan, and warnings for full scans    |
-| Query     | One SQL statement that reads, with its rows                                          |
-| Structure | Columns, indexes, array indexes and search fields, and the SQL SQLite keeps for them |
-| Size      | `db.size({ collections: true })`: each collection, its indexes and its search tables |
-| Log       | Every SQL statement the app runs, with where it came from, its time and its rows     |
+| Tab       | Shows                                                                                                 |
+| --------- | ----------------------------------------------------------------------------------------------------- |
+| Data      | Documents of a collection by selector, sort and page; search; one document as JSON, to edit or delete |
+| Explain   | (on Data) the SQL a query compiles to, SQLite's plan, and warnings for full scans                     |
+| Query     | One SQL statement that reads, with its rows                                                           |
+| Structure | Columns, indexes, array indexes and search fields, and the SQL SQLite keeps for them                  |
+| Size      | `db.size({ collections: true })`: each collection, its indexes and its search tables                  |
+| Log       | Every SQL statement the app runs, with where it came from, its time and its rows                      |
 
 What it shows follows the app: a write in any tab refreshes the counts and the page of documents
 on screen, at most twice a second.
@@ -184,7 +184,10 @@ It returns `open()`, `close()`, `toggle()` and `unmount()`.
 ### Without a bundler
 
 The package also ships a page that needs nothing else: `dist/devtools.html` and
-`dist/standalone.js` (about 100 KB gzipped), which holds SQLive and React. Copy both into the app's static files, then set
+`dist/standalone.js` (about 100 KB gzipped), which holds SQLive and React, with
+`dist/standalone-chunk.js` it imports. `dist/standalone-codeEditor.js` (about 120 KB gzipped) is the
+JSON editor of [Edit](#editing-documents), loaded the first time Edit opens; without it, Edit shows
+a plain text box. Copy `devtools.html` and the `standalone*.js` files into the app's static files, then set
 the file name and the worker's URL at the bottom of `devtools.html`:
 
 ```html
@@ -212,9 +215,30 @@ const devtools = await mount(element, { databases: [{ driver, title: 'local copy
 await devtools.unmount();
 ```
 
+## Editing documents
+
+With `devtools({ allowWrites: true })` in the app, the document open on the Data tab has
+**Edit** and **Delete**. Edit shows the document as JSON in an editor (CodeMirror, loaded the first
+time: highlighting, folding, and a mark where the JSON is wrong); **Save** (⌘S) replaces it, and its
+primary key stays as it is. Delete asks once more, then removes it.
+
+The page does not write these itself: it asks one tab of the app, and that tab's database writes,
+the same way as the app's own writes. Computed fields are worked out again, search follows, the
+`beforeCommit` and `afterCommit` hooks run, and the app's live queries update. An error (a
+`beforeCommit` that refuses the write, a primary key the table cannot take) shows next to the
+document. SQLive does not check the types of what it writes, so when an edit changes the kind of a
+field's value (a boolean to a string), the page says which and saves only when asked again.
+
+```ts
+plugins: [...(import.meta.env.DEV ? [devtools({ allowWrites: true })] : [])],
+```
+
+Without `allowWrites`, the buttons are off and say why. They are also off when no tab of the app
+answers, or when the page has no way to reach the app (a `driver` given to `mount` with no `stats`).
+
 ## Read only
 
-The page never writes. Collections it opens reject writes, and the Query tab runs a statement
+Apart from the edits above, made by the app, the page never writes. Collections it opens reject writes, and the Query tab runs a statement
 only when SQLite's bytecode for it opens no write transaction: `SELECT`, `EXPLAIN`, and a
 `PRAGMA` that sets nothing pass; `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `VACUUM` and
 transaction statements are refused. A write behind the app's back would leave its live queries

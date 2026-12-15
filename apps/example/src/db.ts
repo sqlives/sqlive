@@ -64,14 +64,14 @@ export const openDatabase = async (persistent: boolean, multiTab: boolean): Prom
     addEventListener('pagehide', () => worker.terminate());
     driver = await WorkerSqlDriver.open(worker, { fileName: FILE_NAME, persistent });
   }
-  // devtools(): plan warnings in the console, and counters for the devtools page. migration(): a
-  // schema change (an index, a search field's cleanup) is applied to the stored data instead of
-  // starting the collection over. autoCompact: the space a deleted project leaves goes back to OPFS
+  // devtools(): plan warnings in the console, counters for the devtools page, and its Edit and
+  // Delete (allowWrites). migration(): a schema change (an index, a search field's cleanup) is
+  // applied to the stored data instead of starting the collection over. autoCompact: the space a deleted project leaves goes back to OPFS
   // in the background.
   const db = await createDatabase({
     driver,
     collections,
-    plugins: [devtools(), migration()],
+    plugins: [devtools({ allowWrites: true }), migration()],
     autoCompact: autoCompactOption(savedAutoCompact()),
   });
   return { db, driver, openMs: performance.now() - started };

@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Explanation, SearchHit } from 'sqlive';
 import type { InspectedCollection, Inspector } from 'sqlive/plugins';
+import type { AppWriter, WriterState } from '../appWriter';
 import { columnsOf, formatMs, parseLoose } from '../format';
 import { Grid } from '../Grid';
+import { JsonEditor } from '../JsonEditor';
 import { JsonPane } from '../JsonView';
 
 /** What the Data tab remembers per collection while another one is shown. */
@@ -29,10 +31,12 @@ export type DataViewProps = {
   version: number;
   initial?: DataState;
   onState: (state: DataState) => void;
+  /** Makes the Edit and Delete of a document, through the app's database. None when the page cannot reach the app. */
+  writer?: AppWriter;
 };
 
 /** Documents of one collection, by selector, sort and page, or by full-text search. */
-export function DataView({ inspector, info, version, initial, onState }: DataViewProps) {
+export function DataView({ inspector, info, version, initial, onState, writer }: DataViewProps) {
   const collection = inspector.collection(info.name);
   const pk = info.layout.pk;
   // What the boxes hold, and what the page on screen was read with.
@@ -216,16 +220,181 @@ export function DataView({ inspector, info, version, initial, onState }: DataVie
           onSelect={(row) => setSelected(row[pk])}
         />
         {doc && (
-          <JsonPane
+          <DocPane
             key={String(selected)}
-            title={`${pk} ${String(selected)}`}
+            collection={info.name}
+            pk={pk}
+            doc={doc}
             note={hit && `score ${hit.score.toFixed(2)} · matched in ${hit.fields.join(', ')}`}
-            value={doc}
+            writer={writer}
             onClose={() => setSelected(undefined)}
           />
         )}
       </div>
     </>
+  );
+}
+
+const UNREACHABLE: WriterState = {
+  ready: false,
+  reason: 'Edits are made by the app, and this page cannot reach it (no stats port).',
+};
+const unreachable = () => UNREACHABLE;
+
+const kindOf = (value: unknown) => (value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value);
+
+/**
+ * Fields whose kind of value the edit changed (a boolean now a string, say). SQLive does not check
+ * the types of what it writes, so the page asks before writing one.
+ */
+const changedKinds = (before: Record<string, unknown>, after: Record<string, unknown>) =>
+  Object.keys(after)
+    .filter((field) => field in before && before[field] !== null && after[field] !== null)
+    .filter((field) => kindOf(before[field]) !== kindOf(after[field]))
+    .map((field) => `${field} was ${kindOf(before[field])}, now ${kindOf(after[field])}`);
+const noSubscribe = () => () => undefined;
+
+/**
+ * One document: as a tree, or as JSON text to edit. Saving replaces the document and Delete
+ * removes it, both made by the app's own database, so its live queries and search follow.
+ */
+function DocPane({
+  collection,
+  pk,
+  doc,
+  note,
+  writer,
+  onClose,
+}: {
+  collection: string;
+  pk: string;
+  doc: Record<string, unknown>;
+  note?: string;
+  writer?: AppWriter;
+  onClose: () => void;
+}) {
+  const writes = useSyncExternalStore(writer?.subscribe ?? noSubscribe, writer?.get ?? unreachable);
+  const key = doc[pk] as string | number;
+  const [text, setText] = useState<string>();
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  // The text a type warning was shown for: saving it again writes it anyway.
+  const [warned, setWarned] = useState<string>();
+
+  const run = async (write: () => Promise<void>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await write();
+      return true;
+    } catch (err) {
+      setError(message(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancel = () => {
+    setText(undefined);
+    setError(undefined);
+  };
+
+  const save = async (current = text!) => {
+    let edited: unknown;
+    try {
+      edited = JSON.parse(current);
+    } catch (err) {
+      setError(`Not JSON: ${message(err)}`);
+      return;
+    }
+    if (!edited || typeof edited !== 'object' || Array.isArray(edited)) {
+      setError('A document is a JSON object.');
+      return;
+    }
+    const next = edited as Record<string, unknown>;
+    if (next[pk] !== key) {
+      setError(`${pk} cannot change here: it stays ${JSON.stringify(key)}.`);
+      return;
+    }
+    const changed = changedKinds(doc, next);
+    if (changed.length && warned !== current) {
+      setWarned(current);
+      setError(`${changed.join('; ')}. Save again to write it anyway.`);
+      return;
+    }
+    if (await run(() => writer!.write({ op: 'upsert', collection, doc: next }))) setText(undefined);
+  };
+
+  const remove = async () => {
+    if (await run(() => writer!.write({ op: 'remove', collection, key }))) onClose();
+    else setConfirming(false);
+  };
+
+  const title = `${pk} ${String(key)}`;
+  if (text !== undefined) {
+    return (
+      <div className="sqd-detail">
+        <div className="sqd-bar">
+          <strong className="sqd-detail-title">{`Editing ${title}`}</strong>
+          <span style={{ flex: 1 }} />
+          <button className="sqd-primary" disabled={busy} title="Replace the document (⌘S)" onClick={() => void save()}>
+            Save
+          </button>
+          <button disabled={busy} title="Esc" onClick={cancel}>
+            Cancel
+          </button>
+        </div>
+        <div className="sqd-note">Saving replaces the whole document; the app works out its computed fields again.</div>
+        {error && <p className="sqd-error">{error}</p>}
+        <JsonEditor initial={text} onChange={setText} onSave={(current) => void save(current)} onCancel={cancel} />
+      </div>
+    );
+  }
+
+  const actions = confirming ? (
+    <>
+      <button className="sqd-danger sqd-primary" disabled={busy} onClick={() => void remove()}>
+        {`Delete ${title}?`}
+      </button>
+      <button disabled={busy} onClick={() => setConfirming(false)}>
+        Keep
+      </button>
+    </>
+  ) : (
+    <>
+      <button
+        disabled={!writes.ready}
+        title={writes.ready ? 'Edit the document as JSON' : writes.reason}
+        onClick={() => {
+          setError(undefined);
+          setText(JSON.stringify(doc, null, 2));
+        }}
+      >
+        Edit
+      </button>
+      <button
+        className="sqd-danger"
+        disabled={!writes.ready}
+        title={writes.ready ? 'Delete the document' : writes.reason}
+        onClick={() => {
+          setError(undefined);
+          setConfirming(true);
+        }}
+      >
+        Delete
+      </button>
+    </>
+  );
+  return (
+    <JsonPane
+      title={title}
+      note={error ? <span className="sqd-error">{error}</span> : note}
+      value={doc}
+      actions={actions}
+      onClose={onClose}
+    />
   );
 }
 

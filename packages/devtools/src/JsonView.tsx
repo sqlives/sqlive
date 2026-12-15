@@ -69,11 +69,14 @@ export function JsonPane({
   title,
   note,
   value,
+  actions,
   onClose,
 }: {
   title: ReactNode;
   note?: ReactNode;
   value: unknown;
+  /** Buttons before Copy and Close: Edit and Delete of a document. */
+  actions?: ReactNode;
   onClose: () => void;
 }) {
   // Remounting the tree with another depth opens or folds every level.
@@ -89,6 +92,7 @@ export function JsonPane({
         <button title="Fold to the first level" onClick={() => setOpen((o) => ({ depth: 1, n: o.n + 1 }))}>
           Collapse
         </button>
+        {actions}
         <button onClick={() => void navigator.clipboard?.writeText(JSON.stringify(value, null, 2))}>Copy</button>
         <button onClick={onClose}>Close</button>
       </div>

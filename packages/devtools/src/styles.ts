@@ -118,8 +118,13 @@ export const css = /* css */ `
 .sqd-detail.sqd-grow .sqd-grid { flex: 1; }
 .sqd-detail pre { flex: 1; }
 .sqd-detail-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.sqd-detail > .sqd-bar { flex-wrap: nowrap; gap: 4px; }
+.sqd-detail > .sqd-bar { gap: 4px; }
 .sqd-detail > .sqd-bar button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+.sqd-detail .sqd-code { flex: 1; min-height: 200px; overflow: hidden; }
+.sqd-detail .sqd-code[hidden] { display: none; }
+.sqd-detail textarea.sqd-edit { flex: 1; min-height: 200px; resize: none; white-space: pre; tab-size: 2; }
+.sqd button.sqd-danger { color: var(--error); }
+.sqd button.sqd-danger.sqd-primary { background: var(--error); border-color: var(--error); color: #fff; }
 .sqd-json {
   flex: 1; overflow: auto; font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--panel);
   border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
