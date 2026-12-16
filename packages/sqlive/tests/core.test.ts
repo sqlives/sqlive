@@ -616,6 +616,81 @@ describe('writes', () => {
   });
 });
 
+describe('upsert keepFields', () => {
+  it('keeps the fields the incoming document lacks, as stored', async () => {
+    const { tasks } = await open();
+    const { milestone: _milestone, starred: _starred, ...task } = makeTask(1, rng(1));
+    await tasks.upsert(task);
+    await tasks.patch(1, { starred: true, milestone: { id: 7 } });
+
+    // The incoming document lacks them: they stay.
+    expect(await tasks.upsert({ ...task, title: 'rewritten' }, { keepFields: ['starred', 'milestone'] })).toBe(true);
+    const stored = await tasks.get(1);
+    expect(stored!.title).toBe('rewritten');
+    expect(stored!.starred).toBe(true);
+    expect(stored!.milestone).toEqual({ id: 7 });
+
+    // One the incoming document has wins, a null included.
+    await tasks.upsert({ ...task, starred: false, milestone: undefined }, { keepFields: ['starred', 'milestone'] });
+    expect(await tasks.get(1)).toMatchObject({ starred: false, milestone: { id: 7 } });
+
+    // Without the option, the document is replaced whole.
+    await tasks.upsert(task);
+    const replaced = await tasks.get(1);
+    expect(replaced).not.toHaveProperty('starred');
+    expect(replaced).not.toHaveProperty('milestone');
+  });
+
+  it('adds nothing for a field neither has, and inserts a new document as given', async () => {
+    const { tasks } = await open();
+    const { starred: _starred, ...task } = makeTask(2, rng(2));
+    await tasks.bulkUpsert([task], { keepFields: ['starred'] });
+    expect(await tasks.get(2)).not.toHaveProperty('starred');
+    await tasks.bulkUpsert([{ ...task, title: 'again' }], { keepFields: ['starred'] });
+    expect(await tasks.get(2)).not.toHaveProperty('starred');
+  });
+
+  it('tells live queries the stored document, in a batch too', async () => {
+    const { db, tasks } = await open();
+    const { starred: _starred, ...rest } = makeTask(3, rng(3));
+    const task = { ...rest, project_id: 1 };
+    await tasks.upsert(task);
+    await tasks.patch(3, { starred: true });
+    const live = tasks.live({ selector: { project_id: 1 } });
+    const stop = live.subscribe(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await db.batch((tx) => tx.collection('tasks').upsert({ ...task, title: 'batched' }, { keepFields: ['starred'] }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(live.getSnapshot()).toEqual([expect.objectContaining({ title: 'batched', starred: true })]);
+    stop();
+  });
+
+  it('with ifChanged, compares the document with the kept fields', async () => {
+    const { tasks } = await open();
+    const { starred: _starred, ...task } = makeTask(4, rng(4));
+    await tasks.upsert(task);
+    await tasks.patch(4, { starred: true });
+    // The incoming one, with what is kept, is what is stored: nothing to write. Kept fields go last, as stored.
+    const stored = await tasks.get(4);
+    const { starred, ...incoming } = stored!;
+    expect(starred).toBe(true);
+    expect(await tasks.upsert(incoming as typeof task, { keepFields: ['starred'], ifChanged: true })).toBe(false);
+    expect(
+      await tasks.upsert({ ...incoming, title: 'changed' } as typeof task, { keepFields: ['starred'], ifChanged: true })
+    ).toBe(true);
+    expect(await tasks.get(4)).toMatchObject({ title: 'changed', starred: true });
+  });
+
+  it('refuses a field SQL alone cannot carry over', async () => {
+    const { tasks } = await open();
+    for (const field of ['id', 'priority', 'project_id', 'assignee.id']) {
+      await expect(tasks.upsert(makeTask(5, rng(5)), { keepFields: [field] })).rejects.toThrow(/cannot keep/);
+    }
+  });
+});
+
 describe('live queries', () => {
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 

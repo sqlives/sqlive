@@ -89,6 +89,38 @@ await users.upsert({ id: 'u1', name: 'Ann B.' }, { ifChanged: true }); // true
   the document does not run again for an equal one.
 - With `ifNewer` too, a document is written only when both hold.
 
+### Keeping fields the incoming document lacks: `keepFields`
+
+Some fields are set apart from the rest of the document: a choice the user made, a draft, a
+flag. When the whole document is written again from data that does not carry them, an `upsert`
+removes them. `keepFields` names those fields: a field the incoming document does not have is
+kept as stored.
+
+Here `tasks` also declares `_draft: t.string().optional()`:
+
+```ts
+await tasks.patch(1, { _draft: 'Half a reply' });
+
+// `task` has no `_draft`: kept.
+await tasks.upsert(task, { keepFields: ['_draft'] });
+(await tasks.get(1))?._draft; // 'Half a reply'
+
+// Without the option, the document is replaced whole and `_draft` is gone.
+await tasks.upsert(task);
+```
+
+- The incoming document wins when it has the field, even with `null`. When neither has it, the
+  field stays absent.
+- A document that is not stored yet is inserted as given.
+- The fields are carried over in SQLite, in the statement that writes. Nothing is read first, so
+  a `patch` of the field made just before is not lost.
+- Only top-level fields stored in the document alone. The primary key, a field with a column, and
+  a field that a computed column or the search text reads are refused, because their columns
+  would need the kept value from JavaScript. The call throws before anything is written.
+- Live queries hear about the document as stored, with the kept fields.
+- With `ifChanged`, the stored document is compared with the incoming one plus the kept fields:
+  an incoming copy that only lacks them counts as the same.
+
 ## bulkUpsert
 
 `upsert` for many documents: one statement, reused for every document, in one transaction. This is
@@ -102,6 +134,9 @@ const fresh = await tasks.bulkUpsert(page.tasks, { ifNewer: 'updated_at' });
 
 // With ifChanged: how many differed from what was stored.
 const changed = await users.bulkUpsert(page.users, { ifChanged: true });
+
+// With keepFields: every document keeps its own `_draft`.
+await tasks.bulkUpsert(page.tasks, { keepFields: ['_draft'] });
 ```
 
 When a primary key appears twice in one call, the later document wins.
@@ -257,15 +292,16 @@ Writes never run at the same time. They go through one connection, in the order 
 (from another tab, in the order they reach the tab that holds the database). There is no revision
 to pass and no conflict error. What two writes to one document leave behind depends on the calls:
 
-| Writes                            | Result                                                    |
-| --------------------------------- | --------------------------------------------------------- |
-| Two `patch` of different fields   | Both kept: each one changes the stored row, in SQL        |
-| Two `patch` of one field          | The later call wins                                       |
-| `$inc` twice                      | Both counted                                              |
-| `patch`, then `upsert`            | The upsert replaces the whole document, the patch with it |
-| Two `modify`                      | Both kept: the second one runs on the first one's result  |
-| An older `upsert` with `ifNewer`  | Skipped: the newer document stays                         |
-| Read with `get`, change, `upsert` | Loses a write made in between: use `modify`               |
+| Writes                                                    | Result                                                    |
+| --------------------------------------------------------- | --------------------------------------------------------- |
+| Two `patch` of different fields                           | Both kept: each one changes the stored row, in SQL        |
+| Two `patch` of one field                                  | The later call wins                                       |
+| `$inc` twice                                              | Both counted                                              |
+| `patch`, then `upsert`                                    | The upsert replaces the whole document, the patch with it |
+| `patch`, then `upsert` with `keepFields` naming the field | The patched field stays when the upsert lacks it          |
+| Two `modify`                                              | Both kept: the second one runs on the first one's result  |
+| An older `upsert` with `ifNewer`                          | Skipped: the newer document stays                         |
+| Read with `get`, change, `upsert`                         | Loses a write made in between: use `modify`               |
 
 ## Group commit
 

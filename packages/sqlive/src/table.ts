@@ -1225,11 +1225,16 @@ export class TableDef {
    * `returning`, the rows actually written come back as `k` and `d`, which is how a caller learns
    * which ones the condition skipped.
    */
-  upsertSql(options: { onlyIf?: string; returning?: boolean } = {}): string {
+  upsertSql(options: { onlyIf?: string; returning?: boolean; keepFields?: readonly string[] } = {}): string {
     const fields = [this.primaryPath, ...this.writtenColumns().map((c) => c.name), DATA_COLUMN];
+    const keep = options.keepFields?.length ? options.keepFields : undefined;
     const updates = fields
       .filter((f) => f !== this.primaryPath)
-      .map((f) => `${quoteIdent(f)} = excluded.${quoteIdent(f)}`);
+      .map((f) =>
+        f === DATA_COLUMN && keep
+          ? `${quoteIdent(f)} = ${this.keptDataSql(keep)}`
+          : `${quoteIdent(f)} = excluded.${quoteIdent(f)}`
+      );
     return (
       `INSERT INTO ${quoteIdent(this.name)} (${fields.map(quoteIdent).join(', ')}) ` +
       `VALUES (${fields.map(() => '?').join(', ')}) ` +
@@ -1269,9 +1274,49 @@ export class TableDef {
    * differs from the incoming one's. The other columns are read from the document, so they cannot
    * differ while it is the same.
    */
-  changedCondition(): string {
+  changedCondition(keepFields?: readonly string[]): string {
     const data = quoteIdent(DATA_COLUMN);
-    return `${quoteIdent(this.name)}.${data} IS NOT excluded.${data}`;
+    const incoming = keepFields?.length ? this.keptDataSql(keepFields) : `excluded.${data}`;
+    return `${quoteIdent(this.name)}.${data} IS NOT ${incoming}`;
+  }
+
+  /**
+   * Refuses the `keepFields` of an upsert that SQL alone cannot carry over: a field must be a top-level one stored only
+   * in the document. A column, the primary key, a field a computed column or the search text reads, or one that reads
+   * back without being stored, would also need its value from JavaScript, which an upsert that does not read first
+   * does not have.
+   */
+  assertKeepable(fields: readonly string[]): void {
+    const unread = this.computedColumns.some((column) => !column.deps);
+    fields.forEach((field) => {
+      const fail = (why: string) => {
+        throw new SqliveError(`collection ${this.name}: cannot keep ${field} on upsert: ${why}`);
+      };
+      if (!field || field.includes('.')) fail('only a top-level field can be kept');
+      if (field === this.primaryPath) fail('it is the primary key');
+      if (this.isResultField(field)) fail('it is not stored');
+      if (this.columnsOf(field).length || this.columnByName.has(field)) fail('a column reads it');
+      if (unread || this.computedColumns.some((column) => column.deps?.includes(field))) {
+        fail('a computed column may read it');
+      }
+      if (this.search?.roots.has(field)) fail('the search text reads it');
+    });
+  }
+
+  /**
+   * The stored document of an upsert that keeps `fields`: the incoming one, plus each of those fields it lacks, as the
+   * stored one has it. A field neither has stays absent (`json_patch` drops the nulls of `json_object`). The kept
+   * fields come after the incoming ones.
+   */
+  keptDataSql(fields: readonly string[]): string {
+    const stored = `${quoteIdent(this.name)}.${quoteIdent(DATA_COLUMN)}`;
+    const incoming = `excluded.${quoteIdent(DATA_COLUMN)}`;
+    const pairs = fields.map((field) => {
+      const path = jsonPathLiteral([field]);
+      const name = `'${field.replace(/'/g, "''")}'`;
+      return `${name}, json(CASE WHEN json_type(${incoming}, ${path}) IS NULL THEN ${stored} -> ${path} END)`;
+    });
+    return `json_patch(${incoming}, json_patch('{}', json_object(${pairs.join(', ')})))`;
   }
 
   /**

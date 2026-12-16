@@ -44,6 +44,14 @@ export type UpsertOptions<Doc = any> = {
    * order count as a change. With `ifNewer` too, both must hold.
    */
   ifChanged?: boolean;
+  /**
+   * Top-level fields the stored document keeps when the incoming one does not have them: fields set apart from the
+   * rest (a choice the user made, say) on documents written whole from data that does not carry them. Carried over in
+   * SQLite, in the same statement as the write, so nothing is read first. Only fields stored in the document alone: not
+   * a column, nor one a computed column or the search reads (`TableDef.assertKeepable` throws). With `ifChanged`, the
+   * document compared is the one with them.
+   */
+  keepFields?: readonly ((keyof Doc & string) | (string & {}))[];
 };
 
 export type WriteOp = {
@@ -1070,14 +1078,22 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     if (!docs.length) return 0;
     const ifNewer = options?.ifNewer as string | undefined;
     const ifChanged = !!options?.ifChanged;
-    // Built first: a field that cannot be compared throws before anything is queued.
+    const keepFields = options?.keepFields?.length ? (options.keepFields as readonly string[]) : undefined;
+    // Built first: a field that cannot be compared or kept throws before anything is queued.
+    if (keepFields) this.def.assertKeepable(keepFields);
     const conditions = [
       ...(ifNewer ? [this.def.notOlderCondition(ifNewer)] : []),
-      ...(ifChanged ? [this.def.changedCondition()] : []),
+      ...(ifChanged ? [this.def.changedCondition(keepFields)] : []),
     ];
     const conditional = conditions.length > 0;
-    const sql = conditional
-      ? this.def.upsertSql({ onlyIf: conditions.join(' AND '), returning: true })
+    // A kept field changes the document stored from the one given: the changes are told from what is stored
+    const returning = conditional || !!keepFields;
+    const sql = returning
+      ? this.def.upsertSql({
+          ...(conditional ? { onlyIf: conditions.join(' AND ') } : {}),
+          returning: true,
+          keepFields,
+        })
       : this.def.upsertSql();
     const batchParams: SqlValue[][] = [];
     const written: Written[] = [];
@@ -1098,6 +1114,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
           docs: normalized,
           ...(ifNewer ? { ifNewer } : {}),
           ...(ifChanged ? { ifChanged } : {}),
+          ...(keepFields ? { keepFields } : {}),
         },
         {
           keys: this.def.tracked ? written.map((w) => w.key) : undefined,
@@ -1106,7 +1123,7 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
             ...this.def.searchWrites(indexed, { conditional }),
           ],
           // With a condition, only the rows that came back were written.
-          finish: conditional
+          finish: returning
             ? ([rows]) => ({ changes: this.changesFromRows(rows), value: rows.length })
             : () => ({ changes: this.changesFromWritten(written), value: written.length }),
         }
