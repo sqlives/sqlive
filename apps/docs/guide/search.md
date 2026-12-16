@@ -262,8 +262,8 @@ differs is where the text comes from when a document is written:
 | `sql`            | triggers, reading the text from `_data`       | skipped                 | none                                   |
 | `column`         | triggers, reading a column of normalised text | skipped                 | a copy of each field's normalised text |
 
-- **`hash`** suits most collections: data synced from a server is often written again with its
-  text unchanged (a list fetched again, a socket event and a sync for the same row), and that costs
+- **`hash`** suits most collections: a document is often written again with its text unchanged
+  (the same list stored again, two updates of one row that touch other fields), and that costs
   little more than writing the document.
 - **`js`** is the quickest when every document is written once and its text seldom changes, like
   comments: no hash to compute or store. Each upsert of a document that is already there
@@ -539,8 +539,8 @@ of 1,000, upserts of documents already stored in batches of 500, patches one cal
   time, 70 MB more than the others for these comments. For short fields such as names the copy
   is a few bytes and the file is about the same in every mode.
 - **`js` writes a new document fastest**, about twice `hash`, but pays for each upsert of a
-  document already there, text unchanged or not. With comments written once, or twice when a
-  socket event and a sync cross, it comes out ahead: below about one upsert in four of a stored
+  document already there, text unchanged or not. With comments written once, or now and then
+  twice, it comes out ahead: below about one upsert in four of a stored
   comment, `js` costs less than `hash`.
 - **`hash` and `sql`** cost about the same; `sql` follows raw SQL writes too, `hash` can fold.
 - **Searching** costs the same in every mode: it reads the same FTS5 index.

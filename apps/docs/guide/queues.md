@@ -1,8 +1,8 @@
 # Queues
 
 A queue keeps records in the order they arrived until something acks them. It is for work that
-must survive the app closing: events from a socket still to be applied, writes still to be sent
-to a server. A record that was being handled when the app died is still at the head of the queue
+must survive the app closing: events still to be applied, changes still to be sent elsewhere. A
+record that was being handled when the app died is still at the head of the queue
 the next time it opens.
 
 ```ts

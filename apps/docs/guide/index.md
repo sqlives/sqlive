@@ -25,8 +25,8 @@ write did not touch keep their object identity, so a memoised list row does not 
 
 ## What it is not
 
-- **Not a sync engine.** SQLive stores and queries data on the device. Getting data from and to a
-  server is the app's job; SQLive makes applying what arrives cheap (`bulkUpsert`, `batch`).
+- **Not a sync engine.** SQLive stores and queries data on the device. Moving data in and out of
+  it is the app's job; SQLive makes applying what arrives cheap (`bulkUpsert`, `batch`).
 - **Not an ORM over arbitrary SQL.** Queries are Mango-style selectors (plain JSON), which is what
   lets the same query run as SQL and as the in-memory matcher.
 - **Not a framework binding.** Live queries expose `subscribe` and `getSnapshot`; a hook is a few

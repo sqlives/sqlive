@@ -190,8 +190,8 @@ export const parseLayout = (signature: string): StoredLayout => {
  * After a commit, each collection's live queries get one change set for the whole transaction.
  *
  * A table whose layout differs from the schema (see {@link TableDef.signature}) is dropped and
- * rebuilt when the database opens. That is right for a cache of server data and wrong for anything
- * else; keeping the data across a schema change is the `migration` plugin's job.
+ * rebuilt when the database opens. That is right for a cache whose data can be loaded again and
+ * wrong for anything else; keeping the data across a schema change is the `migration` plugin's job.
  */
 export class Database<C extends Record<string, CollectionSchema> = Record<string, CollectionSchema>> {
   private sqlDriver?: SqlDriver;

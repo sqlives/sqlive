@@ -172,8 +172,8 @@ export const t = {
     }),
   /**
    * A value derived from the document each time it is read, and stored nowhere: for a value the
-   * application reads but no query filters or sorts on, such as a time the server sends as text,
-   * as a number.
+   * application reads but no query filters or sorts on, such as a time stored as text, as a
+   * number.
    *
    *   last_seen_ms: t.derived(t.int(), ({ last_seen }: { last_seen?: string }) => (last_seen ? Date.parse(last_seen) : 0)),
    *

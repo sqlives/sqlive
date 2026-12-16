@@ -23,8 +23,8 @@ const db = await createDatabase({
 ## migration
 
 Keeps the data when a schema changes. Without it, a collection whose stored layout no longer
-matches its schema is dropped and created again, empty: fine for a cache of a server, not for
-anything else.
+matches its schema is dropped and created again, empty: fine for a cache whose data can be loaded
+again, not for anything else.
 
 ```ts
 migration({
@@ -122,7 +122,7 @@ devtools(); // console.warn
 
 devtools({
   onWarning: (report) =>
-    reportToDevServer({ collection: report.collection, sql: report.statement.sql, warnings: report.warnings }),
+    reportSlowQuery({ collection: report.collection, sql: report.statement.sql, warnings: report.warnings }),
 });
 ```
 

@@ -309,7 +309,7 @@ sort on, and the function does not run again. A value a write passes for it is i
 cannot have it: its column holds only the distinct elements its index needs.
 
 ```ts
-// The server sends ISO strings, which do not compare as text ('...00Z' > '...00.250Z'):
+// ISO strings do not compare as text ('...00Z' > '...00.250Z'):
 // a number to sort and compare on, that the app never has to fill in.
 last_seen_ms: t.computed(t.int(), ({ last_seen }: { last_seen?: string }) => (last_seen ? Date.parse(last_seen) : 0), {
   deps: ['last_seen'],
@@ -425,12 +425,12 @@ task.assignee; // { id: number; name: string } | null
 ### Documents from elsewhere
 
 `populate` is an option of reads, `search` included. Documents that did not come from one, such
-as a server's answer shown before it is stored, get their relations with `collection.populate`. It
+as documents shown before they are stored, get their relations with `collection.populate`. It
 returns copies, and leaves the documents given as they are:
 
 ```ts
-const fromServer = await api.searchTasks('report');
-const shown = await db.collection('tasks').populate(fromServer, { populate: ['assignee', 'labels'] });
+const found = await searchTasksElsewhere('report');
+const shown = await db.collection('tasks').populate(found, { populate: ['assignee', 'labels'] });
 ```
 
 ### onDelete

@@ -43,14 +43,14 @@ await tasks.upsert({ ...task, title: 'Write better docs' });
 ```
 
 A document without its primary key is rejected before anything is written. Use `upsert` for a
-whole document, such as one that just came from a server; to change part of one, use
+whole document, such as one just received or loaded; to change part of one, use
 [`patch`](#patch) or [`update`](#update), which do not undo a change made to the other fields in
 the meantime.
 
 ### Only newer versions: `ifNewer`
 
-A server event can arrive after a newer copy of the same document, from a reconnect or a fetch
-that raced it. `ifNewer` names the field that orders versions; the stored document is replaced
+An older copy of a document can arrive after a newer one, when two sources of it race.
+`ifNewer` names the field that orders versions; the stored document is replaced
 only when its value is not greater than the incoming one:
 
 ```ts
@@ -124,7 +124,7 @@ await tasks.upsert(task);
 ## bulkUpsert
 
 `upsert` for many documents: one statement, reused for every document, in one transaction. This is
-the fast way to store a page from a server.
+the fast way to store a page of documents.
 
 ```ts
 const written = await tasks.bulkUpsert(page.tasks); // page.tasks.length
@@ -306,8 +306,8 @@ to pass and no conflict error. What two writes to one document leave behind depe
 ## Group commit
 
 Calls issued while a transaction is in flight do not wait their turn one by one: they share the
-next transaction. A burst of writes from a socket therefore costs a few commits, not one per
-message, without any batching in the app. `maxOpsPerTransaction` on `createDatabase` caps how many
+next transaction. A burst of writes therefore costs a few commits, not one per write,
+without any batching in the app. `maxOpsPerTransaction` on `createDatabase` caps how many
 calls one transaction takes.
 
 ```ts

@@ -891,11 +891,11 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
 
   /**
    * Attaches relations to documents that were not read from this collection: documents of its
-   * shape that come from elsewhere (a server's answer) and are shown before, or without, being
-   * stored. Returns copies; the documents given are not changed.
+   * shape that come from elsewhere and are shown before, or without, being stored. Returns
+   * copies; the documents given are not changed.
    *
-   *   const fromServer = await api.searchTasks('report');
-   *   const shown = await tasks.populate(fromServer, { populate: ['labels'] });
+   *   const found = await searchTasksElsewhere('report');
+   *   const shown = await tasks.populate(found, { populate: ['labels'] });
    */
   async populate<const P extends keyof Rel & string = never>(
     docs: readonly Doc[],
