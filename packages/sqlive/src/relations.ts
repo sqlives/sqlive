@@ -1,3 +1,4 @@
+import type { PopulatePaths } from './collection';
 import type { TableDef } from './table';
 import { Throttle } from './throttle';
 import type { ChangeMap } from './types';
@@ -21,6 +22,8 @@ export interface RelationSource {
   /** The stored documents with these keys, by key. Missing ones are left out. */
   readByKeys(keys: string[]): Promise<Map<string, any>>;
   watch(watcher: CollectionWatcher): () => void;
+  /** Its own relations that `paths` name: what a nested `populate` attaches to its documents. */
+  relationsOf(paths: PopulatePaths | undefined): ResolvedRelation[];
 }
 
 /** A relation of a schema, joined to the collection its documents come from. */
@@ -34,6 +37,8 @@ export type ResolvedRelation = {
   match?: (doc: any) => boolean;
   /** The relation's `view`: what is attached in place of each document. */
   view?: (doc: any) => any;
+  /** The relations to attach to the documents this one attaches (a nested `populate`). Never with a `view`. */
+  nested?: ResolvedRelation[];
 };
 
 /**
@@ -74,9 +79,13 @@ export const relationKeys = (
   return keys;
 };
 
-/** The value of a relation, given how to find a document by key: `undefined` / `null` is missing. */
+/** Whether a relation attaches this document: it is there (`undefined` / `null` is missing) and matches. */
+const attaches = (relation: ResolvedRelation, doc: any): boolean =>
+  doc !== null && doc !== undefined && (!relation.match || relation.match(doc));
+
+/** The value of a relation, given how to find a document by key. */
 const attach = (relation: ResolvedRelation, keys: string[], find: (key: string) => any) => {
-  const keep = (doc: any) => doc !== null && doc !== undefined && (!relation.match || relation.match(doc));
+  const keep = (doc: any) => attaches(relation, doc);
   const { view } = relation;
   if (relation.many) {
     const docs: any[] = [];
@@ -106,6 +115,25 @@ export async function populateDocs(docs: any[], relations: ResolvedRelation[]): 
       return keys.size ? relation.source.readByKeys([...keys]) : new Map<string, any>();
     })
   );
+  if (relations.some((relation) => relation.nested)) {
+    await Promise.all(
+      relations.map(async (relation, r) => {
+        if (!relation.nested) return;
+        // By key from here on, a source held in memory too: a commit may replace its documents during the reads.
+        const byKey = new Map<string, any>();
+        for (const perRelation of keysByDoc) {
+          for (const key of perRelation[r]) {
+            if (byKey.has(key)) continue;
+            const doc = found[r] ? found[r]!.get(key) : relation.source.memoryDoc(key);
+            if (attaches(relation, doc)) byKey.set(key, doc);
+          }
+        }
+        const copies = await populateCopies(byKey.values(), relation.nested);
+        byKey.forEach((doc, key) => byKey.set(key, copies.get(doc)));
+        found[r] = byKey;
+      })
+    );
+  }
   docs.forEach((doc, i) => {
     relations.forEach((relation, r) => {
       const byKey = found[r];
@@ -114,6 +142,14 @@ export async function populateDocs(docs: any[], relations: ResolvedRelation[]): 
       );
     });
   });
+}
+
+/** Copies of the documents with the relations attached, by the document copied: the ones given may be shared. */
+async function populateCopies(docs: Iterable<any>, relations: ResolvedRelation[]): Promise<Map<any, any>> {
+  const copies = new Map<any, any>();
+  for (const doc of docs) copies.set(doc, { ...doc });
+  await populateDocs([...copies.values()], relations);
+  return copies;
 }
 
 type Entry = { doc: any; refs: any[] };
@@ -134,6 +170,11 @@ type Entry = { doc: any; refs: any[] };
  * The database tells sources' watchers about a commit before any live query hears of it, so a
  * commit that changes the result and the documents it refers to is delivered once, already right.
  *
+ * Nested relations are not live. The documents a nested `populate` attaches are read once for each
+ * document they are attached to, and kept with it until a commit replaces that document: a comment's
+ * task that changes is delivered with its owner as stored then, but an owner that changes (or arrives
+ * after its task, whose `owner` read as `null`) delivers nothing. Their sources are not watched.
+ *
  * With `throttleMs` it is the one place results are throttled (its live query runs without): a
  * change of the result and a change of a document it refers to wait for the same window, and the
  * work they need, reads included, runs once when it comes.
@@ -146,6 +187,12 @@ export class LivePopulator {
   private readonly caches = new Map<ResolvedRelation, Map<string, any>>();
   /** Keys being read, per relation. A commit to one of them is kept: it is newer than the read. */
   private readonly reading = new Map<ResolvedRelation, Set<string>>();
+  /**
+   * Per relation with a nested `populate`: the copy of each attached document that has its own
+   * relations attached, by the document. A commit that replaces the document leaves its copy behind,
+   * which is what reads the nested relations again.
+   */
+  private readonly nested = new Map<ResolvedRelation, WeakMap<object, any>>();
   /** Bumped when a cache is dropped, so a read that started before is not kept. */
   private epoch = 0;
   private fetching = false;
@@ -164,6 +211,7 @@ export class LivePopulator {
   ) {
     this.throttle = new Throttle(throttleMs, () => this.resolve());
     for (const relation of relations) {
+      if (relation.nested) this.nested.set(relation, new WeakMap());
       if (!relation.source.inMemory) {
         this.caches.set(relation, new Map());
         this.reading.set(relation, new Set());
@@ -238,9 +286,26 @@ export class LivePopulator {
     return missing;
   }
 
+  /** Documents the current result attaches whose nested relations are not read yet, per relation. */
+  private missingNested(): Map<ResolvedRelation, Set<any>> {
+    const missing = new Map<ResolvedRelation, Set<any>>();
+    for (const [relation, copies] of this.nested) {
+      const docs = new Set<any>();
+      for (const doc of this.base!) {
+        for (const key of relation.keysOf(doc)) {
+          const related = this.lookup(relation, key);
+          if (attaches(relation, related) && !copies.has(related)) docs.add(related);
+        }
+      }
+      if (docs.size) missing.set(relation, docs);
+    }
+    return missing;
+  }
+
   /**
-   * Brings the delivered result up to date: reads the keys it lacks, then renders. Returns whether
-   * it delivered something or started a read, which is what a throttle window is opened by.
+   * Brings the delivered result up to date: reads the keys it lacks, then the nested relations of
+   * the documents it has, then renders. Returns whether it delivered something or started a read,
+   * which is what a throttle window is opened by.
    */
   private resolve(): boolean {
     if (this.stopped || !this.base) return false;
@@ -249,28 +314,24 @@ export class LivePopulator {
       return false;
     }
     const missing = this.missing();
-    if (!missing.size) return this.render();
+    if (missing.size) return this.fetch(() => this.readMissing(missing));
+    if (this.nested.size) {
+      const nested = this.missingNested();
+      if (nested.size) return this.fetch(() => this.readNested(nested));
+    }
+    return this.render();
+  }
+
+  /** Resolves again once `read` is done. Changes that come meanwhile wait for it. */
+  private fetch(read: () => Promise<void>): true {
     this.fetching = true;
-    const epoch = this.epoch;
-    missing.forEach((keys, relation) => keys.forEach((key) => this.reading.get(relation)!.add(key)));
-    Promise.all([...missing].map(([relation, keys]) => relation.source.readByKeys(keys))).then(
-      (results) => {
-        let i = 0;
-        missing.forEach((keys, relation) => {
-          const found = results[i++];
-          const cache = this.caches.get(relation)!;
-          for (const key of keys) {
-            this.reading.get(relation)!.delete(key);
-            // A commit to the key since the read started wrote a newer state than the read saw.
-            if (epoch === this.epoch && !cache.has(key)) cache.set(key, found.get(key) ?? null);
-          }
-        });
+    read().then(
+      () => {
         this.fetching = false;
         this.again = false;
         this.resolve();
       },
       (err) => {
-        missing.forEach((keys, relation) => keys.forEach((key) => this.reading.get(relation)!.delete(key)));
         this.fetching = false;
         if (this.stopped) return;
         this.onError(err);
@@ -281,6 +342,38 @@ export class LivePopulator {
       }
     );
     return true;
+  }
+
+  private async readMissing(missing: Map<ResolvedRelation, string[]>): Promise<void> {
+    const epoch = this.epoch;
+    missing.forEach((keys, relation) => keys.forEach((key) => this.reading.get(relation)!.add(key)));
+    let results: Map<string, any>[];
+    try {
+      results = await Promise.all([...missing].map(([relation, keys]) => relation.source.readByKeys(keys)));
+    } catch (err) {
+      missing.forEach((keys, relation) => keys.forEach((key) => this.reading.get(relation)!.delete(key)));
+      throw err;
+    }
+    let i = 0;
+    missing.forEach((keys, relation) => {
+      const found = results[i++];
+      const cache = this.caches.get(relation)!;
+      for (const key of keys) {
+        this.reading.get(relation)!.delete(key);
+        // A commit to the key since the read started wrote a newer state than the read saw.
+        if (epoch === this.epoch && !cache.has(key)) cache.set(key, found.get(key) ?? null);
+      }
+    });
+  }
+
+  /** A document a commit replaces meanwhile is another object, so `resolve` reads for it again. */
+  private async readNested(missing: Map<ResolvedRelation, Set<any>>): Promise<void> {
+    await Promise.all(
+      [...missing].map(async ([relation, docs]) => {
+        const copies = await populateCopies(docs, relation.nested!);
+        copies.forEach((copy, doc) => this.nested.get(relation)!.set(doc, copy));
+      })
+    );
   }
 
   private render(): boolean {
@@ -308,7 +401,12 @@ export class LivePopulator {
       } else {
         const populated = { ...doc };
         relations.forEach((relation, r) => {
-          populated[relation.name] = attach(relation, keys[r], (key) => this.lookup(relation, key));
+          const copies = this.nested.get(relation);
+          populated[relation.name] = attach(relation, keys[r], (key) => {
+            const related = this.lookup(relation, key);
+            // Without a copy it is missing or does not match: `attach` leaves it out either way.
+            return copies && related ? (copies.get(related) ?? related) : related;
+          });
         });
         entry = { doc: populated, refs };
       }

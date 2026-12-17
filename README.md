@@ -145,8 +145,12 @@ const live = db
 - `many` relations read as an array in the order of the keys; single ones as the document or
   `null`. A key whose document is missing, or does not match `match`, is left out (or reads as
   `null`).
-- `find`, `findOne`, `get`, `findByIds`, `live`, `window` and `search` take `populate`. Relations of the
-  attached documents are not attached in turn.
+- `find`, `findOne`, `get`, `findByIds`, `live`, `window` and `search` take `populate`.
+- `populate: [{ path: 'task', populate: ['owner'] }]`, on comments, attaches relations of the attached
+  documents in turn, to any depth. **A live query does not update when a nested document changes**:
+  it follows its rows (the comments) and what is attached to them directly (the task). The owner is
+  read with its task, and again when that task is written or the live query starts again. One stored
+  after its task was read stays `null` until then.
 - A read narrows a relation with `populate: [{ path: 'labels', match: { color: 'red' } }]`, on top
   of the schema's `match`. As in Mongoose, it filters what is attached, not the documents read.
 - `view` attaches a shape of its own in place of each document, for readers that expect one the
@@ -156,10 +160,10 @@ const live = db
   rows keep their identity. It must be pure.
 - `collection.populate(docs, { populate })` attaches relations to documents of the collection's
   shape that come from elsewhere, not from a read. It returns copies.
-- A live query keeps its relations current. A commit to a document the result refers to delivers
-  new objects for the rows that show it, and only those; the query itself does not run again. A
-  commit that changes both the rows and the documents they refer to is delivered once. `throttleMs`
-  holds both kinds of change to the same window.
+- A live query keeps its relations current (not nested ones, see above). A commit to a document the
+  result refers to delivers new objects for the rows that show it, and only those; the query itself
+  does not run again. A commit that changes both the rows and the documents they refer to is
+  delivered once. `throttleMs` holds both kinds of change to the same window.
 - `cache: 'memory'` holds every document of a collection in memory, loaded when the database opens
   and kept current by every commit, including other tabs'. Relations into it cost no read, and
   `collection.cached(key)` / `cachedAll()` read it synchronously. For small collections.

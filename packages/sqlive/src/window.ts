@@ -1,4 +1,4 @@
-import type { Live, LiveOptions, PopulateOptions } from './collection';
+import type { Live, LiveOptions, PopulateOptions, PopulatePath } from './collection';
 import type { LiveQueryOptions } from './liveQuery';
 import { SqliveQueryError } from './types';
 import type { Query } from './types';
@@ -13,8 +13,8 @@ import type { Query } from './types';
  */
 export type WindowMode = 'grow' | 'range';
 
-export type WindowOptions<P extends string = string, Rel = Record<string, any>> = LiveQueryOptions &
-  PopulateOptions<P, Rel> & {
+export type WindowOptions<P = PopulatePath> = LiveQueryOptions &
+  PopulateOptions<P> & {
     /** Rows per page: the unit the window moves by. */
     pageSize: number;
     /** Default `range`. */

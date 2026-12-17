@@ -384,6 +384,34 @@ const docs = await db
   .find({ limit: 20 }, { populate: ['assignee', { path: 'labels', match: { color: 'red' } }] });
 ```
 
+### Nested populate
+
+`populate` inside an entry attaches relations of the attached documents in turn, to any depth.
+Say a comment points to a task, with a `task` relation into the `tasks` above:
+
+```ts
+const comments = await db
+  .collection('comments')
+  .find({ limit: 20 }, { populate: [{ path: 'task', populate: ['assignee'] }] });
+comments[0].task?.assignee?.name;
+```
+
+Each level costs one more read per relation that is not held in memory. A relation with a
+[view](#view) takes no nested `populate`.
+
+::: warning Live queries do not follow nested documents
+A live query follows its rows and the documents attached to them directly, here the comment and
+its task. It does **not** update when a nested document, the assignee, changes.
+
+- The assignee is read when its task is, and again when that task is written or the live query
+  starts again (the last listener leaves and one comes back).
+- An assignee stored after its task was read stays `null` until then.
+
+When a nested value must be current, read it with a live query of its own.
+:::
+
+### Links as keys
+
 Keep the link as keys on the document, and the linked records in their own collection: an array of
 keys with a multi index is the link table, kept by SQLite in the same write, with the list's sort
 order in it. A separate collection of links would cost a second query on every filtered read.

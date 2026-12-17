@@ -3,7 +3,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { createDatabase, defineCollection, t } from '../src';
-import type { DocOf, ExecuteOptions, SharedChanges, SqlDriver, SqlRow, SqlStatement, TableChange } from '../src';
+import type {
+  Collection,
+  DocOf,
+  ExecuteOptions,
+  SharedChanges,
+  SqlDriver,
+  SqlRow,
+  SqlStatement,
+  TableChange,
+} from '../src';
 import { NodeSqliteDriver } from '../src/node';
 
 /** Records the statements that read a table, and can hold their answers back. */
@@ -737,6 +746,286 @@ describe('relations across connections', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('nested populate', () => {
+  const users = defineCollection({
+    fields: { id: t.int(), name: t.string(), manager_id: t.int() },
+    primaryKey: 'id',
+    relations: { manager: { from: 'users', by: 'manager_id' } },
+  });
+  /** The same users, held in memory. */
+  const users_mem = defineCollection({
+    fields: { id: t.int(), name: t.string(), manager_id: t.int() },
+    primaryKey: 'id',
+    cache: 'memory',
+  });
+  const taskSchema = {
+    fields: { id: t.int(), title: t.string(), owner_id: t.int(), archived: t.boolean() },
+    primaryKey: 'id',
+    relations: {
+      owner: { from: 'users', by: 'owner_id' },
+      ownerInMemory: { from: 'users_mem', by: 'owner_id' },
+      ownerView: { from: 'users', by: 'owner_id', view: (user: { name: string }) => ({ who: user.name }) },
+    },
+  } as const;
+  const tasks = defineCollection(taskSchema);
+  const tasks_mem = defineCollection({ ...taskSchema, cache: 'memory' });
+  const commentsDef = defineCollection({
+    fields: { id: t.int(), task_id: t.int(), task_ids: t.array(t.int()), text: t.string() },
+    primaryKey: 'id',
+    search: { text: 1 },
+    relations: {
+      task: { from: 'tasks', by: 'task_id' },
+      taskInMemory: { from: 'tasks_mem', by: 'task_id' },
+      tasks: { from: 'tasks', by: 'task_ids', many: true, match: { archived: false } },
+      taskView: { from: 'tasks', by: 'task_id', view: (task: { title: string }) => task.title },
+    },
+  });
+
+  /** Holds back reads of `users` while `gate` is set. */
+  class GatedDriver extends NodeSqliteDriver {
+    sql: string[] = [];
+    gate?: Promise<void>;
+    fail = false;
+    override async execute(statements: SqlStatement[], options?: ExecuteOptions): Promise<SqlRow[][]> {
+      this.sql.push(...statements.map((s) => s.sql));
+      const ofUsers = statements.some((s) => /FROM "users" WHERE/.test(s.sql));
+      if (ofUsers && this.fail) throw new Error('no users');
+      const result = await super.execute(statements, options);
+      if (ofUsers && this.gate) await this.gate;
+      return result;
+    }
+    userReads = () => this.sql.filter((sql) => sql.startsWith('SELECT') && sql.includes('FROM "users" WHERE')).length;
+  }
+
+  const openComments = async () => {
+    const driver = new GatedDriver();
+    const db = await createDatabase({
+      driver,
+      collections: { users, users_mem, tasks, tasks_mem, comments: commentsDef },
+    });
+    const team = [
+      { id: 1, name: 'Ann', manager_id: 2 },
+      { id: 2, name: 'Bo', manager_id: 0 },
+    ];
+    const work = [
+      { id: 1, title: 'one', owner_id: 1, archived: false },
+      { id: 2, title: 'two', owner_id: 2, archived: false },
+      { id: 3, title: 'three', owner_id: 9, archived: false },
+      { id: 4, title: 'four', owner_id: 1, archived: true },
+    ];
+    await db.batch((tx) => {
+      tx.collection('users').bulkUpsert(team);
+      tx.collection('users_mem').bulkUpsert(team);
+      tx.collection('tasks').bulkUpsert(work);
+      tx.collection('tasks_mem').bulkUpsert(work);
+      tx.collection('comments').bulkUpsert([
+        { id: 1, task_id: 1, task_ids: [2, 4, 1], text: 'report' },
+        { id: 2, task_id: 3, task_ids: [1], text: 'lunch' },
+        { id: 3, task_id: 8, task_ids: [], text: 'gone' },
+      ]);
+    });
+    driver.sql = [];
+    return { db, driver, comments: db.collection('comments') };
+  };
+  const byId = { sort: [{ id: 'asc' as const }] };
+
+  it('attaches relations of the attached documents, to any depth', async () => {
+    const { comments } = await openComments();
+    const docs = await comments.find(byId, {
+      populate: [{ path: 'task', populate: [{ path: 'owner', populate: ['manager'] }, 'ownerInMemory'] }],
+    });
+    expect(docs[0].task!.title).toBe('one');
+    expect(docs[0].task!.owner!.name).toBe('Ann');
+    expect(docs[0].task!.owner!.manager!.name).toBe('Bo');
+    expect(docs[0].task!.ownerInMemory!.name).toBe('Ann');
+    expect(docs[1].task!.owner).toBeNull();
+    expect(docs[2].task).toBeNull();
+  });
+
+  it('attaches them to each document of a many relation, with its matches, in one read', async () => {
+    const { comments, driver } = await openComments();
+    const docs = await comments.find(byId, {
+      populate: [
+        { path: 'tasks', match: { title: { $ne: 'x' } }, populate: [{ path: 'owner', match: { name: 'Ann' } }] },
+      ],
+    });
+    // Task 4 is archived; Bo does not match.
+    expect(docs.map((d) => d.tasks.map((task) => [task.id, task.owner?.name ?? null]))).toEqual([
+      [
+        [2, null],
+        [1, 'Ann'],
+      ],
+      [[1, 'Ann']],
+      [],
+    ]);
+    expect(driver.userReads()).toBe(1);
+  });
+
+  it('works for get, search and documents given, and stores nothing of it', async () => {
+    const { db, comments } = await openComments();
+    const populate = [{ path: 'task', populate: ['owner'] }] as const;
+    const comment = (await comments.get(1, { populate }))!;
+    expect(comment.task!.owner!.name).toBe('Ann');
+    expect((await comments.search('report', { populate }))[0].doc.task!.owner!.name).toBe('Ann');
+    const [given] = await comments.populate([{ id: 9, task_id: 2, task_ids: [], text: '' }], { populate });
+    expect(given.task!.owner!.name).toBe('Bo');
+    await comments.upsert(comment);
+    expect(await comments.get(1)).not.toHaveProperty('task');
+    expect(await db.collection('tasks').get(1)).not.toHaveProperty('owner');
+  });
+
+  it('leaves documents held in memory as they are', async () => {
+    const { db, comments } = await openComments();
+    const populate = [{ path: 'taskInMemory', populate: ['ownerInMemory'] }] as const;
+    expect((await comments.get(1, { populate }))!.taskInMemory!.ownerInMemory!.name).toBe('Ann');
+    const live = watch(comments.live(byId, { populate }));
+    await settle();
+    expect(live.last()[0].taskInMemory!.ownerInMemory!.name).toBe('Ann');
+    expect(db.collection('tasks_mem').cached(1)).not.toHaveProperty('ownerInMemory');
+    live.stop();
+  });
+
+  it('refuses an unknown relation, a relation with a view, and a name given again', async () => {
+    const { comments } = await openComments();
+    const find = (populate: any): Promise<any[]> => comments.find({}, { populate });
+    await expect(find([{ path: 'task', populate: ['nope'] }])).rejects.toThrow(/tasks has no relation nope/);
+    await expect(find([{ path: 'taskView', populate: ['owner'] }])).rejects.toThrow(/taskView has a view/);
+    await expect(find(['task', { path: 'task', populate: ['owner'] }])).rejects.toThrow(/more than once/);
+    // Nothing to attach in turn: as the name alone.
+    expect((await find(['task', { path: 'task', populate: [] }]))[0].task.title).toBe('one');
+  });
+
+  describe.each([
+    ['read from SQLite', 'task', 'tasks', 'owner', 'users'],
+    ['held in memory', 'taskInMemory', 'tasks_mem', 'ownerInMemory', 'users_mem'],
+  ] as const)('on a live query, %s', (_, task, tasksName, owner, usersName) => {
+    // The names are unions here, which an entry's `path` does not take.
+    const populate: any = [{ path: task, populate: [owner] }];
+    const openLive = async () => {
+      const opened = await openComments();
+      const live = watch<any>(opened.comments.live(byId, { populate }));
+      await settle();
+      return { ...opened, live, owners: () => live.last().map((d) => d[task]?.[owner]?.name ?? null) };
+    };
+
+    it('does not follow a nested document, until the document it is attached to is written', async () => {
+      const { db, live, owners } = await openLive();
+      expect(live.seen).toHaveLength(1);
+      expect(owners()).toEqual(['Ann', null, null]);
+      const before = live.last();
+      await db.collection(usersName).patch(1, { name: 'Anna' });
+      // Stored only now: its task still reads without it.
+      await db.collection(usersName).upsert({ id: 9, name: 'Cy', manager_id: 0 });
+      await settle();
+      expect(live.seen).toHaveLength(1);
+
+      await db.collection(tasksName).patch(1, { title: 'edited' });
+      await settle();
+      expect(live.seen).toHaveLength(2);
+      expect(live.last()[0][task].title).toBe('edited');
+      expect(owners()).toEqual(['Anna', null, null]);
+      expect(live.last()[1]).toBe(before[1]);
+      live.stop();
+    });
+
+    it('keeps what a nested relation read when only the row changes, and reads again once restarted', async () => {
+      const { db, comments, live, owners } = await openLive();
+      await db.collection(usersName).patch(1, { name: 'Anna' });
+      const attached = live.last()[0][task];
+      await comments.patch(1, { text: 'changed' });
+      await settle();
+      expect(live.last()[0].text).toBe('changed');
+      expect(live.last()[0][task]).toBe(attached);
+      expect(owners()[0]).toBe('Ann');
+      live.stop();
+      const again = watch<any>(comments.live(byId, { populate }));
+      await settle();
+      expect(again.last()[0][task][owner].name).toBe('Anna');
+      again.stop();
+    });
+
+    it('delivers a task that arrives, and one removed', async () => {
+      const { db, live, owners } = await openLive();
+      await db.collection(tasksName).upsert({ id: 8, title: 'late', owner_id: 2, archived: false });
+      await settle();
+      expect(owners()).toEqual(['Ann', null, 'Bo']);
+      await db.collection(tasksName).remove(1);
+      await settle();
+      expect(live.last()[0][task]).toBeNull();
+      live.stop();
+    });
+  });
+
+  it('delivers the last state of a document replaced while its nested relations are read', async () => {
+    const { db, driver, comments } = await openComments();
+    let release!: () => void;
+    driver.gate = new Promise<void>((resolve) => (release = resolve));
+    const live = watch(comments.live(byId, { populate: [{ path: 'task', populate: ['owner'] }] }));
+    await settle();
+    expect(live.seen).toHaveLength(0);
+    await db.collection('tasks').patch(1, { title: 'edited', owner_id: 2 });
+    driver.gate = undefined;
+    release();
+    await settle();
+    expect(live.seen).toHaveLength(1);
+    expect(live.last()[0].task!.title).toBe('edited');
+    expect(live.last()[0].task!.owner!.name).toBe('Bo');
+    live.stop();
+  });
+
+  it('reports a nested read that fails, and recovers with the next change', async () => {
+    const { comments, driver } = await openComments();
+    driver.fail = true;
+    const live = watch(comments.live(byId, { populate: [{ path: 'task', populate: ['owner'] }] }));
+    await settle();
+    expect(live.errors).toHaveLength(1);
+    expect(live.seen).toHaveLength(0);
+    driver.fail = false;
+    await comments.patch(1, { text: 'again' });
+    await settle();
+    expect(live.last()[0].task!.owner!.name).toBe('Ann');
+    live.stop();
+  });
+
+  it('keeps a collection assignable to one that leaves its relations open', async () => {
+    const { comments } = await openComments();
+    const open: Collection<DocOf<typeof commentsDef>> = comments;
+    const [comment] = await open.find(byId, { populate: [{ path: 'task', populate: ['owner'] }] });
+    expect(comment.task.owner.name).toBe('Ann');
+  });
+
+  it('types the nested documents', async () => {
+    const { comments } = await openComments();
+    const docs = await comments.find(byId, {
+      populate: [
+        { path: 'task', populate: [{ path: 'owner', populate: ['manager'] }] },
+        { path: 'tasks', populate: ['ownerView'] },
+        'taskView',
+      ],
+    });
+    type User = DocOf<typeof users>;
+    const owner = docs[0].task!.owner!;
+    expectTypeOf(owner.name).toEqualTypeOf<string>();
+    expectTypeOf(owner.manager).toEqualTypeOf<User | null>();
+    expectTypeOf(docs[0].tasks[0].ownerView).toEqualTypeOf<{ who: string } | null>();
+    expectTypeOf(docs[0].taskView).toEqualTypeOf<string | null>();
+    expectTypeOf(docs[0].tasks[0]).not.toHaveProperty('owner');
+    const wrong = () => [
+      // @ts-expect-error not a relation of tasks
+      comments.find({}, { populate: [{ path: 'task', populate: ['nope'] }] }),
+      // @ts-expect-error a relation with a view has no nested populate
+      comments.find({}, { populate: [{ path: 'taskView', populate: ['owner'] }] }),
+      // @ts-expect-error a name is a string
+      comments.find({}, { populate: [{ path: 'task', populate: [{ path: 'owner', match: { name: 3 } }] }] }),
+      // @ts-expect-error not an option
+      comments.find({}, { populate: [{ path: 'task', mach: { id: 1 } }] }),
+      // @ts-expect-error not an option
+      comments.find({}, { populate: [{ path: 'task', populate: [{ path: 'owner', mach: { id: 1 } }] }] }),
+    ];
+    expect(wrong).toBeTypeOf('function');
   });
 });
 

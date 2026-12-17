@@ -6,7 +6,7 @@ import {
   ON_DELETE_TABLE_NAME,
   onDeleteCreateStatement,
 } from './collection';
-import type { CollectionHost, OnDeleteJob, Viewed, WriteOp } from './collection';
+import type { CollectionHost, OnDeleteJob, Viewed, WithNested, WriteOp } from './collection';
 import type { CollectionSchema, DocOf, RelationDef, RelationsOf } from './schema';
 import type { Plugin, StatementEvent, StatementSource } from './plugin';
 import { Queue, queueCreateStatements, queueNamesStatement, queueStatsStatement } from './queue';
@@ -84,7 +84,8 @@ type IsAny<T> = 0 extends 1 & T ? true : false;
 
 /**
  * The documents each relation of schema `S` attaches, by relation name: the document of its `from`
- * collection, or with `many` an array of them.
+ * collection, or with `many` an array of them. The relations of those documents come along, for a
+ * nested `populate`.
  */
 export type RelatedDocs<C extends Record<string, CollectionSchema>, S> =
   IsAny<RelationsOf<S>> extends true
@@ -99,7 +100,11 @@ export type RelatedDocs<C extends Record<string, CollectionSchema>, S> =
                 : Related | null
             : never
           : never;
-      };
+      } & WithNested<{
+        [N in keyof RelationsOf<S>]: RelationsOf<S>[N] extends { from: infer F extends keyof C }
+          ? RelatedDocs<C, C[F]>
+          : Record<string, any>;
+      }>;
 
 /** Writes that commit together or not at all. A single write call is a unit of one. */
 type Unit = { ops: WriteOp[]; resolve: (values: any[]) => void; reject: (err: unknown) => void };
@@ -445,7 +450,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   collection<K extends keyof C & string>(name: K): Collection<DocOf<C[K]>, RelatedDocs<C, C[K]>> {
     const found = this.collections.get(name);
     if (!found) throw new SqliveError(`unknown collection ${name}`);
-    return found;
+    return found as Collection<any, any>;
   }
 
   /**

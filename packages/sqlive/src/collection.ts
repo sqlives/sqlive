@@ -163,29 +163,102 @@ type Attached<R> = R extends Viewed<infer Value, any> ? Value : R;
 /** The document type a relation's `match` tests: the element of a `many` one, before any view. */
 type RelatedDoc<V> = V extends Viewed<any, infer Source> ? Source : V extends readonly (infer D)[] ? D : NonNullable<V>;
 
+declare const nestedRelations: unique symbol;
+
 /**
- * A relation to attach: its name, or `{ path, match }` to attach only the documents that also
- * match `match` (the schema's own `match` still applies). As with a schema's `match`, the documents
- * read are not filtered: a `many` relation leaves out what does not match, and a single one reads
- * as `null`.
+ * Where `RelatedDocs` keeps the relations of each relation's own documents, by name, for a nested
+ * `populate` to be typed. Type-level only.
  */
-export type PopulatePath<P extends string = string, Rel = Record<string, any>> =
-  P | { path: P; match?: Selector<RelatedDoc<P extends keyof Rel ? Rel[P] : any>> };
+export type WithNested<Nested> = { readonly [nestedRelations]?: Nested };
+
+/** The relations of the documents that relation `K` of `Rel` attaches. */
+type NestedOf<Rel, K> =
+  Rel extends WithNested<infer Nested>
+    ? unknown extends Nested
+      ? Record<string, any>
+      : K extends keyof Nested
+        ? Nested[K]
+        : Record<never, any>
+    : Record<string, any>;
+
+/**
+ * A relation to attach: its name, or an object to say more.
+ *
+ * - `match` attaches only the documents that also match it (the schema's own `match` still applies).
+ *   As with a schema's `match`, the documents read are not filtered: a `many` relation leaves out
+ *   what does not match, and a single one reads as `null`.
+ * - `populate` attaches relations of the attached documents in turn, to any depth. Not for a
+ *   relation with a `view`.
+ *
+ * **A live query does not follow what a nested `populate` attaches.** It follows the documents read
+ * and the ones attached to them directly. A nested document is read when the document it is attached
+ * to is, and stays as it was then until that one is written, or the live query starts again: a
+ * change to it delivers nothing, nor does it being stored after it was read as missing (`null`).
+ */
+export type PopulatePath<P extends string = string, Rel = Record<string, any>> = {
+  [K in P]:
+    | K
+    | {
+        path: K;
+        match?: Selector<RelatedDoc<K extends keyof Rel ? Rel[K] : any>>;
+        populate?: K extends keyof Rel
+          ? Rel[K] extends Viewed<any, any>
+            ? never
+            : readonly PopulatePath<keyof NestedOf<Rel, K> & string, NestedOf<Rel, K>>[]
+          : readonly PopulatePath[];
+      };
+}[P];
+
+/** Entries of `populate` whatever the collection, as `relationsOf` takes them and checks them when it runs. */
+export type PopulatePaths = readonly any[];
+
+/** Refuses an option an entry does not have, nested ones included: an inferred type is not checked for those. */
+type KnownOptions<P> = P extends string
+  ? unknown
+  : { readonly [K in Exclude<keyof P, 'path' | 'match' | 'populate'>]: never } & (P extends {
+      populate: readonly (infer N)[];
+    }
+      ? { readonly populate: readonly KnownOptions<N>[] }
+      : unknown);
+
+/** What a read of a collection with the relations `Rel` can attach. */
+export type PopulateEntry<Rel> = PopulatePath<keyof Rel & string, Rel>;
 
 /**
  * The relations to attach to each document read: see `relations` in `defineCollection`.
- * Relations of the attached documents are not attached in turn.
+ * Relations of the attached documents are attached when asked for too, with a nested `populate`;
+ * live queries do not follow those (see {@link PopulatePath}).
  *
  *   populate: ['owner', { path: 'labels', match: { color: 'red' } }]
+ *   populate: [{ path: 'task', populate: ['owner'] }]
  */
-export type PopulateOptions<P extends string = string, Rel = Record<string, any>> = {
-  populate?: readonly PopulatePath<P, Rel>[];
+export type PopulateOptions<P = PopulatePath> = {
+  // Nothing of the collection's relations here: `P` is constrained to them where it is inferred. With
+  // them, a collection would not be assignable to a `Collection<Doc>` that leaves its relations open.
+  populate?: readonly (P & KnownOptions<P>)[];
 };
 
-/** A document with the relations `P` attached. */
-export type Populated<Doc, Rel, P extends PropertyKey> = [P] extends [never]
+/** The name in an entry of `populate`. */
+type PathOf<P> = P extends string ? P : P extends { path: infer K } ? K : never;
+
+/** The nested `populate` entries given for relation `K`. */
+type NestedPaths<P, K> = P extends { path: K; populate: readonly (infer N)[] } ? N : never;
+
+/** An attached value (a document, an array of them, or `null`) with its own relations attached. */
+type PopulatedValue<Value, Rel, P> = [P] extends [never]
+  ? Value
+  : Value extends readonly (infer Doc)[]
+    ? Populated<Doc, Rel, P>[]
+    : Value extends null
+      ? Value
+      : Populated<Value, Rel, P>;
+
+/** A document with the relations that `P` names (names, or entries of `populate`) attached. */
+export type Populated<Doc, Rel, P> = [P] extends [never]
   ? Doc
-  : Doc & { readonly [K in P & keyof Rel]: Attached<Rel[K]> };
+  : Doc & {
+      readonly [K in PathOf<P> & keyof Rel]: PopulatedValue<Attached<Rel[K]>, NestedOf<Rel, K>, NestedPaths<P, K>>;
+    };
 
 export type LiveState<Doc> = {
   docs: Doc[];
@@ -712,35 +785,50 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     });
   }
 
-  private relationsOf(paths: readonly PopulatePath[] | undefined): ResolvedRelation[] {
+  /** @internal The relations `paths` name, as reads attach them. */
+  relationsOf(paths: PopulatePaths | undefined): ResolvedRelation[] {
     if (!paths || !paths.length) return [];
     const resolved = new Map<string, ResolvedRelation>();
-    /** Names given with a `match`: given again, which `match` holds would be ambiguous. */
-    const matched = new Set<string>();
-    for (const entry of paths) {
+    /** Names given with a `match` or a `populate`: given again, which one holds would be ambiguous. */
+    const detailed = new Set<string>();
+    for (const entry of paths as readonly PopulatePath[]) {
       const name = typeof entry === 'string' ? entry : entry?.path;
       const relation = typeof name === 'string' ? this.relations.get(name) : undefined;
       if (!relation) throw new SqliveQueryError(`collection ${this.def.name} has no relation ${String(name)}`);
-      const match = typeof entry === 'string' ? undefined : entry.match;
-      const plain = !match || !Object.keys(match).length;
+      const { match, populate } = typeof entry === 'string' ? ({} as Exclude<typeof entry, string>) : entry;
+      const matches = !!match && Object.keys(match).length > 0;
+      const nested = relation.source.relationsOf(populate);
+      const plain = !matches && !nested.length;
       if (resolved.has(relation.name)) {
-        if (plain && !matched.has(relation.name)) continue;
-        throw new SqliveQueryError(`populate names relation ${relation.name} more than once, with a match`);
+        if (plain && !detailed.has(relation.name)) continue;
+        throw new SqliveQueryError(
+          `populate names relation ${relation.name} more than once, with a match or a populate`
+        );
       }
       if (plain) {
         resolved.set(relation.name, relation);
         continue;
       }
-      matched.add(relation.name);
-      const own = relation.match;
-      const extra = compileMatch(relation.source.def, match);
+      if (nested.length && relation.view) {
+        throw new SqliveQueryError(
+          `collection ${this.def.name}: relation ${relation.name} has a view: its documents cannot be populated in turn`
+        );
+      }
+      detailed.add(relation.name);
       // A relation of its own: the live populator keys its cache by relation.
-      resolved.set(relation.name, { ...relation, match: own ? (doc) => own(doc) && extra(doc) : extra });
+      const own: ResolvedRelation = { ...relation };
+      if (matches) {
+        const schemaMatch = relation.match;
+        const extra = compileMatch(relation.source.def, match!);
+        own.match = schemaMatch ? (doc) => schemaMatch(doc) && extra(doc) : extra;
+      }
+      if (nested.length) own.nested = nested;
+      resolved.set(relation.name, own);
     }
     return [...resolved.values()];
   }
 
-  private async populated<T>(docs: T[], options: PopulateOptions | undefined): Promise<T[]> {
+  private async populated<T>(docs: T[], options: { populate?: PopulatePaths } | undefined): Promise<T[]> {
     const relations = this.relationsOf(options?.populate);
     if (relations.length) await populateDocs(docs, relations);
     return docs;
@@ -823,9 +911,9 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
 
   // ------------------------------------------------------------------ reads
 
-  async get<const P extends keyof Rel & string = never>(
+  async get<const P extends PopulateEntry<Rel> = never>(
     key: Key,
-    options?: PopulateOptions<P, Rel>
+    options?: PopulateOptions<P>
   ): Promise<Populated<Doc, Rel, P> | null> {
     const rows = await this.host.read({
       sql: `SELECT ${this.doc} FROM ${this.table} WHERE ${this.pk} = ?`,
@@ -835,9 +923,9 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     return (await this.populated([this.def.parse(rows[0])], options))[0];
   }
 
-  async find<const P extends keyof Rel & string = never>(
+  async find<const P extends PopulateEntry<Rel> = never>(
     query?: Query<Doc>,
-    options?: PopulateOptions<P, Rel>
+    options?: PopulateOptions<P>
   ): Promise<Populated<Doc, Rel, P>[]> {
     const compiled = this.compile(query);
     const statement = selectStatement(this.def, compiled);
@@ -863,17 +951,17 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
     };
   }
 
-  async findOne<const P extends keyof Rel & string = never>(
+  async findOne<const P extends PopulateEntry<Rel> = never>(
     query?: Query<Doc>,
-    options?: PopulateOptions<P, Rel>
+    options?: PopulateOptions<P>
   ): Promise<Populated<Doc, Rel, P> | null> {
     return (await this.find<P>({ ...query, limit: 1 }, options))[0] ?? null;
   }
 
   /** Order follows the keys' storage order, not `keys`. */
-  async findByIds<const P extends keyof Rel & string = never>(
+  async findByIds<const P extends PopulateEntry<Rel> = never>(
     keys: Key[],
-    options?: PopulateOptions<P, Rel>
+    options?: PopulateOptions<P>
   ): Promise<Populated<Doc, Rel, P>[]> {
     const docs: any[] = [];
     for (const part of chunk(
@@ -897,9 +985,9 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
    *   const found = await searchTasksElsewhere('report');
    *   const shown = await tasks.populate(found, { populate: ['labels'] });
    */
-  async populate<const P extends keyof Rel & string = never>(
+  async populate<const P extends PopulateEntry<Rel> = never>(
     docs: readonly Doc[],
-    options: PopulateOptions<P, Rel>
+    options: PopulateOptions<P>
   ): Promise<Populated<Doc, Rel, P>[]> {
     return this.populated(
       docs.map((doc) => ({ ...doc })),
@@ -927,11 +1015,12 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
   /**
    * A live query. Nothing runs until it is subscribed to. With `populate`, the relations stay
    * current too: a change to a document the result refers to delivers new objects for the rows
-   * that show it, and only those.
+   * that show it, and only those. What a nested `populate` attaches does not: a change to it
+   * delivers nothing (see {@link PopulatePath}).
    */
-  live<const P extends keyof Rel & string = never>(
+  live<const P extends PopulateEntry<Rel> = never>(
     query?: Query<Doc>,
-    options?: LiveQueryOptions & PopulateOptions<P, Rel>
+    options?: LiveQueryOptions & PopulateOptions<P>
   ): Live<Populated<Doc, Rel, P>> {
     const relations = this.relationsOf(options?.populate);
     const visible = query?.limit ?? undefined;
@@ -980,9 +1069,9 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
    * `populate` attaches relations to each hit's `doc`, as reads do: with `groupBy`, to the best
    * match of each group.
    */
-  async search<const P extends keyof Rel & string = never>(
+  async search<const P extends PopulateEntry<Rel> = never>(
     text: string,
-    options: SearchOptions<Doc> & PopulateOptions<P, Rel> = {}
+    options: SearchOptions<Doc> & PopulateOptions<P> = {}
   ): Promise<SearchHit<Populated<Doc, Rel, P>>[]> {
     // Before the query runs: a relation the schema does not declare fails the search.
     const relations = this.relationsOf(options.populate);
@@ -1002,11 +1091,11 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
    * A live window over a sorted query, for a virtualised list: it pages by cursor and keeps only
    * the pages on screen live. See `WindowQuery`.
    */
-  window<const P extends keyof Rel & string = never>(
+  window<const P extends PopulateEntry<Rel> = never>(
     query: Query<Doc>,
-    options: WindowOptions<P, Rel>
+    options: WindowOptions<P>
   ): WindowQuery<Populated<Doc, Rel, P>> {
-    return new WindowQuery<any>(this, query, options);
+    return new WindowQuery<any>(this as Collection<any>, query, options as WindowOptions<any>);
   }
 
   // ------------------------------------------------------------------ writes
