@@ -98,18 +98,32 @@ whose values cover the fewest rows, from SQLite's statistics.
 const opt = optimizer({ analysisLimit: 1000 });
 const db = await createDatabase({ driver, collections, plugins: [opt] });
 
-// After a large import, refresh the statistics now instead of at the next open:
+// After a large import, refresh the statistics now instead of at the next look:
 await tasks.bulkUpsert(hugeImport);
-await opt.refresh();
+await opt.refreshStale();
 ```
 
 | Option            | Default | What                                                                           |
 | ----------------- | ------- | ------------------------------------------------------------------------------ |
+| `autoAnalyze`     | `true`  | Keep the statistics current in the background. `false` leaves it to the app    |
 | `analysisLimit`   | `1000`  | Rows `ANALYZE` reads per index. Rough statistics are enough; 0 reads every row |
 | `optimizeOnClose` | `true`  | Run `PRAGMA optimize` while closing, to refresh statistics that grew stale     |
 
-It runs `ANALYZE` on open when statistics are missing. `explain(query).driver` shows which
-condition it picked, and `opt.estimate(candidate)` how many rows it expects that condition to read.
+Opening loads the statistics stored earlier and never waits for new ones. 30 seconds later, and then
+every 5 minutes, the plugin asks SQLite which tables have no statistics yet or changed size a lot
+(about ten times) since they were taken, and runs `ANALYZE` on those only, one at a time. Until then
+a new database runs without statistics: results are the same, a query may just read more rows.
+
+```ts
+optimizer({ autoAnalyze: { delayMs: 10_000, intervalMs: 60_000 } }); // intervalMs: 0 looks only once
+optimizer({ autoAnalyze: false }); // only when the app calls refreshStale() or refresh()
+```
+
+`opt.refreshStale()` does the same look now; `opt.refresh()` analyzes every table. A live query keeps
+the condition it was compiled with; queries made afterwards use the new statistics.
+
+`explain(query).driver` shows which condition it picked, and `opt.estimate(candidate)` how many rows
+it expects that condition to read.
 
 ## devtools
 
@@ -155,6 +169,7 @@ A plugin is an object with a `name` and any of these hooks:
 | `chooseDriver`     | While compiling a query that several conditions could drive    | query planning               |
 | `onQuery`          | With every query compiled (once per `live()`, once per `find`) | inspection                   |
 | `onStatement`      | After every call to the driver, with its statements and time   | SQL logs, timing             |
+| `onStop`           | First thing on close or destroy                                | timers, background work      |
 | `onClose`          | While closing, after the last write                            | statistics, flushing         |
 
 The types are exported from `sqlive`: `Plugin`, `PendingWrite`, `SchemaMismatch`, `QueryEvent`,

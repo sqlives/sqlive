@@ -253,7 +253,7 @@ const db = await createDatabase({
 - `migration()`: keeps data when a schema changes. Added or removed indexes and columns are applied
   with SQL alone; anything else rewrites the collection through the `steps` of each version.
 - `optimizer()`: when several conditions could drive a sorted page, picks the most selective one
-  from SQLite's statistics (`ANALYZE` on open when missing, `PRAGMA optimize` on close).
+  from SQLite's statistics (kept current in the background, table by table; opening never waits for them).
 - `devtools()`: explains every distinct query once and warns when SQLite would scan a whole table
   or sort every match.
 

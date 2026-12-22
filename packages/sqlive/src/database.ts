@@ -723,8 +723,8 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
   }
 
   /**
-   * Stops the background work, deferred `onDelete` and `autoCompact`, after its current step. What
-   * is left resumes on the next open.
+   * Stops the background work, deferred `onDelete`, `autoCompact` and the plugins' own, after its
+   * current step. What is left resumes on the next open.
    */
   private async stopBackground() {
     this.stopping = true;
@@ -732,6 +732,7 @@ export class Database<C extends Record<string, CollectionSchema> = Record<string
     clearTimeout(this.compactTimer);
     await this.onDeleteRun;
     await this.compactRun;
+    for (const plugin of this.options.plugins || []) await plugin.onStop?.();
   }
 
   /** Waits for queued writes, then closes the driver. */

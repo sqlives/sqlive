@@ -122,6 +122,11 @@ export type Plugin = {
    * that throws is ignored. Keep it cheap: it is on every read and write.
    */
   onStatement?(event: StatementEvent): void;
-  /** Called while closing, after the last write and before the driver closes. */
+  /**
+   * Called first when the database closes or is destroyed, before the queued writes finish: stop
+   * timers and background work here. The database waits for it.
+   */
+  onStop?(): Promise<void> | void;
+  /** Called while closing, after the last write and before the driver closes. Not when destroyed. */
   onClose?(driver: SqlDriver): Promise<void> | void;
 };
