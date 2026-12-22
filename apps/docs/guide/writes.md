@@ -109,14 +109,28 @@ await tasks.upsert(task, { keepFields: ['_draft'] });
 await tasks.upsert(task);
 ```
 
+A kept field can be indexed. Here `reminder_pending` is set on this device when a reminder is due,
+and the index `['assignee_id', 'reminder_pending', 'remind_at']` finds an assignee's next one:
+
+```ts
+// The server's copies lack the flag: each task keeps its own, and the index with it.
+await tasks.bulkUpsert(page.tasks, { keepFields: ['reminder_pending'] });
+
+await tasks.findOne({
+  selector: { assignee_id: 7, reminder_pending: 1 },
+  sort: [{ remind_at: 'asc' }],
+});
+```
+
 - The incoming document wins when it has the field, even with `null`. When neither has it, the
   field stays absent.
 - A document that is not stored yet is inserted as given.
 - The fields are carried over in SQLite, in the statement that writes. Nothing is read first, so
   a `patch` of the field made just before is not lost.
-- Only top-level fields stored in the document alone. The primary key, a field with a column, and
-  a field that a computed column or the search text reads are refused, because their columns
-  would need the kept value from JavaScript. The call throws before anything is written.
+- Only top-level fields. A field with a column, one an index reads included, keeps its column
+  with it, so queries and indexes see the kept value. The primary key, and a field that a
+  computed column or the search text reads, are refused, because their values come from
+  JavaScript. The call throws before anything is written.
 - Live queries hear about the document as stored, with the kept fields.
 - With `ifChanged`, the stored document is compared with the incoming one plus the kept fields:
   an incoming copy that only lacks them counts as the same.

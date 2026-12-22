@@ -1228,13 +1228,15 @@ export class TableDef {
   upsertSql(options: { onlyIf?: string; returning?: boolean; keepFields?: readonly string[] } = {}): string {
     const fields = [this.primaryPath, ...this.writtenColumns().map((c) => c.name), DATA_COLUMN];
     const keep = options.keepFields?.length ? options.keepFields : undefined;
+    const kept = keep ? this.keptColumnRoots(keep) : undefined;
     const updates = fields
       .filter((f) => f !== this.primaryPath)
-      .map((f) =>
-        f === DATA_COLUMN && keep
-          ? `${quoteIdent(f)} = ${this.keptDataSql(keep)}`
-          : `${quoteIdent(f)} = excluded.${quoteIdent(f)}`
-      );
+      .map((f) => {
+        if (f === DATA_COLUMN && keep) return `${quoteIdent(f)} = ${this.keptDataSql(keep)}`;
+        const root = kept?.get(f);
+        if (root !== undefined) return `${quoteIdent(f)} = ${this.keptColumnSql(f, root)}`;
+        return `${quoteIdent(f)} = excluded.${quoteIdent(f)}`;
+      });
     return (
       `INSERT INTO ${quoteIdent(this.name)} (${fields.map(quoteIdent).join(', ')}) ` +
       `VALUES (${fields.map(() => '?').join(', ')}) ` +
@@ -1281,10 +1283,11 @@ export class TableDef {
   }
 
   /**
-   * Refuses the `keepFields` of an upsert that SQL alone cannot carry over: a field must be a top-level one stored only
-   * in the document. A column, the primary key, a field a computed column or the search text reads, or one that reads
-   * back without being stored, would also need its value from JavaScript, which an upsert that does not read first
-   * does not have.
+   * Refuses the `keepFields` of an upsert that SQL alone cannot carry over: a field must be a top-level one stored in
+   * the document. Its columns, a path column or an array index, are kept with it (see {@link keptColumnSql}): SQL
+   * copies them from the stored row as it copies the field. The primary key, a field a computed column or the search
+   * text reads, or one that reads back without being stored, would need its value from JavaScript, which an upsert
+   * that does not read first does not have.
    */
   assertKeepable(fields: readonly string[]): void {
     const unread = this.computedColumns.some((column) => !column.deps);
@@ -1295,12 +1298,37 @@ export class TableDef {
       if (!field || field.includes('.')) fail('only a top-level field can be kept');
       if (field === this.primaryPath) fail('it is the primary key');
       if (this.isResultField(field)) fail('it is not stored');
-      if (this.columnsOf(field).length || this.columnByName.has(field)) fail('a column reads it');
+      if (this.columnByName.get(field)?.computed) fail('it is computed');
       if (unread || this.computedColumns.some((column) => column.deps?.includes(field))) {
         fail('a computed column may read it');
       }
       if (this.search?.roots.has(field)) fail('the search text reads it');
     });
+  }
+
+  /**
+   * The written columns an upsert keeping `fields` keeps too, each with the field it is read from. A generated column
+   * is left out: SQLite reads it from the document, which keeps the field.
+   */
+  private keptColumnRoots(fields: readonly string[]): Map<string, string> {
+    const kept = new Map<string, string>();
+    fields.forEach((field) =>
+      this.columnsOf(field)
+        .filter((column) => !column.virtual && !column.computed)
+        .forEach((column) => kept.set(column.name, field))
+    );
+    return kept;
+  }
+
+  /**
+   * A column's value in an upsert that keeps the field `root` it is read from: the stored row's when the incoming
+   * document lacks the field, as {@link keptDataSql} keeps the field, so the column and the document still agree.
+   * Otherwise the incoming one, which JavaScript read from the incoming document.
+   */
+  private keptColumnSql(column: string, root: string): string {
+    const lacks = `json_type(excluded.${quoteIdent(DATA_COLUMN)}, ${jsonPathLiteral([root])}) IS NULL`;
+    const name = quoteIdent(column);
+    return `CASE WHEN ${lacks} THEN ${quoteIdent(this.name)}.${name} ELSE excluded.${name} END`;
   }
 
   /**

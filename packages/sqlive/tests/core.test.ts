@@ -683,11 +683,146 @@ describe('upsert keepFields', () => {
     expect(await tasks.get(4)).toMatchObject({ title: 'changed', starred: true });
   });
 
+  // A local flag on tasks the server sends whole, found through an index: the nearest pending reminder of an assignee.
+  const reminders = defineCollection({
+    fields: {
+      id: t.int(),
+      assignee_id: t.int(),
+      remind_at: t.int(),
+      title: t.string(),
+      reminder_pending: t.int().optional(),
+      label_ids: t.array(t.int()).optional(),
+    },
+    primaryKey: 'id',
+    indexes: [
+      ['assignee_id', 'reminder_pending', 'remind_at'],
+      { path: 'label_ids', multi: true, orderBy: ['assignee_id', 'remind_at'] },
+    ],
+  });
+  const openReminders = async () => {
+    const db = await createDatabase({ driver: new NodeSqliteDriver(), collections: { tasks: reminders } });
+    return { db, tasks: db.collection('tasks') };
+  };
+  const nearest = {
+    selector: { assignee_id: 7, reminder_pending: 1 },
+    sort: [{ remind_at: 'asc' as const }],
+    limit: 1,
+  };
+
+  it('keeps a field with a column, and the index that reads it', async () => {
+    const { db, tasks } = await openReminders();
+    await tasks.bulkUpsert([
+      { id: 1, assignee_id: 7, remind_at: 300, title: 'a' },
+      { id: 2, assignee_id: 7, remind_at: 100, title: 'b' },
+      { id: 3, assignee_id: 7, remind_at: 200, title: 'c' },
+    ]);
+    await tasks.patch(1, { reminder_pending: 1 });
+    await tasks.patch(3, { reminder_pending: 1 });
+    const live = tasks.live(nearest);
+    const stop = live.subscribe(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(live.getSnapshot().map((d) => d.id)).toEqual([3]);
+
+    // Written again whole, without the flag: it stays, and the index follows the new `remind_at`.
+    await tasks.bulkUpsert(
+      [
+        { id: 1, assignee_id: 7, remind_at: 50, title: 'a2' },
+        { id: 2, assignee_id: 7, remind_at: 100, title: 'b2' },
+        { id: 3, assignee_id: 7, remind_at: 200, title: 'c2' },
+      ],
+      { keepFields: ['reminder_pending'] }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await tasks.get(1)).toMatchObject({ title: 'a2', reminder_pending: 1 });
+    expect(await tasks.get(2)).not.toHaveProperty('reminder_pending');
+    expect((await tasks.find(nearest)).map((d) => d.id)).toEqual([1]);
+    expect(live.getSnapshot().map((d) => d.id)).toEqual([1]);
+
+    // The incoming document wins when it has the field, null included.
+    await tasks.upsert(
+      { id: 1, assignee_id: 7, remind_at: 50, title: 'a3', reminder_pending: 0 },
+      { keepFields: ['reminder_pending'] }
+    );
+    await tasks.upsert(
+      { id: 3, assignee_id: 7, remind_at: 200, title: 'c3', reminder_pending: null as any },
+      {
+        keepFields: ['reminder_pending'],
+      }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((await tasks.find(nearest)).map((d) => d.id)).toEqual([]);
+    expect(live.getSnapshot()).toEqual([]);
+
+    // The column and the document never disagree.
+    expect(
+      await db.sql`SELECT id FROM tasks WHERE reminder_pending IS NOT json_extract(_data, '$.reminder_pending')`
+    ).toEqual([]);
+    stop();
+  });
+
+  it('keeps an array index with its field', async () => {
+    const { tasks } = await openReminders();
+    await tasks.upsert({ id: 1, assignee_id: 7, remind_at: 10, title: 'a', label_ids: [9] });
+    const byLabel = {
+      selector: { label_ids: 9 },
+      sort: [{ assignee_id: 'asc' as const }, { remind_at: 'asc' as const }],
+    };
+
+    await tasks.upsert({ id: 1, assignee_id: 8, remind_at: 20, title: 'a2' }, { keepFields: ['label_ids'] });
+    expect(await tasks.find(byLabel)).toEqual([expect.objectContaining({ id: 1, assignee_id: 8, label_ids: [9] })]);
+
+    await tasks.upsert(
+      { id: 1, assignee_id: 8, remind_at: 20, title: 'a3', label_ids: [4] },
+      { keepFields: ['label_ids'] }
+    );
+    expect(await tasks.find(byLabel)).toEqual([]);
+    expect((await tasks.find({ selector: { label_ids: 4 } })).map((d) => d.id)).toEqual([1]);
+  });
+
+  it('with ifChanged, compares the document with a kept column', async () => {
+    const { tasks } = await openReminders();
+    await tasks.upsert({ id: 1, assignee_id: 7, remind_at: 10, title: 'a' });
+    await tasks.patch(1, { reminder_pending: 1 });
+    const options = { keepFields: ['reminder_pending'], ifChanged: true };
+    expect(await tasks.upsert({ id: 1, assignee_id: 7, remind_at: 10, title: 'a' }, options)).toBe(false);
+    expect(await tasks.upsert({ id: 1, assignee_id: 7, remind_at: 10, title: 'b' }, options)).toBe(true);
+    expect((await tasks.find(nearest)).map((d) => d.id)).toEqual([1]);
+  });
+
+  it('keeps the columns of the fixture tasks too', async () => {
+    const { tasks } = await open();
+    const { priority: _priority, status: _status, ...task } = makeTask(5, rng(5));
+    await tasks.upsert({ ...task, priority: 2, status: 'review' });
+    await tasks.upsert(task as Task, { keepFields: ['priority', 'status'] });
+    expect(await tasks.get(5)).toMatchObject({ priority: 2, status: 'review' });
+    expect(
+      (await tasks.find({ selector: { project_id: task.project_id, status: 'review' } })).map((d) => d.id)
+    ).toEqual([5]);
+  });
+
   it('refuses a field SQL alone cannot carry over', async () => {
     const { tasks } = await open();
-    for (const field of ['id', 'priority', 'project_id', 'assignee.id']) {
+    for (const field of ['id', 'assignee.id']) {
       await expect(tasks.upsert(makeTask(5, rng(5)), { keepFields: [field] })).rejects.toThrow(/cannot keep/);
     }
+    // A computed column without deps may read any field; one with deps reads those.
+    const db = await createDatabase({ driver: new NodeSqliteDriver(), collections });
+    const contact = { id: 1, name: 'Ann', visits: 1, tags: [] };
+    for (const field of ['name', 'name_key']) {
+      await expect(db.collection('contacts').upsert(contact, { keepFields: [field] })).rejects.toThrow(/cannot keep/);
+    }
+    const searched = defineCollection({
+      fields: { id: t.int(), title: t.string(), done: t.int() },
+      primaryKey: 'id',
+      indexes: [['done']],
+      search: { title: 1 },
+    });
+    const withSearch = await createDatabase({ driver: new NodeSqliteDriver(), collections: { notes: searched } });
+    const notes = withSearch.collection('notes');
+    await expect(notes.upsert({ id: 1, title: 'x', done: 0 }, { keepFields: ['title'] })).rejects.toThrow(
+      /search text reads it/
+    );
+    expect(await notes.upsert({ id: 1, title: 'x', done: 0 }, { keepFields: ['done'] })).toBe(true);
   });
 });
 

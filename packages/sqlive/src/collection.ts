@@ -47,9 +47,9 @@ export type UpsertOptions<Doc = any> = {
   /**
    * Top-level fields the stored document keeps when the incoming one does not have them: fields set apart from the
    * rest (a choice the user made, say) on documents written whole from data that does not carry them. Carried over in
-   * SQLite, in the same statement as the write, so nothing is read first. Only fields stored in the document alone: not
-   * a column, nor one a computed column or the search reads (`TableDef.assertKeepable` throws). With `ifChanged`, the
-   * document compared is the one with them.
+   * SQLite, in the same statement as the write, so nothing is read first. A field with a column, one an index reads
+   * included, keeps its column with it. Not the primary key, nor a field a computed column or the search reads
+   * (`TableDef.assertKeepable` throws). With `ifChanged`, the document compared is the one with them.
    */
   keepFields?: readonly ((keyof Doc & string) | (string & {}))[];
 };
