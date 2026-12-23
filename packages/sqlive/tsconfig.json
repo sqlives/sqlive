@@ -5,7 +5,7 @@
     "types": ["node"]
   },
   "include": ["src", "tests", "tsup.config.ts", "vitest.config.ts"],
-  // Browser code, and the test that runs it, are checked against the DOM and worker libraries, by
+  // Browser code, and the tests that run it, are checked against the DOM and worker libraries, by
   // tsconfig.web.json.
-  "exclude": ["src/web", "tests/webRuntime.test.ts"]
+  "exclude": ["src/web", "tests/webRuntime.test.ts", "tests/webStorageFull.test.ts"]
 }

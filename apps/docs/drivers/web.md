@@ -169,6 +169,28 @@ if (driver instanceof TabsSqlDriver) {
 }
 ```
 
+## When the disk is full
+
+SQLite only learns of an I/O error (`SQLITE_IOERR`); the driver adds what the browser said as the
+error's `cause`, a `QuotaExceededError` for a full disk as for a site over its quota. `isStorageFull`
+reads it, and the `SQLITE_FULL` of the other drivers:
+
+```ts
+import { isStorageFull } from 'sqlive';
+
+try {
+  await db.tasks.insert(task);
+} catch (err) {
+  if (isStorageFull(err)) showDiskFullNotice();
+  else throw err;
+}
+```
+
+- The failed transaction is rolled back, and the database works again once there is room: no need to
+  open it again. A small write can succeed right after a larger one failed.
+- Do not rely on `navigator.storage.estimate()` to see it coming. In Chrome it told of 1 GB left on a
+  disk with 12 MB free.
+
 ## Reloads
 
 A reload starts a new worker while the old one may still hold the pool for a moment; the driver

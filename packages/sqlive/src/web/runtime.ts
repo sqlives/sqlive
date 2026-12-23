@@ -1,4 +1,5 @@
 import type { SqlRow, SqlStatement, SqlValue } from '../types';
+import { watchFileErrors } from './fileErrors';
 import type { TabMessage, WorkerOpenOptions, WorkerOpenResult, WorkerRequest, WorkerResponse } from './protocol';
 
 /**
@@ -32,9 +33,12 @@ const WAL_TRUNCATE_BYTES = 16 * 1024 * 1024;
 const VALID_PAGE_SIZES = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
 /** `SQLITE_DBSTATUS_CACHE_WRITE`, should the build not name it. */
 const DBSTATUS_CACHE_WRITE = 9;
+/** Primary result codes a failed file operation ends in: SQLITE_IOERR, SQLITE_FULL, SQLITE_CANTOPEN. */
+const FILE_ERROR_CODES = [10, 13, 14];
 
 export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorkerOptions) => {
   const cacheSize = options.statementCacheSize ?? 200;
+  const fileErrors = watchFileErrors(scope);
   let sqlite3: any;
   let db: any;
   let pool: any;
@@ -285,16 +289,23 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
     }
   };
 
-  const failure = (id: number, err: any): WorkerResponse => ({
-    id,
-    ok: false,
-    error: {
-      name: err?.name || 'Error',
-      message: String(err?.message || err),
-      // sqlite-wasm's SQLite3Error; extended, as oo1 turns extended result codes on
-      ...(typeof err?.resultCode === 'number' ? { resultCode: err.resultCode } : {}),
-    },
-  });
+  const failure = (id: number, err: any): WorkerResponse => {
+    // sqlite-wasm's SQLite3Error; extended, as oo1 turns extended result codes on
+    const resultCode: number | undefined = typeof err?.resultCode === 'number' ? err.resultCode : undefined;
+    // Only on an error a file operation can cause: a checkpoint may have failed in the same request unnoticed.
+    const cause =
+      resultCode !== undefined && FILE_ERROR_CODES.includes(resultCode & 0xff) ? fileErrors.first() : undefined;
+    return {
+      id,
+      ok: false,
+      error: {
+        name: err?.name || 'Error',
+        message: String(err?.message || err),
+        ...(resultCode === undefined ? {} : { resultCode }),
+        ...(cause ? { cause } : {}),
+      },
+    };
+  };
 
   // One request at a time, in arrival order, whichever tab sent it. Every handler but `open` is
   // synchronous, so this only matters while the module initialises — but the driver contract
@@ -307,6 +318,7 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
   ) => {
     chain = chain.then(async () => {
       const started = performance.now();
+      fileErrors.clear();
       let response: WorkerResponse;
       try {
         const result = (await run(request)) as any;

@@ -159,3 +159,19 @@ export function sqliteErrorCode(err: unknown): SqliteErrorCode | undefined {
   }
   return undefined;
 }
+
+/** SQLITE_FULL */
+const FULL = 13;
+
+/**
+ * Whether `err`, from any driver, says there is no room left to write: SQLITE_FULL, or the
+ * `QuotaExceededError` a browser raises both for a full disk and for a site over its quota. Looks into
+ * the errors it was wrapped in, as {@link sqliteErrorCode} does.
+ */
+export function isStorageFull(err: unknown): boolean {
+  for (let at: any = err, depth = 0; at && typeof at === 'object' && depth < 5; at = at.cause, depth++) {
+    const code = codeOf(at);
+    if (at.name === 'QuotaExceededError' || (code !== undefined && (code & 0xff) === FULL)) return true;
+  }
+  return false;
+}

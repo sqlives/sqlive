@@ -1,4 +1,5 @@
 import type { ExecuteOptions, SqlRow, SqlStatement } from '../types';
+import type { FileError } from './fileErrors';
 
 /** Messages between WorkerSqlDriver (main thread) and startSqliteWasmWorker (inside the worker). */
 
@@ -60,9 +61,17 @@ export type WorkerResponse =
   | { id: number; ok: true; result: WorkerOpenResult | SqlRow[][] | null; workerMs?: number }
   | { id: number; ok: false; error: WorkerError };
 
-/** An error, as it crosses from the worker. `resultCode`: SQLite's extended result code, when SQLite raised it. */
-export type WorkerError = { name: string; message: string; resultCode?: number };
+/**
+ * An error, as it crosses from the worker. `resultCode`: SQLite's extended result code, when SQLite
+ * raised it. `cause`: what the browser said, when SQLite failed because a file operation did.
+ */
+export type WorkerError = { name: string; message: string; resultCode?: number; cause?: FileError };
 
-/** The error the worker sent, as an `Error` again: its name, and SQLite's code for `sqliteErrorCode`. */
-export const workerError = ({ name, message, resultCode }: WorkerError): Error =>
-  Object.assign(new Error(message), resultCode === undefined ? { name } : { name, resultCode });
+/** The error the worker sent, as an `Error` again: its name, SQLite's code for `sqliteErrorCode`, and its cause. */
+export const workerError = ({ name, message, resultCode, cause }: WorkerError): Error =>
+  Object.assign(
+    new Error(message),
+    { name },
+    resultCode === undefined ? {} : { resultCode },
+    cause ? { cause: workerError(cause) } : {}
+  );
