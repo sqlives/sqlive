@@ -1,6 +1,6 @@
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { describe, expect, it } from 'vitest';
-import { isStorageFull, sqliteErrorCode } from '../src';
+import { isOpfsUnsupported, isStorageFull, sqliteErrorCode } from '../src';
 import { workerError } from '../src/web/protocol';
 import type { WorkerOpenOptions, WorkerResponse } from '../src/web/protocol';
 import { startSqliteWasmWorker } from '../src/web/runtime';
@@ -95,6 +95,54 @@ describe('isStorageFull', () => {
     expect(isStorageFull(Object.assign(new Error('disk I/O error'), { resultCode: 10 }))).toBe(false);
     expect(isStorageFull(new Error('closed'))).toBe(false);
     expect(isStorageFull(undefined)).toBe(false);
+  });
+});
+
+describe('web runtime: memoryFallback', () => {
+  it('always: opens in memory, and does not wait when there is no room', async () => {
+    const disk: Disk = { openError: quotaError(), opens: 0 };
+    const opened = await startWorker(disk).open({ memoryFallback: 'always', lockWaitMs: 60_000 });
+    expect(opened).toMatchObject({
+      ok: true,
+      result: { vfs: 'memory', fallbackReason: 'No space available for this operation' },
+    });
+    expect(disk.opens).toBe(1);
+  });
+
+  it.each([undefined, 'never', 'unsupported'] as const)(
+    '%s: rejects the open on a full disk',
+    async (memoryFallback) => {
+      const opened = await startWorker({ openError: quotaError(), opens: 0 }).open({ memoryFallback });
+      expect(opened.ok).toBe(false);
+      if (opened.ok) return;
+      expect(isStorageFull(workerError(opened.error))).toBe(true);
+      expect(isOpfsUnsupported(workerError(opened.error))).toBe(false);
+    }
+  );
+
+  it('unsupported: rejects when the pool is held by another worker', async () => {
+    const disk: Disk = { openError: new DOMException('locked', 'NoModificationAllowedError'), opens: 0 };
+    const opened = await startWorker(disk).open({ memoryFallback: 'unsupported' });
+    expect(opened).toMatchObject({ ok: false, error: { name: 'NoModificationAllowedError' } });
+  });
+
+  it.each([
+    ['the browser has no OPFS', { opfs: false }],
+    [
+      'a private window refuses it',
+      {
+        getDirectory: async () => {
+          throw new DOMException('denied', 'SecurityError');
+        },
+      },
+    ],
+  ])('tells it apart, or with unsupported opens in memory, when %s', async (_name, options) => {
+    const disk: Disk = { openError: new Error('Missing required OPFS APIs.'), opens: 0 };
+    const opened = await startWorker(disk, options).open({ memoryFallback: 'unsupported' });
+    expect(opened).toMatchObject({ ok: true, result: { vfs: 'memory' } });
+    const refused = await startWorker(disk, options).open();
+    expect(refused.ok).toBe(false);
+    expect(!refused.ok && isOpfsUnsupported(workerError(refused.error))).toBe(true);
   });
 });
 

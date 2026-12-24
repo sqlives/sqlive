@@ -30,8 +30,7 @@ export type WebDriverOptions = Omit<WorkerOpenOptions, 'fileName' | 'serve'> & {
  *     const worker = () => new Worker(new URL('./db.worker.ts', import.meta.url), { type: 'module' });
  *     const db = await createDatabase({ driver: webDriver({ worker, fileName: 'app.sqlite3' }), collections });
  *
- * Passing a started `Worker` instead keeps the database to this tab: a second tab falls back to
- * an in-memory database.
+ * Passing a started `Worker` instead keeps the database to this tab: a second tab cannot open it.
  */
 export const webDriver =
   ({ worker, multiTab, ...options }: WebDriverOptions): (() => Promise<SqlDriver>) =>
@@ -39,7 +38,12 @@ export const webDriver =
     if (typeof worker === 'function') {
       if (multiTab !== false && TabsSqlDriver.supported())
         return TabsSqlDriver.open({ ...options, createWorker: worker });
-      return WorkerSqlDriver.open(worker(), options);
+      const started = worker();
+      return WorkerSqlDriver.open(started, options).catch((err) => {
+        // It may hold the pool already, which would lock out the worker of the next try.
+        started.terminate();
+        throw err;
+      });
     }
     if (multiTab) throw new Error('webDriver: multiTab needs `worker` to be a function that starts one');
     return WorkerSqlDriver.open(worker, options);

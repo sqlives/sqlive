@@ -160,6 +160,21 @@ export function sqliteErrorCode(err: unknown): SqliteErrorCode | undefined {
   return undefined;
 }
 
+/** The name of the error a web driver opens with where the browser has no OPFS. */
+export const OPFS_UNSUPPORTED = 'OpfsUnsupportedError';
+
+/**
+ * Whether opening the web driver failed because the browser has no OPFS to give: an old one, or a
+ * private window that refuses it. Trying again does not help; another browser does. Looks into the
+ * errors it was wrapped in.
+ */
+export function isOpfsUnsupported(err: unknown): boolean {
+  for (let at: any = err, depth = 0; at && typeof at === 'object' && depth < 5; at = at.cause, depth++) {
+    if (at.name === OPFS_UNSUPPORTED) return true;
+  }
+  return false;
+}
+
 /** SQLITE_FULL */
 const FULL = 13;
 

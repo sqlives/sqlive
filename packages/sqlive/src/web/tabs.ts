@@ -150,11 +150,19 @@ export class TabsSqlDriver implements SqlDriver {
       };
       worker.onerror = (event: ErrorEvent) => reject(new Error(`sqlite worker failed: ${event.message}`));
     });
-    const { fileName, persistent, vfsName, lockWaitMs, pageSize } = this.options;
+    const { fileName, persistent, vfsName, memoryFallback, lockWaitMs, pageSize } = this.options;
     worker.postMessage({
       id: 0,
       type: 'open',
-      options: { fileName, persistent, vfsName, lockWaitMs, pageSize, serve: { channel: this.channel, tab: this.tab } },
+      options: {
+        fileName,
+        persistent,
+        vfsName,
+        memoryFallback,
+        lockWaitMs,
+        pageSize,
+        serve: { channel: this.channel, tab: this.tab },
+      },
     } satisfies WorkerRequest);
     try {
       const info = await opening;

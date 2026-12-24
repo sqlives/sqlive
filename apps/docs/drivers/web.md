@@ -29,15 +29,16 @@ export const db = await createDatabase({
 
 ## Options
 
-| Option                      | Default  | What                                                         |
-| --------------------------- | -------- | ------------------------------------------------------------ |
-| [`worker`](#worker)         |          | A function that starts the worker, or a started `Worker`     |
-| [`fileName`](#filename)     |          | Name of the database file inside OPFS                        |
-| [`persistent`](#persistent) | `true`   | `false` keeps the database in memory                         |
-| [`vfsName`](#vfsname)       | `sqlive` | Name of the OPFS pool. One per app                           |
-| [`lockWaitMs`](#lockwaitms) | `3000`   | How long to retry while another worker still holds the pool  |
-| [`pageSize`](#pagesize)     | `8192`   | Page size of a new database file, in bytes                   |
-| [`multiTab`](#multitab)     | `true`   | With `worker` as a function: share the database between tabs |
+| Option                              | Default  | What                                                         |
+| ----------------------------------- | -------- | ------------------------------------------------------------ |
+| [`worker`](#worker)                 |          | A function that starts the worker, or a started `Worker`     |
+| [`fileName`](#filename)             |          | Name of the database file inside OPFS                        |
+| [`persistent`](#persistent)         | `true`   | `false` keeps the database in memory                         |
+| [`memoryFallback`](#memoryfallback) | `never`  | When to open in memory if OPFS fails                         |
+| [`vfsName`](#vfsname)               | `sqlive` | Name of the OPFS pool. One per app                           |
+| [`lockWaitMs`](#lockwaitms)         | `3000`   | How long to retry while another worker still holds the pool  |
+| [`pageSize`](#pagesize)             | `8192`   | Page size of a new database file, in bytes                   |
+| [`multiTab`](#multitab)             | `true`   | With `worker` as a function: share the database between tabs |
 
 ### worker
 
@@ -71,6 +72,32 @@ should leave nothing behind.
 webDriver({ worker, fileName: 'scratch.sqlite3', persistent: false });
 ```
 
+### memoryFallback
+
+When to open in memory because the database cannot be opened in OPFS. In memory every write
+succeeds and is gone on the next reload, so SQLive never does it unless asked:
+
+- `'never'`, the default: the open rejects, and the app says why.
+- `'unsupported'`: only where the browser has no OPFS to give, an old one or a private window that
+  refuses it. A full disk, or a pool another worker holds, still rejects.
+- `'always'`: whatever the reason.
+
+```ts
+import { createDatabase, isOpfsUnsupported, isStorageFull } from 'sqlive';
+
+try {
+  db = await createDatabase({ driver: webDriver({ worker, fileName: 'app.sqlite3' }), collections });
+} catch (err) {
+  if (isOpfsUnsupported(err))
+    showUnsupportedBrowser(); // another browser, or not a private window
+  else if (isStorageFull(err))
+    showDiskFull(); // worth another try once there is room
+  else throw err;
+}
+```
+
+Use one of the others for data that may be lost, a cache of what a server has, say.
+
 ### vfsName
 
 The name of the OPFS pool, a directory in OPFS that holds the database files. Tabs of one origin
@@ -79,7 +106,7 @@ share it. Keep the default unless two independent apps share an origin.
 ### lockWaitMs
 
 A reload starts a new worker while the old one may still hold the pool for a moment. The driver
-retries for this long before it gives up and opens in memory.
+retries for this long before the open fails.
 
 ```ts
 webDriver({ worker, fileName: 'app.sqlite3', lockWaitMs: 5000 });
@@ -109,8 +136,8 @@ about as fast, and 4096 was 5–15% slower at bulk writes and half as fast at re
 ### multiTab
 
 On by default when `worker` is a function: the tabs of the app share one database, see
-[Several tabs](#several-tabs). `false` keeps it to one tab; a second tab then cannot get the pool
-and opens in memory.
+[Several tabs](#several-tabs). `false` keeps it to one tab; a second tab then cannot get the pool,
+and fails to open.
 
 ```ts
 webDriver({ worker, fileName: 'app.sqlite3', multiTab: false });
@@ -121,9 +148,11 @@ webDriver({ worker, fileName: 'app.sqlite3', multiTab: false });
 - OPFS with sync access handles: Chrome and Edge 108+, Firefox 111+, Safari 16.4+.
 - **No cross-origin isolation needed.** `opfs-sahpool` does not use `SharedArrayBuffer`, so the page
   needs no COOP/COEP headers and can be served from any static host, GitHub Pages included.
-- Where OPFS is missing (an old browser, some private windows), the database opens in memory.
+- Where OPFS is missing (an old browser, some private windows), the open rejects with an error
+  `isOpfsUnsupported` knows, or the database opens in memory if [`memoryFallback`](#memoryfallback)
+  allows it.
 
-To find out which happened, read the driver's name:
+With a fallback allowed, the driver's name tells which happened:
 
 ```ts
 db.driver.name; // 'wasm:opfs-sahpool', or 'wasm:memory' when it fell back
@@ -188,6 +217,7 @@ try {
 
 - The failed transaction is rolled back, and the database works again once there is room: no need to
   open it again. A small write can succeed right after a larger one failed.
+- Opening can fail too, with the same error.
 - Do not rely on `navigator.storage.estimate()` to see it coming. In Chrome it told of 1 GB left on a
   disk with 12 MB free.
 

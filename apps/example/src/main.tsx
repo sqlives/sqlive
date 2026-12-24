@@ -5,7 +5,7 @@ import { startFrameMonitor } from '@sqlive/bench';
 import './styles.css';
 
 // No StrictMode: its double mount would open a second worker, which cannot get the OPFS lock the
-// first one holds and would silently fall back to memory.
+// first one holds and would fail to open.
 const root = createRoot(document.getElementById('root')!);
 const params = new URLSearchParams(location.search);
 const persistent = params.get('mem') !== '1';

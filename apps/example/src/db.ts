@@ -50,7 +50,7 @@ const autoCompactOption = (setting: AutoCompactSetting) =>
 
 /**
  * Several tabs share the database unless `?tabs=0`: one holds it, the others go through its worker.
- * With `?tabs=0` each tab has its own worker, and a second tab falls back to memory.
+ * With `?tabs=0` each tab has its own worker, and a second tab cannot open the database.
  */
 export const openDatabase = async (persistent: boolean, multiTab: boolean): Promise<OpenedDB> => {
   const started = performance.now();

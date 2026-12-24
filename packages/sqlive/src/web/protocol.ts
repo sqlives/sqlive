@@ -6,10 +6,19 @@ import type { FileError } from './fileErrors';
 export type WorkerOpenOptions = {
   /** File name inside the VFS. */
   fileName: string;
-  /** Keep the database in OPFS. False, or OPFS unavailable, gives an in-memory database. */
+  /** Keep the database in OPFS (default). False gives an in-memory database. */
   persistent?: boolean;
   /** Name of the OPFS SAH pool VFS. One per app; tabs of the same origin share it. */
   vfsName?: string;
+  /**
+   * When to open in memory because the database cannot be opened in OPFS. Writes then succeed and
+   * are gone on the next reload, so it has to be asked for:
+   * - `never` (default): the open rejects. Where the browser has no OPFS to give, with an error
+   *   `isOpfsUnsupported` tells apart.
+   * - `unsupported`: only where the browser has no OPFS to give. Any other failure rejects.
+   * - `always`: whatever the reason, a full disk included.
+   */
+  memoryFallback?: 'never' | 'unsupported' | 'always';
   /** How long to keep retrying while another worker holds the pool (a reload). Default 3000. */
   lockWaitMs?: number;
   /**
@@ -43,7 +52,7 @@ export type WorkerOpenResult = {
   /** `opfs-sahpool` or `memory`. */
   vfs: string;
   sqliteVersion: string;
-  /** Why the database ended up in memory when persistence was asked for. */
+  /** Why the database is in memory. */
   fallbackReason?: string;
   /** Page size of the database, in bytes: differs from the `pageSize` asked for when the file already existed. */
   pageSize: number;

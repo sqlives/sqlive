@@ -1,4 +1,5 @@
 import type { SqlRow, SqlStatement, SqlValue } from '../types';
+import { isStorageFull, OPFS_UNSUPPORTED } from '../errors';
 import { watchFileErrors } from './fileErrors';
 import type { TabMessage, WorkerOpenOptions, WorkerOpenResult, WorkerRequest, WorkerResponse } from './protocol';
 
@@ -13,8 +14,7 @@ import type { TabMessage, WorkerOpenOptions, WorkerOpenResult, WorkerRequest, Wo
  *
  * Storage is the OPFS "SAH pool" VFS. Unlike the default OPFS VFS it needs no COOP/COEP headers and
  * works on Safari 16.4+, at the price of one connection per origin: a second tab cannot open the
- * pool while the first holds it, and falls back to an in-memory database (reported in the open
- * result). The multi-tab driver avoids that: one tab's worker holds the pool and answers the
+ * pool while the first holds it. The multi-tab driver avoids that: one tab's worker holds the pool and answers the
  * others over BroadcastChannels (`serve` in the open options).
  */
 
@@ -35,6 +35,20 @@ const VALID_PAGE_SIZES = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
 const DBSTATUS_CACHE_WRITE = 9;
 /** Primary result codes a failed file operation ends in: SQLITE_IOERR, SQLITE_FULL, SQLITE_CANTOPEN. */
 const FILE_ERROR_CODES = [10, 13, 14];
+
+const hasOpfsApis = (scope: any): boolean =>
+  !!scope.FileSystemFileHandle?.prototype?.createSyncAccessHandle && !!scope.navigator?.storage?.getDirectory;
+
+/** Whether the browser has no OPFS to give: an old one, or a private window that refuses it. */
+const isOpfsMissing = async (scope: any): Promise<boolean> => {
+  if (!hasOpfsApis(scope)) return true;
+  try {
+    await scope.navigator.storage.getDirectory();
+    return false;
+  } catch (err) {
+    return !isStorageFull(err);
+  }
+};
 
 export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorkerOptions) => {
   const cacheSize = options.statementCacheSize ?? 200;
@@ -98,11 +112,11 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
     const initModuleMs = performance.now() - started;
     let attempts = 0;
     let fallbackReason: string | undefined;
+    let openError: unknown;
     if (openOptions.persistent !== false) {
       // On a reload the previous page's worker can still hold the pool's access handles for a
-      // moment, and the first attempt fails. Retrying for a few seconds turns what would be a silent
-      // fall back to memory on most reloads into a short wait. A second open tab keeps failing and
-      // still falls back.
+      // moment, and the first attempt fails. Retrying for a few seconds turns what would be an
+      // error on most reloads into a short wait. A second open tab keeps failing.
       const deadline = Date.now() + (openOptions.lockWaitMs ?? 3000);
       for (let attempt = 0; ; attempt++) {
         attempts = attempt + 1;
@@ -120,12 +134,24 @@ export const startSqliteWasmWorker = (scope: any, options: StartSqliteWasmWorker
           pool = undefined;
           filePath = undefined;
           fallbackReason = String(err?.message || err);
-          if (Date.now() >= deadline) break;
+          openError = err;
+          // No room, or no OPFS, is not a lock about to be released: waiting does not help.
+          if (Date.now() >= deadline || isStorageFull(err) || !hasOpfsApis(scope)) break;
           await new Promise((resolve) => setTimeout(resolve, Math.min(100 * 2 ** attempt, 500)));
         }
       }
     } else {
       fallbackReason = 'persistent: false';
+    }
+    if (!db && openError !== undefined) {
+      const fallback = openOptions.memoryFallback ?? 'never';
+      const missing = fallback !== 'always' && (await isOpfsMissing(scope));
+      if (fallback === 'never' && missing) {
+        const err = new Error(`this browser cannot store the database, it has no OPFS: ${fallbackReason}`);
+        err.name = OPFS_UNSUPPORTED;
+        throw err;
+      }
+      if (fallback === 'never' || (fallback === 'unsupported' && !missing)) throw openError;
     }
     if (!db) db = new sqlite3.oo1.DB(':memory:', 'c');
     // Before the journal mode: switching to WAL writes the file header, after which the size is
