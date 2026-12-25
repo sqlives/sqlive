@@ -60,6 +60,8 @@ export class TabsSqlDriver implements SqlDriver {
   private closed = false;
   private readyOnce?: () => void;
   private failOpen?: (err: unknown) => void;
+  /** This tab took over and could not open the database: the next call tries again. */
+  private needsElection = false;
 
   private constructor(private readonly options: TabsDriverOptions) {
     this.tab = typeof crypto?.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
@@ -99,7 +101,12 @@ export class TabsSqlDriver implements SqlDriver {
   /** Resolves once this tab can run calls: as the leader, or connected to one. */
   static async open(options: TabsDriverOptions): Promise<TabsSqlDriver> {
     const driver = new TabsSqlDriver(options);
-    await driver.start();
+    try {
+      await driver.start();
+    } catch (err) {
+      driver.shutdown();
+      throw err;
+    }
     return driver;
   }
 
@@ -112,6 +119,13 @@ export class TabsSqlDriver implements SqlDriver {
       this.readyOnce = resolve;
       this.failOpen = reject;
     });
+    this.elect();
+    return ready;
+  }
+
+  /** Queues this tab to lead, and connects it to the tab that leads now, if any. */
+  private elect() {
+    this.needsElection = false;
     // Held for as long as this tab leads; queued behind the leader otherwise, to take over from it.
     navigator.locks
       .request(this.channel, { signal: this.abortLock.signal }, () => {
@@ -126,7 +140,6 @@ export class TabsSqlDriver implements SqlDriver {
       });
     // Answered at once when a leader is there; otherwise its announcement brings this tab back.
     this.connect();
-    return ready;
   }
 
   private connect() {
@@ -172,7 +185,11 @@ export class TabsSqlDriver implements SqlDriver {
     } catch (err) {
       worker.terminate();
       this.worker = undefined;
+      // Another tab may lead: this one follows it, or tries again on its next call.
+      this.role = 'follower';
+      this.needsElection = true;
       this.releaseLock?.();
+      this.releaseLock = undefined;
       this.failOpen?.(err);
       this.calls.forEach((call) => call.reject(err));
       this.calls.clear();
@@ -187,6 +204,7 @@ export class TabsSqlDriver implements SqlDriver {
     if (link.leader !== this.tab && this.role === 'leader') return;
     this.link = link;
     this.info = info;
+    if (this.needsElection) this.elect();
     for (const call of [...this.calls.values()].sort((a, b) => a.id - b.id)) {
       if (call.sentTo && call.sentTo !== link.leader) {
         if (call.request.type === 'execute' && call.request.options?.transaction) {
@@ -227,7 +245,7 @@ export class TabsSqlDriver implements SqlDriver {
       if (this.link) {
         call.sentTo = this.link.leader;
         this.link.post({ ...request, id: call.id });
-      }
+      } else if (this.needsElection) this.elect();
     });
   }
 

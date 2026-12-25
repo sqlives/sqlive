@@ -1,9 +1,10 @@
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { isOpfsUnsupported, isStorageFull, sqliteErrorCode } from '../src';
 import { workerError } from '../src/web/protocol';
-import type { WorkerOpenOptions, WorkerResponse } from '../src/web/protocol';
+import type { WorkerOpenOptions, WorkerRequest, WorkerResponse } from '../src/web/protocol';
 import { startSqliteWasmWorker } from '../src/web/runtime';
+import { TabsSqlDriver } from '../src/web/tabs';
 
 const init = sqlite3InitModule as unknown as (options: object) => Promise<any>;
 let module: Promise<any> | undefined;
@@ -171,5 +172,65 @@ describe('web runtime: the error of the browser', () => {
     const response = await worker.call(execute('SELECT nope'));
     expect(response.ok).toBe(false);
     expect(!response.ok && response.error.cause).toBeUndefined();
+  });
+});
+
+describe('several tabs: the next leader cannot open the database', () => {
+  const drivers: TabsSqlDriver[] = [];
+  afterEach(async () => {
+    for (const driver of drivers.splice(0)) await driver.close();
+  });
+
+  const openTab = async (disk: Disk) => {
+    const createWorker = () => {
+      const { scope, sqlite3InitModule: initModule } = browser(disk);
+      const worker: any = {
+        postMessage: (data: WorkerRequest) => queueMicrotask(() => scope.onmessage({ data })),
+        terminate: () => undefined,
+      };
+      scope.postMessage = (data: WorkerResponse) => queueMicrotask(() => worker.onmessage({ data }));
+      startSqliteWasmWorker(scope, { sqlite3InitModule: initModule });
+      return worker as Worker;
+    };
+    const driver = await TabsSqlDriver.open({
+      createWorker,
+      fileName: 'tabs.sqlite3',
+      channel: 'webStorageFull.test',
+      lockWaitMs: 0,
+    });
+    drivers.push(driver);
+    return driver;
+  };
+  const one = [{ sql: 'SELECT 1 AS one' }];
+
+  it('rejects calls while the disk is full, then opens it on a later call', async () => {
+    const first = await openTab({ opens: 0 });
+    const disk: Disk = { openError: quotaError(), opens: 0 };
+    const second = await openTab(disk);
+    expect(second.role).toBe('follower');
+    await first.close();
+
+    await expect(second.execute(one)).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    await expect(second.execute(one)).rejects.toMatchObject({ name: 'QuotaExceededError' });
+
+    disk.openError = undefined;
+    expect(await second.execute(one)).toEqual([[{ one: 1 }]]);
+    expect(second.role).toBe('leader');
+  });
+
+  it('follows another tab that could open it', async () => {
+    const first = await openTab({ opens: 0 });
+    const second = await openTab({ openError: quotaError(), opens: 0 });
+    await first.close();
+    await expect(second.execute(one)).rejects.toMatchObject({ name: 'QuotaExceededError' });
+
+    const third = await openTab({ opens: 0 });
+    expect(await second.execute(one)).toEqual([[{ one: 1 }]]);
+    expect([second.role, third.role]).toEqual(['follower', 'leader']);
+  });
+
+  it('leaves the lock to others when the first open fails', async () => {
+    await expect(openTab({ openError: quotaError(), opens: 0 })).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    expect((await openTab({ opens: 0 })).role).toBe('leader');
   });
 });

@@ -217,7 +217,8 @@ try {
 
 - The failed transaction is rolled back, and the database works again once there is room: no need to
   open it again. A small write can succeed right after a larger one failed.
-- Opening can fail too, with the same error.
+- Opening can fail too, with the same error. With several tabs, a tab that takes
+  over and cannot open the database rejects its calls, and each later call tries to open it again.
 - Do not rely on `navigator.storage.estimate()` to see it coming. In Chrome it told of 1 GB left on a
   disk with 12 MB free.
 
