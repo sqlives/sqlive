@@ -1223,9 +1223,12 @@ export class TableDef {
    * `INSERT ... ON CONFLICT DO UPDATE`: a write replaces the whole document. With `onlyIf`, an
    * existing row is replaced only when that condition holds (`excluded` is the incoming row); with
    * `returning`, the rows actually written come back as `k` and `d`, which is how a caller learns
-   * which ones the condition skipped.
+   * which ones the condition skipped. With `ifStored`, only a row that still holds a given document
+   * is replaced, and nothing is inserted: two more parameters follow, its key and its `_data`.
    */
-  upsertSql(options: { onlyIf?: string; returning?: boolean; keepFields?: readonly string[] } = {}): string {
+  upsertSql(
+    options: { onlyIf?: string; ifStored?: boolean; returning?: boolean; keepFields?: readonly string[] } = {}
+  ): string {
     const fields = [this.primaryPath, ...this.writtenColumns().map((c) => c.name), DATA_COLUMN];
     const keep = options.keepFields?.length ? options.keepFields : undefined;
     const kept = keep ? this.keptColumnRoots(keep) : undefined;
@@ -1237,9 +1240,15 @@ export class TableDef {
         if (root !== undefined) return `${quoteIdent(f)} = ${this.keptColumnSql(f, root)}`;
         return `${quoteIdent(f)} = excluded.${quoteIdent(f)}`;
       });
+    const table = quoteIdent(this.name);
+    const values = fields.map(() => '?').join(', ');
+    // Checked before the insert, not in the `DO UPDATE`: that one is not reached when the row is gone,
+    // and the insert would bring it back.
+    const source = options.ifStored
+      ? `SELECT ${values} WHERE EXISTS (SELECT 1 FROM ${table} WHERE ${quoteIdent(this.primaryPath)} = ? AND ${quoteIdent(DATA_COLUMN)} = ?)`
+      : `VALUES (${values})`;
     return (
-      `INSERT INTO ${quoteIdent(this.name)} (${fields.map(quoteIdent).join(', ')}) ` +
-      `VALUES (${fields.map(() => '?').join(', ')}) ` +
+      `INSERT INTO ${table} (${fields.map(quoteIdent).join(', ')}) ${source} ` +
       `ON CONFLICT(${quoteIdent(this.primaryPath)}) DO UPDATE SET ${updates.join(', ')}` +
       (options.onlyIf ? ` WHERE ${options.onlyIf}` : '') +
       (options.returning

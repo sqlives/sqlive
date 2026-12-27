@@ -21,10 +21,8 @@ import type { ChangedDoc, ChangeMap, Query, Selector, SqlRow, SqlStatement, SqlV
 const IDS_PER_STATEMENT = 500;
 /** Past this many changed keys, `refresh` re-runs the live queries instead of reading the rows. */
 const REFRESH_KEYS_MAX = 2000;
-/** How many times `modify` reads again after another write changed the document under it. */
+/** How many times `modify` and `bulkModify` read again after another write changed a document under them. */
 const MODIFY_ATTEMPTS = 20;
-/** What a `modify` attempt resolves to when the document changed before it could be written. */
-const RETRY = Symbol('retry');
 
 export type Key = string | number;
 
@@ -1237,63 +1235,131 @@ export class Collection<Doc = any, Rel = Record<string, any>> implements Relatio
    * built before anything is read.
    */
   async modify(key: Key, fn: (doc: Doc | null) => Doc | null | undefined): Promise<Doc | null> {
-    const keyParam = this.def.keyParam(key);
-    for (let attempt = 0; attempt < MODIFY_ATTEMPTS; attempt++) {
-      const result = await this.host.write<{ doc: Doc | null } | typeof RETRY>(this.modifyOp(keyParam, fn));
-      if (result !== RETRY) return result.doc;
-    }
-    throw new SqliveError(
-      `collection ${this.def.name}: ${String(key)} kept changing while being modified, gave up after ${MODIFY_ATTEMPTS} tries`
-    );
+    return (await this.modifyKeys('modify', [key], fn))[0];
   }
 
-  private modifyOp(keyParam: string | number, fn: (doc: Doc | null) => Doc | null | undefined): WriteOp {
+  /**
+   * `modify` for many documents: one read for all of them and one transaction, where a `modify` each
+   * reads them one by one. `fn` is called once per document, with its key as well: a missing one comes
+   * in as `null`, which does not say which it is.
+   *
+   *   const incoming = new Map(tasks.map((task) => [task.id, task]));
+   *   await db.collection('tasks').bulkModify([...incoming.keys()], (stored, id) => ({
+   *     ...stored,
+   *     ...incoming.get(id)!,
+   *   }));
+   *
+   * Every document is written only if it is still the one `fn` saw. When another write got to some of
+   * them first, the others are stored and `fn` runs again on those alone, in a transaction of their
+   * own. So the documents commit together only as long as nothing else writes to them: for all or
+   * nothing whatever happens, use `db.batch`. An error `fn` throws on the first run stores nothing.
+   *
+   * Resolves to the stored documents afterwards, one per key in the order given, `null` for one that
+   * is not stored. A key given twice is modified once. Not available inside `db.batch`.
+   */
+  async bulkModify<K extends Key>(
+    keys: readonly K[],
+    fn: (doc: Doc | null, key: K) => Doc | null | undefined
+  ): Promise<(Doc | null)[]> {
+    return this.modifyKeys('bulkModify', keys, fn);
+  }
+
+  private async modifyKeys<K extends Key>(
+    method: string,
+    keys: readonly K[],
+    fn: (doc: Doc | null, key: K) => Doc | null | undefined
+  ): Promise<(Doc | null)[]> {
+    const ids = keys.map((key) => String(this.def.keyParam(key)));
+    const done = new Map<string, Doc | null>();
+    let pending = new Map(ids.map((id, i) => [id, keys[i]]));
+    for (let attempt = 0; pending.size && attempt < MODIFY_ATTEMPTS; attempt++) {
+      const settled = await this.host.write<Map<string, Doc | null>>(this.modifyOp(method, pending, fn));
+      settled.forEach((doc, id) => done.set(id, doc));
+      pending = new Map([...pending].filter(([id]) => !settled.has(id)));
+    }
+    if (pending.size) {
+      throw new SqliveError(
+        `collection ${this.def.name}: ${[...pending.values()].join(', ')} kept changing while being modified, gave up after ${MODIFY_ATTEMPTS} tries`
+      );
+    }
+    return ids.map((id) => done.get(id)!);
+  }
+
+  /**
+   * One try at modifying the documents of `keys`, by their key as text. Resolves to the documents
+   * that are settled, written or left alone; one that is missing from it changed before it could be
+   * written.
+   */
+  private modifyOp<K extends Key>(
+    method: string,
+    keys: ReadonlyMap<string, K>,
+    fn: (doc: Doc | null, key: K) => Doc | null | undefined
+  ): WriteOp {
     const docs: Doc[] = [];
-    let unchanged: { doc: Doc | null } | undefined;
+    const settled = new Map<string, Doc | null>();
+    let writes = 0;
     return {
       ...this.op({ kind: 'upsert', docs }, { finish: () => ({ value: undefined }) }),
-      // A prepared write: the database keeps it out of a transaction that already wrote this key.
+      // A prepared write: the database keeps it out of a transaction that already wrote one of these keys.
       tracked: true,
-      keys: [String(keyParam)],
+      keys: [...keys.keys()],
       prepare: {
-        reads: [{ sql: `SELECT ${this.doc} FROM ${this.table} WHERE ${this.pk} = ?`, params: [keyParam] }],
-        build: ([rows]) => {
+        reads: chunk(
+          [...keys.values()].map((key) => this.def.keyParam(key)),
+          IDS_PER_STATEMENT
+        ).map((part) => ({
+          sql: `SELECT ${this.pk} AS k, ${this.doc} FROM ${this.table} WHERE ${this.pk} IN (${placeholders(part.length)})`,
+          params: part,
+        })),
+        build: (results) => {
           // Built again when a failed group is retried one write at a time.
           docs.length = 0;
-          unchanged = undefined;
-          const beforeRow: SqlRow | undefined = rows[0];
-          const before: string | undefined = beforeRow?.d;
-          const next = fn(beforeRow === undefined ? null : this.def.parse(beforeRow));
-          if (next && typeof (next as any).then === 'function') {
-            throw new SqliveError('the modify callback must be synchronous');
-          }
-          if (next === undefined || next === null) {
-            // Parsed again: `fn` may have changed its copy before deciding to keep things as they are.
-            unchanged = { doc: beforeRow === undefined ? null : this.def.parse(beforeRow) };
-            return [];
-          }
-          const doc = this.def.normalizeDoc(next);
-          if (String(this.def.keyParam(doc[this.def.primaryPath])) !== String(keyParam)) {
-            throw new SqliveError(`collection ${this.def.name}: modify cannot change the primary key`);
-          }
-          docs.push(doc);
-          const raw = JSON.stringify(doc);
-          // Written only if the row is still what was read: absent, or holding the same document.
-          // Otherwise nothing comes back and the write is tried again on what is there now.
-          const onlyIf = before === undefined ? '0' : `${this.table}.${this.data} = ?`;
-          const params = this.def.upsertParams(doc, raw);
-          if (before !== undefined) params.push(before);
-          return [
-            { sql: this.def.upsertSql({ onlyIf, returning: true }), params },
-            ...this.def.searchWrites([{ doc, raw }], { conditional: true }),
-          ];
+          settled.clear();
+          const stored = new Map(results.flat().map((row) => [String(row.k), row]));
+          const indexed: { doc: Doc; raw: string }[] = [];
+          const inserts: SqlValue[][] = [];
+          const updates: SqlValue[][] = [];
+          keys.forEach((key, id) => {
+            const row = stored.get(id);
+            const next = fn(row ? this.def.parse(row) : null, key);
+            if (next && typeof (next as any).then === 'function') {
+              throw new SqliveError(`the ${method} callback must be synchronous`);
+            }
+            if (next === undefined || next === null) {
+              // Parsed again: `fn` may have changed its copy before deciding to keep things as they are.
+              settled.set(id, row ? this.def.parse(row) : null);
+              return;
+            }
+            const doc = this.def.normalizeDoc(next);
+            if (String(this.def.keyParam(doc[this.def.primaryPath])) !== id) {
+              throw new SqliveError(`collection ${this.def.name}: ${method} cannot change the primary key`);
+            }
+            const raw = JSON.stringify(doc);
+            docs.push(doc);
+            indexed.push({ doc, raw });
+            const params = this.def.upsertParams(doc, raw);
+            if (row) updates.push([...params, params[0], row.d]);
+            else inserts.push(params);
+          });
+          // Written only where the row is still what was read: absent, or holding the same document.
+          // The others do not come back, and are tried again on what is there now.
+          const statements: SqlStatement[] = [];
+          const add = (condition: { onlyIf: string } | { ifStored: true }, batchParams: SqlValue[][]) => {
+            if (!batchParams.length) return;
+            const sql = this.def.upsertSql({ ...condition, returning: true });
+            statements.push({ sql, batchParams: this.def.inKeyOrder(batchParams) });
+          };
+          add({ onlyIf: '0' }, inserts);
+          add({ ifStored: true }, updates);
+          writes = statements.length;
+          return [...statements, ...this.def.searchWrites(indexed, { conditional: true })];
         },
       },
-      finish: ([rows]) => {
-        if (unchanged) return { value: unchanged };
-        if (!rows?.length) return { value: RETRY };
-        // From what was stored, not `fn`'s object, which the caller may still hold and change.
-        return { changes: this.changesFromRows(rows), value: { doc: this.def.parse(rows[0]) } };
+      finish: (results) => {
+        const rows = results.slice(0, writes).flat();
+        // From what was stored, not `fn`'s objects, which the caller may still hold and change.
+        rows.forEach((row) => settled.set(String(row.k), this.def.parse(row)));
+        return { changes: this.changesFromRows(rows), value: settled };
       },
     };
   }

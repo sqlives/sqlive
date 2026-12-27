@@ -96,7 +96,7 @@ try {
 }
 ```
 
-Use one of the others for data that may be lost, a cache of what a server has, say.
+Use one of the others for data that may be lost, a cache that can be filled again, say.
 
 ### vfsName
 

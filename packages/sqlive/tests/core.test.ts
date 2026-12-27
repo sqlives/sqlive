@@ -516,6 +516,69 @@ describe('writes', () => {
     expect((await tasks.get(1))!.title).toBe('Edited');
   });
 
+  it('bulkModify reads, changes and writes many documents at once', async () => {
+    const { db, tasks } = await open();
+    await tasks.bulkUpsert([1, 2, 3].map((id) => ({ ...makeTask(id, rng(id)), title: `Task ${id}` })));
+
+    // 1 and 3 are changed, 2 is left alone, 9 is created, 8 stays missing. Given out of order, 1 twice.
+    const { transactions } = db.stats;
+    const seen: (string | number)[] = [];
+    const result = await tasks.bulkModify([3, 9, 1, 8, 2, 1], (task, id) => {
+      seen.push(id);
+      if (id === 9) return task ?? { ...makeTask(9, rng(9)), title: 'Created' };
+      if (id === 2) task!.title = 'Not kept';
+      return task && id !== 2 ? { ...task, title: `${task.title} edited` } : undefined;
+    });
+    expect(db.stats.transactions).toBe(transactions + 1);
+    expect(seen.sort()).toEqual([1, 2, 3, 8, 9]);
+    expect(result.map((task) => task && task.title)).toEqual([
+      'Task 3 edited',
+      'Created',
+      'Task 1 edited',
+      null,
+      'Task 2',
+      'Task 1 edited',
+    ]);
+    expect(await tasks.findByIds([1, 2, 3, 8, 9])).toEqual([result[2], result[4], result[0], result[1]]);
+
+    // Next to other writes of the same tick, each one builds on the last.
+    const count = (task: Task | null) => task && { ...task, labels: [...task.labels, { id: task.labels.length }] };
+    await tasks.bulkModify([1, 2], (task) => task && { ...task, labels: [] });
+    await Promise.all([
+      tasks.bulkModify([1, 2], count),
+      tasks.patch(1, { unread: true }),
+      tasks.modify(1, count),
+      tasks.bulkModify([2, 1], count),
+    ]);
+    const [first, second] = await tasks.findByIds([1, 2]);
+    expect([first.labels.length, first.unread, second.labels.length]).toEqual([3, true, 2]);
+
+    // More keys than one read takes.
+    const many = Array.from({ length: 1200 }, (_, i) => 1000 + i);
+    await tasks.bulkModify(many, (task, id) => task ?? makeTask(id, rng(id)));
+    expect(await tasks.count({ selector: { id: { $gte: 1000 } } })).toBe(1200);
+
+    expect(await tasks.bulkModify([], () => undefined)).toEqual([]);
+  });
+
+  it('bulkModify stores nothing when its function fails', async () => {
+    const { tasks } = await open();
+    await tasks.bulkUpsert([1, 2].map((id) => ({ ...makeTask(id, rng(id)), title: 'Kept' })));
+    const failing = [
+      [
+        'no luck',
+        (task: Task | null, id: number) => {
+          if (id === 2) throw new Error('no luck');
+          return { ...task!, title: 'Lost' };
+        },
+      ],
+      ['cannot change the primary key', (task: Task | null) => ({ ...task!, id: 2 })],
+      ['bulkModify callback must be synchronous', (async (task: Task) => task) as any],
+    ] as const;
+    for (const [message, fn] of failing) await expect(tasks.bulkModify([1, 2], fn)).rejects.toThrow(message);
+    expect((await tasks.findByIds([1, 2])).map((task) => task.title)).toEqual(['Kept', 'Kept']);
+  });
+
   it('modify keeps computed columns current', async () => {
     const { db } = await open();
     const contacts = db.collection('contacts');
@@ -523,6 +586,8 @@ describe('writes', () => {
     await Promise.all([1, 2, 3].map(() => contacts.modify(1, (c: any) => ({ ...c, visits: c.visits + 1 }))));
     await contacts.modify(1, (c: any) => ({ ...c, name: '  BOB ', tags: ['x'] }));
     expect(await contacts.find({ selector: { name_key: 'bob' } })).toMatchObject([{ visits: 3, tags: ['x'] }]);
+    await contacts.bulkModify([1, 2], (c: any, id) => ({ ...c, id, name: ' Cy ', visits: 0, tags: [] }));
+    expect(await contacts.count({ selector: { name_key: 'cy' } })).toBe(2);
   });
 
   it('removes by key and by query', async () => {

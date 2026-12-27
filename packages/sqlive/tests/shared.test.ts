@@ -139,6 +139,53 @@ describe('a database shared between connections', () => {
     await b.close();
   });
 
+  it('modify does not bring back a document another connection removed meanwhile', async () => {
+    const { a, b, drivers } = await open();
+    await a.collection('notes').upsert({ id: 1, folder: 1, at: 1, text: 'first' });
+    drivers[0].beforeTransaction = async () => {
+      drivers[0].beforeTransaction = undefined;
+      await b.collection('notes').remove(1);
+    };
+    expect(await a.collection('notes').modify(1, (doc) => doc && { ...doc, text: 'edited' })).toBeNull();
+    expect(await b.collection('notes').get(1)).toBeNull();
+    await a.close();
+    await b.close();
+  });
+
+  it('bulkModify reads again only what another connection wrote between its read and its write', async () => {
+    const { a, b, drivers } = await open();
+    const note = (id: number, text: string) => ({ id, folder: 1, at: id, text });
+    await a.collection('notes').bulkUpsert([note(1, 'one'), note(2, 'two'), note(3, 'three')]);
+    const list = watch(b.collection('notes').live({ selector: { folder: 1 }, sort: [{ at: 'asc' }] }));
+    // After a has read the four of them, b changes 2, removes 3 and creates 4.
+    drivers[0].beforeTransaction = async () => {
+      drivers[0].beforeTransaction = undefined;
+      await b.collection('notes').patch(2, { text: 'two by b' });
+      await b.collection('notes').remove(3);
+      await b.collection('notes').upsert(note(4, 'four by b'));
+    };
+    const seen: [number, string | undefined][] = [];
+    const result = await a.collection('notes').bulkModify([1, 2, 3, 4], (doc, id) => {
+      seen.push([id, doc?.text]);
+      return { ...note(id, 'new'), ...doc, folder: 1, text: `${doc?.text ?? 'new'} + a` };
+    });
+    expect(seen).toEqual([
+      [1, 'one'],
+      [2, 'two'],
+      [3, 'three'],
+      [4, undefined],
+      [2, 'two by b'],
+      [3, undefined],
+      [4, 'four by b'],
+    ]);
+    const texts = ['one + a', 'two by b + a', 'new + a', 'four by b + a'];
+    expect(result.map((doc) => doc!.text)).toEqual(texts);
+    await expect.poll(() => list.last()?.map((doc) => doc.text)).toEqual(texts);
+    list.stop();
+    await a.close();
+    await b.close();
+  });
+
   it('upsert with ifNewer does not undo a newer write from another connection', async () => {
     const { a, b } = await open();
     await a.collection('notes').upsert({ id: 1, folder: 1, at: 10, text: 'new' });

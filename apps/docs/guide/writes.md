@@ -6,18 +6,19 @@ The examples on this page use the `tasks` collection from [Schema](./schema):
 const tasks = db.collection('tasks');
 ```
 
-| Method                               | Does                                             | Resolves to                 |
-| ------------------------------------ | ------------------------------------------------ | --------------------------- |
-| [`upsert(doc)`](#upsert)             | Inserts a document, or replaces it whole         | whether it was written      |
-| [`bulkUpsert(docs)`](#bulkupsert)    | `upsert` for many documents, in one statement    | how many were written       |
-| [`insert(doc)`](#insert)             | Inserts a document unless its key is stored      | whether it was inserted     |
-| [`bulkInsert(docs)`](#insert)        | `insert` for many documents, in one statement    | the keys inserted           |
-| [`patch(key, fields)`](#patch)       | Replaces some top-level fields of one document   | whether the document exists |
-| [`update(query, ops)`](#update)      | `$set`, `$unset`, `$inc`, `$pull` on every match | the changed documents       |
-| [`modify(key, fn)`](#modify)         | Reads one document, changes it in JS, writes it  | the stored document         |
-| [`remove(key)`](#remove)             | Removes one document                             | nothing                     |
-| [`removeByIds(keys)`](#removebyids)  | Removes several documents                        | nothing                     |
-| [`removeWhere(query)`](#removewhere) | Removes every match                              | nothing                     |
+| Method                                | Does                                             | Resolves to                 |
+| ------------------------------------- | ------------------------------------------------ | --------------------------- |
+| [`upsert(doc)`](#upsert)              | Inserts a document, or replaces it whole         | whether it was written      |
+| [`bulkUpsert(docs)`](#bulkupsert)     | `upsert` for many documents, in one statement    | how many were written       |
+| [`insert(doc)`](#insert)              | Inserts a document unless its key is stored      | whether it was inserted     |
+| [`bulkInsert(docs)`](#insert)         | `insert` for many documents, in one statement    | the keys inserted           |
+| [`patch(key, fields)`](#patch)        | Replaces some top-level fields of one document   | whether the document exists |
+| [`update(query, ops)`](#update)       | `$set`, `$unset`, `$inc`, `$pull` on every match | the changed documents       |
+| [`modify(key, fn)`](#modify)          | Reads one document, changes it in JS, writes it  | the stored document         |
+| [`bulkModify(keys, fn)`](#bulkmodify) | `modify` for many documents, in one transaction  | the stored documents        |
+| [`remove(key)`](#remove)              | Removes one document                             | nothing                     |
+| [`removeByIds(keys)`](#removebyids)   | Removes several documents                        | nothing                     |
+| [`removeWhere(query)`](#removewhere)  | Removes every match                              | nothing                     |
 
 Every write resolves once its transaction has committed and live queries have been told about it.
 
@@ -113,7 +114,7 @@ A kept field can be indexed. Here `reminder_pending` is set on this device when 
 and the index `['assignee_id', 'reminder_pending', 'remind_at']` finds an assignee's next one:
 
 ```ts
-// The server's copies lack the flag: each task keeps its own, and the index with it.
+// The incoming copies lack the flag: each task keeps its own, and the index with it.
 await tasks.bulkUpsert(page.tasks, { keepFields: ['reminder_pending'] });
 
 await tasks.findOne({
@@ -255,7 +256,7 @@ const draft = await tasks.modify(99, (task) => task ?? { ...emptyTask, id: 99, t
 
 What makes it safe: the document is written only if it is still the one the function saw. When
 another write got there first, from this tab, another tab, or a call in the same tick, the
-function runs again on the new document. Two `modify` calls on one document therefore both land,
+function runs again on the new document, or on `null` if it was removed. Two `modify` calls on one document therefore both land,
 one after the other.
 
 - The function must be synchronous and free of side effects: it may run more than once.
@@ -266,6 +267,32 @@ one after the other.
 
 Reading with `get`, changing the result and writing it back with `upsert` looks the same but is
 not: a write that lands between the `get` and the `upsert` is lost.
+
+## bulkModify
+
+`modify` for many documents: one read for all of them and one transaction. The function is called
+once per document, with its key as the second argument, since a missing document comes in as `null`.
+It is the way to merge a list of documents into what is stored:
+
+```ts
+const incoming = new Map(newTasks.map((task) => [task.id, task]));
+
+await tasks.bulkModify([...incoming.keys()], (stored, id) => {
+  const task = incoming.get(id)!;
+  if (!stored) return task; // not stored yet: inserted
+  if (stored.updated_at >= task.updated_at) return undefined; // left as it is
+  return { ...stored, ...task };
+});
+```
+
+The rules of `modify` hold for each document. When another write got to some of them first, the
+others are stored, and the function runs again on those alone, in a transaction of their own. So:
+
+- The documents commit together as long as nothing else writes to them meanwhile. When they must
+  commit together or not at all, use [`db.batch`](#batches).
+- An error the function throws on its first run stores nothing.
+- It resolves to the stored documents, one per key in the order given, with `null` for a key that is
+  not stored. A key given twice is modified once.
 
 ## remove
 
@@ -345,7 +372,7 @@ await db.batch((tx) => {
 ```
 
 The callback must be synchronous and must not await the writes: they are sent when it returns, and
-the batch's own promise settles for all of them. Every write method but `modify` is available on
+the batch's own promise settles for all of them. Every write method but `modify` and `bulkModify` is available on
 `tx.collection(...)`, and `tx.queue(...)` has `append`, `ack` and `clear` (see
 [Queues](./queues#applying-and-acking-together)). Reads are not part of the transaction.
 

@@ -54,8 +54,8 @@ export type StatementEvent = {
 
 /**
  * What one write call asked for, before it runs: `beforeCommit` sees these. A patch or an update
- * is described by its arguments, not its result, which only the commit computes. A `modify` is an
- * upsert of the document its function returned. Treat every value as read-only.
+ * is described by its arguments, not its result, which only the commit computes. A `modify` or
+ * `bulkModify` is an upsert of the documents its function returned. Treat every value as read-only.
  */
 export type PendingWrite = { collection: string } & (
   | { kind: 'insert'; docs: readonly any[] }

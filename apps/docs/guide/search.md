@@ -626,7 +626,7 @@ same text again: `hash` skips it.
 
 It rewrites the whole index, `stepPages` pages per transaction (default 64, a few milliseconds),
 with a turn of the event loop between them so reads and writes go in between. Call it when the
-app is idle after a large sync, not after every write.
+app is idle after a large import, not after every write.
 
 ## Platforms
 

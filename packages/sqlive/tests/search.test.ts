@@ -435,6 +435,9 @@ describe.each(driverSyncs)('search on %s, searchSync %s', (_, sync, makeDriver) 
 
     await col.modify(1, (doc) => doc && { ...doc, phone: '0909 123 456' });
     expect(keys(await col.search('123'))).toEqual([1]);
+    await col.bulkModify([2, 1], (doc, id) => doc && { ...doc, phone: `0909 77${id}` });
+    expect(keys(await col.search('123'))).toEqual([]);
+    expect(keys(await col.search('0909 771'))).toEqual([1]);
 
     await col.remove(2);
     expect(await col.search('dao')).toEqual([]);

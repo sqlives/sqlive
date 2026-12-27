@@ -165,7 +165,7 @@ A plugin is an object with a `name` and any of these hooks:
 | `onSchemaMismatch` | While opening, per collection whose stored layout differs      | migrations                   |
 | `onOpen`           | Once the tables match the schemas                              | setup, cleanup of old tables |
 | `beforeCommit`     | With the writes of a transaction, right before it is sent      | validation, permissions      |
-| `afterCommit`      | After a commit, with each changed document's final state       | logs, counters, sync queues  |
+| `afterCommit`      | After a commit, with each changed document's final state       | logs, counters, work queues  |
 | `chooseDriver`     | While compiling a query that several conditions could drive    | query planning               |
 | `onQuery`          | With every query compiled (once per `live()`, once per `find`) | inspection                   |
 | `onStatement`      | After every call to the driver, with its statements and time   | SQL logs, timing             |
@@ -228,7 +228,7 @@ const noEmptyTitles: Plugin = {
 ```
 
 A `PendingWrite` has a `kind` (`insert`, `upsert`, `patch`, `update`, `remove`, `removeWhere`) and the
-arguments of the call. A `modify` arrives as an `upsert` of the document its function returned.
+arguments of the call. A `modify` or `bulkModify` arrives as an `upsert` of the documents its function returned.
 
 ### Example: an outbox
 
