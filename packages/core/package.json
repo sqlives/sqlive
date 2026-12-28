@@ -1,6 +1,6 @@
 {
   "name": "@sqlive/core",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Live queries for SQLite: a document store whose query results stay current as writes commit",
   "license": "MIT",
   "homepage": "https://sqlives.github.io/sqlive/",
