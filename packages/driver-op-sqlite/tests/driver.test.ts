@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createDatabase, defineCollection, t } from 'sqlive';
-import { driverChecks } from 'sqlive/testing';
+import { createDatabase, defineCollection, t } from '@sqlive/core';
+import { driverChecks } from '@sqlive/core/testing';
 import { OpSqliteDriver } from '../src';
 import { FakeOpSqlite } from './fakeOpSqlite';
 

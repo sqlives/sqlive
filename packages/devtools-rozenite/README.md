@@ -26,11 +26,11 @@ module.exports = withRozenite(config, { enabled: process.env.WITH_ROZENITE === '
 ```
 
 Make one link, at module level, and give each database its plugin, in place of `devtools()` from
-`sqlive/plugins`:
+`@sqlive/core/plugins`:
 
 ```ts
 // db.ts
-import { createDatabase } from 'sqlive';
+import { createDatabase } from '@sqlive/core';
 import { sqliveDevtools } from '@sqlive/devtools-rozenite';
 
 export const devtoolsLink = sqliveDevtools();

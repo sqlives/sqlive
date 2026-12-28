@@ -9,7 +9,7 @@ type Pending = { resolve: (value: any) => void; reject: (err: any) => void };
 
 /**
  * Main-thread side of the web driver: forwards every call to a worker running
- * `sqlive/web/worker`. The worker answers in order, which is what makes a read issued
+ * `@sqlive/core/web/worker`. The worker answers in order, which is what makes a read issued
  * after a write observe it.
  */
 export class WorkerSqlDriver implements SqlDriver {

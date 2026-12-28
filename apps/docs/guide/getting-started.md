@@ -5,15 +5,15 @@
 ::: code-group
 
 ```bash [Browser]
-npm install sqlive @sqlite.org/sqlite-wasm
+npm install @sqlive/core @sqlite.org/sqlite-wasm
 ```
 
 ```bash [React Native]
-npm install sqlive @sqlive/driver-op-sqlite @op-engineering/op-sqlite
+npm install @sqlive/core @sqlive/driver-op-sqlite @op-engineering/op-sqlite
 ```
 
 ```bash [Node]
-npm install sqlive
+npm install @sqlive/core
 ```
 
 :::
@@ -32,7 +32,7 @@ the right rows.
 
 ```ts
 // schema.ts
-import { defineCollection, t } from 'sqlive';
+import { defineCollection, t } from '@sqlive/core';
 
 export const tasks = defineCollection({
   fields: {
@@ -56,8 +56,8 @@ index needs also get a column. See [Schema](./schema).
 ::: code-group
 
 ```ts [Browser]
-import { createDatabase } from 'sqlive';
-import { webDriver } from 'sqlive/web';
+import { createDatabase } from '@sqlive/core';
+import { webDriver } from '@sqlive/core/web';
 import { tasks } from './schema';
 
 export const db = await createDatabase({
@@ -69,12 +69,12 @@ export const db = await createDatabase({
 });
 
 // db.worker.ts is one line:
-// import 'sqlive/web/worker';
+// import '@sqlive/core/web/worker';
 ```
 
 ```ts [React Native]
 import { open } from '@op-engineering/op-sqlite';
-import { createDatabase } from 'sqlive';
+import { createDatabase } from '@sqlive/core';
 import { OpSqliteDriver } from '@sqlive/driver-op-sqlite';
 import { tasks } from './schema';
 
@@ -85,8 +85,8 @@ export const db = await createDatabase({
 ```
 
 ```ts [Node]
-import { createDatabase } from 'sqlive';
-import { NodeSqliteDriver } from 'sqlive/node';
+import { createDatabase } from '@sqlive/core';
+import { NodeSqliteDriver } from '@sqlive/core/node';
 import { tasks } from './schema';
 
 export const db = await createDatabase({

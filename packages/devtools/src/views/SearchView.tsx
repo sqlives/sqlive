@@ -8,7 +8,7 @@ import type {
   SearchTermKind,
   SearchTermsOptions,
   SearchVocabulary,
-} from 'sqlive/plugins';
+} from '@sqlive/core/plugins';
 import { formatBytes, formatMs } from '../format';
 
 type Kind = 'words' | 'substring';

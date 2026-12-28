@@ -37,13 +37,13 @@ write did not touch keep their object identity, so a memoised list row does not 
 One package, one entry per platform. An entry imports only its own platform's SQLite, which the
 app installs itself, so a bundle for one platform never touches another's.
 
-| Import              | What                                                                         |
-| ------------------- | ---------------------------------------------------------------------------- |
-| `sqlive`            | Database, collections, schema, live queries, windows. No dependencies        |
-| `sqlive/plugins`    | `migration`, `optimizer`, `devtools`                                         |
-| `sqlive/web`        | Browser driver: sqlite-wasm on OPFS, in a Worker (`@sqlite.org/sqlite-wasm`) |
-| `sqlive/web/worker` | The worker side of it                                                        |
-| `sqlive/node`       | Driver for `node:sqlite` (Node 22.13+): tests, scripts, Electron             |
-| `sqlive/testing`    | Checks of the driver contract, for anyone writing a driver                   |
+| Import                    | What                                                                         |
+| ------------------------- | ---------------------------------------------------------------------------- |
+| `@sqlive/core`            | Database, collections, schema, live queries, windows. No dependencies        |
+| `@sqlive/core/plugins`    | `migration`, `optimizer`, `devtools`                                         |
+| `@sqlive/core/web`        | Browser driver: sqlite-wasm on OPFS, in a Worker (`@sqlite.org/sqlite-wasm`) |
+| `@sqlive/core/web/worker` | The worker side of it                                                        |
+| `@sqlive/core/node`       | Driver for `node:sqlite` (Node 22.13+): tests, scripts, Electron             |
+| `@sqlive/core/testing`    | Checks of the driver contract, for anyone writing a driver                   |
 
 React Native has a package of its own, [`@sqlive/driver-op-sqlite`](../drivers/react-native).

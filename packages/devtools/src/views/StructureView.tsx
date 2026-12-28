@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { InspectedCollection, Inspector, SqliteObject } from 'sqlive/plugins';
+import type { InspectedCollection, Inspector, SqliteObject } from '@sqlive/core/plugins';
 import { Grid } from '../Grid';
 
 /** Columns, indexes, array indexes and search fields of one collection, and its SQL. */

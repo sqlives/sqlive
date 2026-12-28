@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createMetricsSampler, fmt, sizeSummary } from '@sqlive/bench';
 import type { MetricGroup } from '@sqlive/bench';
-import { TabsSqlDriver } from 'sqlive/web';
+import { TabsSqlDriver } from '@sqlive/core/web';
 import type { BenchDB, BenchDriver } from './db';
 import { SizeDetailLink } from './SizeDetail';
 

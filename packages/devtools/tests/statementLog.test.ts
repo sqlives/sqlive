@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { StatementLogEntry, StatsMessage, StatsPort } from 'sqlive/plugins';
+import type { StatementLogEntry, StatsMessage, StatsPort } from '@sqlive/core/plugins';
 import { StatementLogStore } from '../src/statementLog';
 
 /** The page's end of a port: what the page posts is kept, `answer` plays the app. */

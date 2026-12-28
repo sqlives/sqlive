@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import type { Selector, SearchHit, TextRange } from 'sqlive';
+import type { Selector, SearchHit, TextRange } from '@sqlive/core';
 import { markParts } from '@sqlive/bench';
 import type { Comment, CommentCollection, Task, TaskCollection, TaskRow, User } from '@sqlive/bench';
 import { SEARCH_LIMIT, useSearch } from '@sqlive/bench/react';

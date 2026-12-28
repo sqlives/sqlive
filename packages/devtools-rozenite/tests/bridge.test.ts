@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDatabase, defineCollection, t } from 'sqlive';
-import type { Database, SqlDriver } from 'sqlive';
-import { NodeSqliteDriver } from 'sqlive/node';
-import { inspect } from 'sqlive/plugins';
-import type { StatsMessage } from 'sqlive/plugins';
+import { createDatabase, defineCollection, t } from '@sqlive/core';
+import type { Database, SqlDriver } from '@sqlive/core';
+import { NodeSqliteDriver } from '@sqlive/core/node';
+import { inspect } from '@sqlive/core/plugins';
+import type { StatsMessage } from '@sqlive/core/plugins';
 import { sqliveDevtools } from '../src/link';
 import { decodeValue, encodeValue } from '../src/protocol';
 import type { BridgeClient, DatabaseInfo } from '../src/protocol';

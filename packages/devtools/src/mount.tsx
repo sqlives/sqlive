@@ -1,9 +1,9 @@
 import { createRoot } from 'react-dom/client';
 import type { ReactNode } from 'react';
-import type { SqlDriver } from 'sqlive';
-import { broadcastStatsPort, inspect, statsChannelName } from 'sqlive/plugins';
-import type { Inspector, StatsPort } from 'sqlive/plugins';
-import { TabsSqlDriver } from 'sqlive/web';
+import type { SqlDriver } from '@sqlive/core';
+import { broadcastStatsPort, inspect, statsChannelName } from '@sqlive/core/plugins';
+import type { Inspector, StatsPort } from '@sqlive/core/plugins';
+import { TabsSqlDriver } from '@sqlive/core/web';
 import { Panel } from './Panel';
 import type { Status } from './Panel';
 import { css } from './styles';
@@ -12,7 +12,7 @@ import { css } from './styles';
 export type WebDatabaseOptions = {
   /** The same file name the app passes to `webDriver`. */
   fileName: string;
-  /** Starts the app's own worker (the file that imports `sqlive/web/worker`). */
+  /** Starts the app's own worker (the file that imports `@sqlive/core/web/worker`). */
   worker: () => Worker;
   /** The app's `vfsName`, when it sets one. */
   vfsName?: string;

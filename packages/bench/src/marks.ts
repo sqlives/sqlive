@@ -1,5 +1,5 @@
-import { highlight, snippet } from 'sqlive';
-import type { TextRange } from 'sqlive';
+import { highlight, snippet } from '@sqlive/core';
+import type { TextRange } from '@sqlive/core';
 
 export type MarkedPart = { text: string; mark: boolean };
 

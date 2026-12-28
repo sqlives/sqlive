@@ -1,4 +1,4 @@
-import type { Database, Stats } from 'sqlive';
+import type { Database, Stats } from '@sqlive/core';
 import { average, metrics, percentile } from './metrics';
 
 /** One line of the metrics panel: a label, its value, and whether it looks wrong. */

@@ -4,7 +4,7 @@ import type { SqlDriver, SqlRow } from '../types';
  * Checks that a driver keeps the `SqlDriver` contract, for anyone writing one. They need no test
  * framework; with vitest or jest:
  *
- *     import { driverChecks } from 'sqlive/testing';
+ *     import { driverChecks } from '@sqlive/core/testing';
  *     for (const check of driverChecks) it(check.name, () => check.run(() => openMyDriver()));
  *
  * or, where there is no test runner (a React Native screen, a browser page):

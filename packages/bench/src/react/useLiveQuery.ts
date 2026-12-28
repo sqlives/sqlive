@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Collection, Query } from 'sqlive';
+import type { Collection, Query } from '@sqlive/core';
 
 export type LiveQueryOptions = {
   throttleMs?: number;

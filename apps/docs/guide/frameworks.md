@@ -7,7 +7,7 @@ SQLive ships no framework bindings. A live query and a window both have `subscri
 
 ```ts
 import { useMemo, useSyncExternalStore } from 'react';
-import type { Collection, Query } from 'sqlive';
+import type { Collection, Query } from '@sqlive/core';
 
 export function useLiveQuery<T>(collection: Collection<T>, query: Query<T>) {
   // A new object each render must not mean a new query.
@@ -32,7 +32,7 @@ The same hooks work in React Native.
 
 ```ts
 import { onScopeDispose, shallowRef, watch, type Ref } from 'vue';
-import type { Collection, Query } from 'sqlive';
+import type { Collection, Query } from '@sqlive/core';
 
 export function useLiveQuery<T>(collection: Collection<T>, query: Ref<Query<T>>) {
   const docs = shallowRef<T[]>([]);

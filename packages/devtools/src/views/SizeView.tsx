@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import type { DatabaseSize } from 'sqlive';
-import type { Inspector } from 'sqlive/plugins';
+import type { DatabaseSize } from '@sqlive/core';
+import type { Inspector } from '@sqlive/core/plugins';
 import { formatBytes, formatMs } from '../format';
 
 type Line = { label: string; bytes: number; head: boolean };

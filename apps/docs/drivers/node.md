@@ -1,11 +1,11 @@
 # Node
 
-`sqlive/node` runs on Node's built-in `node:sqlite` (Node 22.13 or newer). Use it for tests,
+`@sqlive/core/node` runs on Node's built-in `node:sqlite` (Node 22.13 or newer). Use it for tests,
 scripts, servers that keep a local cache, and Electron's main process.
 
 ```ts
-import { createDatabase } from 'sqlive';
-import { NodeSqliteDriver } from 'sqlive/node';
+import { createDatabase } from '@sqlive/core';
+import { NodeSqliteDriver } from '@sqlive/core/node';
 
 const db = await createDatabase({
   driver: new NodeSqliteDriver({ filename: 'app.sqlite3' }),
@@ -38,8 +38,8 @@ An in-memory database per test is fast and needs no cleanup:
 
 ```ts
 import { beforeEach, expect, it } from 'vitest';
-import { createDatabase } from 'sqlive';
-import { NodeSqliteDriver } from 'sqlive/node';
+import { createDatabase } from '@sqlive/core';
+import { NodeSqliteDriver } from '@sqlive/core/node';
 
 const open = () => createDatabase({ driver: new NodeSqliteDriver(), collections: { tasks } });
 let db: Awaited<ReturnType<typeof open>>;

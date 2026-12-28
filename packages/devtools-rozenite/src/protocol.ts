@@ -1,6 +1,6 @@
 import type { RozeniteDevToolsClient } from '@rozenite/plugin-bridge';
-import type { ExecuteOptions, SqlRow, SqlStatement, SqlValue, TableChange } from 'sqlive';
-import type { StatsMessage } from 'sqlive/plugins';
+import type { ExecuteOptions, SqlRow, SqlStatement, SqlValue, TableChange } from '@sqlive/core';
+import type { StatsMessage } from '@sqlive/core/plugins';
 
 /** The id both sides of the bridge use: the panel in DevTools and the app. */
 export const PLUGIN_ID = '@sqlive/devtools-rozenite';

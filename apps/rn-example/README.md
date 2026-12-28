@@ -6,7 +6,7 @@ the same issue tracker as the browser playground ([`apps/example`](../example)),
 [`packages/bench`](../../packages/bench).
 
 It sits outside the pnpm workspace and installs with npm, so React Native stays out of the
-workspace's lockfile. Metro and TypeScript read `sqlive`, the driver and `@sqlive/bench` straight from
+workspace's lockfile. Metro and TypeScript read `@sqlive/core`, the driver and `@sqlive/bench` straight from
 their sources in `packages/` (see `metro.config.js`): no build step, and edits show up on reload.
 Whatever those sources import (React) resolves from this app, so there is one React.
 
@@ -37,7 +37,7 @@ list.
 
 ## Bench tab
 
-- **Driver checks** runs `checkDriver` from `sqlive/testing` in both driver modes (`async`, `sync`),
+- **Driver checks** runs `checkDriver` from `@sqlive/core/testing` in both driver modes (`async`, `sync`),
   each check on a new database file.
 - **Bench 10k / 100k** runs `runDriverBench` from `@sqlive/bench` per mode: a fresh database with
   the playground's schema, seeded with that many tasks (fixed random seed), then measures:

@@ -14,9 +14,9 @@ export default defineConfig({
   resolve: {
     // Straight to the package sources: no build step, and edits to them show up on reload.
     alias: [
-      { find: /^sqlive\/web\/(worker|runtime)$/, replacement: `${packages}/sqlive/src/web/$1.ts` },
-      { find: /^sqlive\/(\w+)$/, replacement: `${packages}/sqlive/src/$1/index.ts` },
-      { find: /^sqlive$/, replacement: `${packages}/sqlive/src/index.ts` },
+      { find: /^@sqlive\/core\/web\/(worker|runtime)$/, replacement: `${packages}/core/src/web/$1.ts` },
+      { find: /^@sqlive\/core\/(\w+)$/, replacement: `${packages}/core/src/$1/index.ts` },
+      { find: /^@sqlive\/core$/, replacement: `${packages}/core/src/index.ts` },
       { find: /^@sqlive\/devtools$/, replacement: `${packages}/devtools/src/index.ts` },
     ],
     // @sqlive/bench imports React without installing it: this app's copy is the one.

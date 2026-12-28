@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { Inspector, SqlResult } from 'sqlive/plugins';
+import type { Inspector, SqlResult } from '@sqlive/core/plugins';
 import { formatMs, jsonOf } from '../format';
 import { Grid } from '../Grid';
 import { JsonPane } from '../JsonView';

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import type { Query, WindowMode } from 'sqlive';
+import type { Query, WindowMode } from '@sqlive/core';
 import { TASK_POPULATE, TASK_SORT } from '../data';
 import type { TaskRow } from '../data';
 import { metrics } from '../metrics';

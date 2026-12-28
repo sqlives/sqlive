@@ -13,10 +13,10 @@ import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDatabase } from 'sqlive';
-import { optimizer } from 'sqlive/plugins';
-import type { Query } from 'sqlive';
-import { NodeSqliteDriver } from 'sqlive/node';
+import { createDatabase } from '@sqlive/core';
+import { optimizer } from '@sqlive/core/plugins';
+import type { Query } from '@sqlive/core';
+import { NodeSqliteDriver } from '@sqlive/core/node';
 import {
   buildTaskSelector,
   catalogOf,

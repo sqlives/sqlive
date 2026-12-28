@@ -10,7 +10,7 @@ export type { WorkerOpenOptions, WorkerOpenResult } from './protocol';
 
 export type WebDriverOptions = Omit<WorkerOpenOptions, 'fileName' | 'serve'> & {
   /**
-   * A worker whose file imports `sqlive/web/worker`, or a function that starts one. Several tabs
+   * A worker whose file imports `@sqlive/core/web/worker`, or a function that starts one. Several tabs
    * need the function: only the tab that holds the database starts its worker.
    */
   worker: Worker | (() => Worker);

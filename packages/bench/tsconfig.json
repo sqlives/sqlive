@@ -6,8 +6,8 @@
     "baseUrl": ".",
     // Straight to the sources of SQLive: this package is never built, its apps read its sources too.
     "paths": {
-      "sqlive": ["../sqlive/src/index.ts"],
-      "sqlive/*": ["../sqlive/src/*/index.ts"]
+      "@sqlive/core": ["../core/src/index.ts"],
+      "@sqlive/core/*": ["../core/src/*/index.ts"]
     }
   },
   "include": ["src"]

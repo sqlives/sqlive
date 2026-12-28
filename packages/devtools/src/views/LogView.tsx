@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { StatementSource } from 'sqlive';
-import type { Inspector, LoggedStatement } from 'sqlive/plugins';
+import type { StatementSource } from '@sqlive/core';
+import type { Inspector, LoggedStatement } from '@sqlive/core/plugins';
 import { formatMs, inlineParams, tableOf, timeOf } from '../format';
 import { Grid } from '../Grid';
 import type { LoggedCall, StatementLogStore } from '../statementLog';

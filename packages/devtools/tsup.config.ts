@@ -11,7 +11,7 @@ export default defineConfig([
     clean: true,
     sourcemap: true,
     target: 'es2022',
-    external: ['sqlive', /^sqlive\//, 'react', 'react-dom', /^react\//, /^react-dom\//, /^@tanstack\//],
+    external: ['@sqlive/core', /^@sqlive\/core\//, 'react', 'react-dom', /^react\//, /^react-dom\//, /^@tanstack\//],
   },
   {
     // For a page without a bundler: one file with everything inside, next to devtools.html.

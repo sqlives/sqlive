@@ -1,22 +1,22 @@
 # Browser
 
-`sqlive/web` runs SQLite compiled to WebAssembly (`@sqlite.org/sqlite-wasm`) in a Web Worker and
+`@sqlive/core/web` runs SQLite compiled to WebAssembly (`@sqlite.org/sqlite-wasm`) in a Web Worker and
 stores the database in the Origin Private File System (OPFS), through SQLite's `opfs-sahpool` VFS.
 Every call goes to the worker, so SQLite never runs on the main thread.
 
 ```bash
-npm install sqlive @sqlite.org/sqlite-wasm
+npm install @sqlive/core @sqlite.org/sqlite-wasm
 ```
 
 ```ts
 // db.worker.ts: the whole worker
-import 'sqlive/web/worker';
+import '@sqlive/core/web/worker';
 ```
 
 ```ts
 // db.ts
-import { createDatabase } from 'sqlive';
-import { webDriver } from 'sqlive/web';
+import { createDatabase } from '@sqlive/core';
+import { webDriver } from '@sqlive/core/web';
 
 export const db = await createDatabase({
   driver: webDriver({
@@ -42,7 +42,7 @@ export const db = await createDatabase({
 
 ### worker
 
-The worker that runs SQLite: a file whose only line is `import 'sqlive/web/worker'`.
+The worker that runs SQLite: a file whose only line is `import '@sqlive/core/web/worker'`.
 
 ```ts
 // A function: only the tab that holds the database starts it. Needed for several tabs.
@@ -83,7 +83,7 @@ succeeds and is gone on the next reload, so SQLive never does it unless asked:
 - `'always'`: whatever the reason.
 
 ```ts
-import { createDatabase, isOpfsUnsupported, isStorageFull } from 'sqlive';
+import { createDatabase, isOpfsUnsupported, isStorageFull } from '@sqlive/core';
 
 try {
   db = await createDatabase({ driver: webDriver({ worker, fileName: 'app.sqlite3' }), collections });
@@ -120,7 +120,7 @@ made with, since changing it in WAL mode takes a rewrite of the whole file. The 
 web driver's `info`, tells which size the database has:
 
 ```ts
-import type { TabsSqlDriver, WorkerSqlDriver } from 'sqlive/web';
+import type { TabsSqlDriver, WorkerSqlDriver } from '@sqlive/core/web';
 
 const db = await createDatabase({
   driver: webDriver({ worker, fileName: 'app.sqlite3', pageSize: 16384 }),
@@ -189,7 +189,7 @@ What to know:
 leader, for example to run background work in one tab only:
 
 ```ts
-import { TabsSqlDriver } from 'sqlive/web';
+import { TabsSqlDriver } from '@sqlive/core/web';
 
 const driver = db.driver;
 if (driver instanceof TabsSqlDriver) {
@@ -205,7 +205,7 @@ error's `cause`, a `QuotaExceededError` for a full disk as for a site over its q
 reads it, and the `SQLITE_FULL` of the other drivers:
 
 ```ts
-import { isStorageFull } from 'sqlive';
+import { isStorageFull } from '@sqlive/core';
 
 try {
   await db.tasks.insert(task);

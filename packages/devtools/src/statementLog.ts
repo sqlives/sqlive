@@ -1,5 +1,5 @@
-import type { StatementSource } from 'sqlive';
-import type { StatementLogEntry, StatsMessage, StatsPort } from 'sqlive/plugins';
+import type { StatementSource } from '@sqlive/core';
+import type { StatementLogEntry, StatsMessage, StatsPort } from '@sqlive/core/plugins';
 
 /** A call to the driver with the tab of the app that made it. */
 export type LoggedCall = StatementLogEntry & { tab: string };

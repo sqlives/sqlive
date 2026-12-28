@@ -1,5 +1,5 @@
-import { createDatabase } from 'sqlive';
-import type { SqlDriver } from 'sqlive';
+import { createDatabase } from '@sqlive/core';
+import type { SqlDriver } from '@sqlive/core';
 import { collections, createRandom, Generator, DEFAULT_PROJECT_ID, TASK_SORT } from './data';
 import type { Comment, Task } from './data';
 

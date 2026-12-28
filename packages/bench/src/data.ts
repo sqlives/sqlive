@@ -1,4 +1,4 @@
-import { defineCollection, t } from 'sqlive';
+import { defineCollection, t } from '@sqlive/core';
 import type {
   Collection,
   DocOf,
@@ -8,7 +8,7 @@ import type {
   Populated,
   RelatedDocs,
   SearchField,
-} from 'sqlive';
+} from '@sqlive/core';
 
 /**
  * The bench dataset: an issue tracker with several projects. A project is a workspace of its own:

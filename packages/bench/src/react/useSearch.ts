@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { SearchHit, Selector } from 'sqlive';
+import type { SearchHit, Selector } from '@sqlive/core';
 import { COMMENT_POPULATE, COMMENT_SORT, TASK_POPULATE, TASK_SORT } from '../data';
 import type { Comment, CommentCollection, CommentRow, Task, TaskCollection, TaskRow } from '../data';
 

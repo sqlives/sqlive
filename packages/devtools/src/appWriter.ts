@@ -1,4 +1,4 @@
-import type { DevtoolsWrite, StatsMessage, StatsPort } from 'sqlive/plugins';
+import type { DevtoolsWrite, StatsMessage, StatsPort } from '@sqlive/core/plugins';
 
 /** Whether the page can write, and why not when it cannot. */
 export type WriterState = { ready: boolean; reason: string };

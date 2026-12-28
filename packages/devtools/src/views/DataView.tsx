@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { Explanation, SearchHit } from 'sqlive';
-import type { InspectedCollection, Inspector } from 'sqlive/plugins';
+import type { Explanation, SearchHit } from '@sqlive/core';
+import type { InspectedCollection, Inspector } from '@sqlive/core/plugins';
 import type { AppWriter, WriterState } from '../appWriter';
 import { columnsOf, formatMs, parseLoose } from '../format';
 import { Grid } from '../Grid';

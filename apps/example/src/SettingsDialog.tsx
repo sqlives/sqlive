@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Query } from 'sqlive';
+import type { Query } from '@sqlive/core';
 import { SEEDED_MAX_ID } from '@sqlive/bench';
 import type { Label, Milestone, Project, Simulator, User } from '@sqlive/bench';
 import { useLiveQuery } from '@sqlive/bench/react';

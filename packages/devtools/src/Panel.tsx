@@ -1,7 +1,7 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import type { StatementSource } from 'sqlive';
-import type { Inspector, StatsPort } from 'sqlive/plugins';
+import type { StatementSource } from '@sqlive/core';
+import type { Inspector, StatsPort } from '@sqlive/core/plugins';
 import { AppStats } from './AppStats';
 import { AppWriter } from './appWriter';
 import { formatBytes } from './format';

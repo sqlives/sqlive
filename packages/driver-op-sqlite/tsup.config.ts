@@ -8,5 +8,5 @@ export default defineConfig({
   sourcemap: true,
   target: 'es2022',
   // The driver only takes the app's op-sqlite database; it imports neither package at run time.
-  external: ['sqlive', '@op-engineering/op-sqlite'],
+  external: ['@sqlive/core', '@op-engineering/op-sqlite'],
 });

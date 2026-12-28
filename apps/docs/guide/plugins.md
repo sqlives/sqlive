@@ -4,7 +4,7 @@ Plugins are passed per database. A database without them pays nothing for them: 
 allocation on the read or write path.
 
 ```ts
-import { devtools, migration, optimizer } from 'sqlive/plugins';
+import { devtools, migration, optimizer } from '@sqlive/core/plugins';
 
 const db = await createDatabase({
   driver,
@@ -172,7 +172,7 @@ A plugin is an object with a `name` and any of these hooks:
 | `onStop`           | First thing on close or destroy                                | timers, background work      |
 | `onClose`          | While closing, after the last write                            | statistics, flushing         |
 
-The types are exported from `sqlive`: `Plugin`, `PendingWrite`, `SchemaMismatch`, `QueryEvent`,
+The types are exported from `@sqlive/core`: `Plugin`, `PendingWrite`, `SchemaMismatch`, `QueryEvent`,
 `StatementEvent`.
 
 `onStatement` sees every call the database makes to its driver, the reads that prepare a write and
@@ -196,7 +196,7 @@ An `error` is the driver's own, and each driver keeps SQLite's result code in a 
 `SQLITE_IOERR_*`, a failed fsync and a `-shm` file it cannot map alike.
 
 ```ts
-import { sqliteErrorCode } from 'sqlive';
+import { sqliteErrorCode } from '@sqlive/core';
 
 const reportDiskErrors: Plugin = {
   name: 'report-disk-errors',
@@ -214,7 +214,7 @@ const reportDiskErrors: Plugin = {
 `db.batch`), and nothing of it is written; other writes sharing the commit go ahead.
 
 ```ts
-import type { Plugin } from 'sqlive';
+import type { Plugin } from '@sqlive/core';
 
 const noEmptyTitles: Plugin = {
   name: 'no-empty-titles',

@@ -434,7 +434,7 @@ Wraps each range of a field's text in marks.
 | `escape` | none      | Applied to the text and not to the marks: pass an HTML escaper for `innerHTML` |
 
 ```ts
-import { highlight } from 'sqlive';
+import { highlight } from '@sqlive/core';
 
 const [hit] = await tasks.search('muller');
 highlight(hit.doc.reporter.name, hit.ranges['reporter.name']); // 'Zoë <mark>Müller</mark>'
@@ -461,7 +461,7 @@ A piece of about `length` characters around the first match, cut at spaces, with
 was left out. For a long field such as a comment.
 
 ```ts
-import { snippet } from 'sqlive';
+import { snippet } from '@sqlive/core';
 
 // body: 'Yesterday I sent the new translation for the French version of the guide, but the old
 //        one is still online, so readers keep finding it first.'

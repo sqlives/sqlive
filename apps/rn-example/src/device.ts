@@ -3,10 +3,10 @@ import { OpSqliteDriver } from '@sqlive/driver-op-sqlite';
 import { sqliveDevtools } from '@sqlive/devtools-rozenite';
 import { collections } from '@sqlive/bench';
 import type { Collections } from '@sqlive/bench';
-import { createDatabase } from 'sqlive';
-import type { Database } from 'sqlive';
-import { checkDriver } from 'sqlive/testing';
-import type { DriverCheckResult } from 'sqlive/testing';
+import { createDatabase } from '@sqlive/core';
+import type { Database } from '@sqlive/core';
+import { checkDriver } from '@sqlive/core/testing';
+import type { DriverCheckResult } from '@sqlive/core/testing';
 
 /**
  * What this app runs on: op-sqlite in either of the driver's modes, plus sync mode with yielding

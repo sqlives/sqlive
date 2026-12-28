@@ -4,8 +4,8 @@ A collection is declared with `defineCollection`. The document type comes from `
 selectors, sorts and writes are type-checked.
 
 ```ts
-import { defineCollection, t } from 'sqlive';
-import type { DocOf } from 'sqlive';
+import { defineCollection, t } from '@sqlive/core';
+import type { DocOf } from '@sqlive/core';
 
 export const tasks = defineCollection({
   version: 1,
@@ -580,7 +580,7 @@ Turns an RxDB-style JSON schema into a collection schema, so an existing schema 
 rewritten by hand. `indexes`, `primaryKey` (including a composite key) and `version` are taken over.
 
 ```ts
-import { fromJsonSchema } from 'sqlive';
+import { fromJsonSchema } from '@sqlive/core';
 
 export const jobs = fromJsonSchema({
   version: 0,

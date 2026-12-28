@@ -4,12 +4,12 @@ import { watchFileErrors } from './fileErrors';
 import type { TabMessage, WorkerOpenOptions, WorkerOpenResult, WorkerRequest, WorkerResponse } from './protocol';
 
 /**
- * Worker side of the web driver. Most apps never call it: importing `sqlive/web/worker` in the
+ * Worker side of the web driver. Most apps never call it: importing `@sqlive/core/web/worker` in the
  * app's worker file starts it with the `@sqlite.org/sqlite-wasm` the app installed. Call it directly
- * (from `sqlive/web/runtime`) to run on another build of sqlite-wasm:
+ * (from `@sqlive/core/web/runtime`) to run on another build of sqlite-wasm:
  *
  *     import sqlite3InitModule from './my-sqlite-build';
- *     import { startSqliteWasmWorker } from 'sqlive/web/runtime';
+ *     import { startSqliteWasmWorker } from '@sqlive/core/web/runtime';
  *     startSqliteWasmWorker(self, { sqlite3InitModule });
  *
  * Storage is the OPFS "SAH pool" VFS. Unlike the default OPFS VFS it needs no COOP/COEP headers and

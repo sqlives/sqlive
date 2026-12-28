@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { StatementSync } from 'node:sqlite';
-import type { SqlValue } from 'sqlive';
+import type { SqlValue } from '@sqlive/core';
 import type { OpSqliteDatabase } from '../src';
 
 /**

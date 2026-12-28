@@ -4,7 +4,7 @@ A driver connects SQLive to one SQLite: a native module, a remote database, a te
 implements `SqlDriver`:
 
 ```ts
-import type { ExecuteOptions, SqlDriver, SqlRow, SqlStatement } from 'sqlive';
+import type { ExecuteOptions, SqlDriver, SqlRow, SqlStatement } from '@sqlive/core';
 
 class MyDriver implements SqlDriver {
   readonly name = 'my-sqlite';
@@ -109,10 +109,10 @@ browser's [multi-tab driver](../drivers/web#several-tabs) works this way.
 
 ## Checking a driver
 
-`sqlive/testing` holds checks of the contract, usable with or without a test runner:
+`@sqlive/core/testing` holds checks of the contract, usable with or without a test runner:
 
 ```ts
-import { checkDriver, driverChecks } from 'sqlive/testing';
+import { checkDriver, driverChecks } from '@sqlive/core/testing';
 
 // with vitest or jest: one test per check
 for (const check of driverChecks) it(check.name, () => check.run(() => openMyDriver()));

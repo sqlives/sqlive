@@ -8,9 +8,9 @@ const { withRozenite } = require('@rozenite/metro');
  */
 const packages = path.resolve(__dirname, '../../packages');
 const sources = {
-  sqlive: `${packages}/sqlive/src/index.ts`,
-  'sqlive/testing': `${packages}/sqlive/src/testing/index.ts`,
-  'sqlive/plugins': `${packages}/sqlive/src/plugins/index.ts`,
+  '@sqlive/core': `${packages}/core/src/index.ts`,
+  '@sqlive/core/testing': `${packages}/core/src/testing/index.ts`,
+  '@sqlive/core/plugins': `${packages}/core/src/plugins/index.ts`,
   '@sqlive/driver-op-sqlite': `${packages}/driver-op-sqlite/src/index.ts`,
   '@sqlive/bench': `${packages}/bench/src/index.ts`,
   '@sqlive/bench/react': `${packages}/bench/src/react/index.ts`,
@@ -22,7 +22,7 @@ const asApp = path.resolve(__dirname, 'index.js');
 
 const config = mergeConfig(getDefaultConfig(__dirname), {
   watchFolders: [
-    ...['sqlive', 'driver-op-sqlite', 'bench'].map((name) => `${packages}/${name}/src`),
+    ...['core', 'driver-op-sqlite', 'bench'].map((name) => `${packages}/${name}/src`),
     // The whole package, for its entry file next to `src`; its own installs and builds left out.
     `${packages}/devtools-rozenite`,
   ],

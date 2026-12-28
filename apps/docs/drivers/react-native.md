@@ -4,12 +4,12 @@
 (19 or newer).
 
 ```bash
-npm install sqlive @sqlive/driver-op-sqlite @op-engineering/op-sqlite
+npm install @sqlive/core @sqlive/driver-op-sqlite @op-engineering/op-sqlite
 ```
 
 ```ts
 import { open } from '@op-engineering/op-sqlite';
-import { createDatabase } from 'sqlive';
+import { createDatabase } from '@sqlive/core';
 import { OpSqliteDriver } from '@sqlive/driver-op-sqlite';
 
 const db = await createDatabase({
@@ -112,7 +112,7 @@ The package is checked against SQLive's driver contract in both modes. To run th
 device, put them on a screen of the app:
 
 ```ts
-import { checkDriver } from 'sqlive/testing';
+import { checkDriver } from '@sqlive/core/testing';
 
 const results = await checkDriver(async () => new OpSqliteDriver(open({ name: `check-${Date.now()}.db` })));
 ```

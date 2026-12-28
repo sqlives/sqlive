@@ -4,7 +4,7 @@ import type { TabMessage, WorkerOpenOptions, WorkerOpenResult, WorkerRequest, Wo
 import { workerError } from './protocol';
 
 export type TabsDriverOptions = WorkerOpenOptions & {
-  /** Starts a worker whose file imports `sqlive/web/worker`. Called in the tab that holds the database. */
+  /** Starts a worker whose file imports `@sqlive/core/web/worker`. Called in the tab that holds the database. */
   createWorker: () => Worker;
   /** Name the tabs meet under. Default: `sqlive:<vfsName>:<fileName>`. */
   channel?: string;

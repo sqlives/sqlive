@@ -9,13 +9,13 @@ the browser (OPFS), Node and React Native.
 
 ```bash
 # Browser
-npm install sqlive @sqlite.org/sqlite-wasm
+npm install @sqlive/core @sqlite.org/sqlite-wasm
 
 # React Native
-npm install sqlive @sqlive/driver-op-sqlite @op-engineering/op-sqlite
+npm install @sqlive/core @sqlive/driver-op-sqlite @op-engineering/op-sqlite
 
 # Node 22.13+
-npm install sqlive
+npm install @sqlive/core
 ```
 
 ## Documentation

@@ -2,7 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { runDriverBench } from '@sqlive/bench';
 import type { DriverBenchResult } from '@sqlive/bench';
-import type { DriverCheckResult } from 'sqlive/testing';
+import type { DriverCheckResult } from '@sqlive/core/testing';
 import { freshDriver, MODES, runChecks, saveResult } from './device';
 import { Button, DEVICE } from './ui';
 

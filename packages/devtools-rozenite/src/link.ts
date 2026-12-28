@@ -1,7 +1,7 @@
-import type { ChangeMap, Plugin, SqlDriver, SqlStatement, TableChange } from 'sqlive';
+import type { ChangeMap, Plugin, SqlDriver, SqlStatement, TableChange } from '@sqlive/core';
 import { createRozeniteRpc } from '@rozenite/plugin-bridge';
-import { devtools } from 'sqlive/plugins';
-import type { DevtoolsOptions, StatsMessage, StatsPort } from 'sqlive/plugins';
+import { devtools } from '@sqlive/core/plugins';
+import type { DevtoolsOptions, StatsMessage, StatsPort } from '@sqlive/core/plugins';
 import { decodeStatement, encodeRows } from './protocol';
 import type { BridgeClient, DatabaseInfo, Methods } from './protocol';
 

@@ -205,6 +205,9 @@ importers:
       '@sqlive/bench':
         specifier: workspace:*
         version: link:../../packages/bench
+      '@sqlive/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@sqlive/devtools':
         specifier: workspace:*
         version: link:../../packages/devtools
@@ -217,9 +220,6 @@ importers:
       react-dom:
         specifier: 18.3.1
         version: 18.3.1(react@18.3.1)
-      sqlive:
-        specifier: workspace:*
-        version: link:../../packages/sqlive
     devDependencies:
       '@types/react':
         specifier: 18.3.28
@@ -239,12 +239,18 @@ importers:
 
   packages/bench:
     devDependencies:
+      '@sqlive/core':
+        specifier: workspace:*
+        version: link:../core
       '@types/react':
         specifier: 18.3.28
         version: 18.3.28
-      sqlive:
-        specifier: workspace:*
-        version: link:../sqlive
+
+  packages/core:
+    devDependencies:
+      '@sqlite.org/sqlite-wasm':
+        specifier: 3.53.4-build2
+        version: 3.53.4-build2
 
   packages/devtools:
     dependencies:
@@ -282,15 +288,15 @@ importers:
         specifier: ^18.2.0 || ^19.0.0
         version: 18.3.1(react@18.3.1)
     devDependencies:
+      '@sqlive/core':
+        specifier: workspace:*
+        version: link:../core
       '@types/react':
         specifier: 18.3.28
         version: 18.3.28
       '@types/react-dom':
         specifier: 18.3.7
         version: 18.3.7(@types/react@18.3.28)
-      sqlive:
-        specifier: workspace:*
-        version: link:../sqlive
 
   packages/devtools-rozenite:
     dependencies:
@@ -301,6 +307,9 @@ importers:
       '@rozenite/vite-plugin':
         specifier: 2.5.0
         version: 2.5.0(@types/react@19.2.7)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(vite@7.3.7(@types/node@24.10.1)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
+      '@sqlive/core':
+        specifier: workspace:*
+        version: link:../core
       '@sqlive/devtools':
         specifier: workspace:*
         version: link:../devtools
@@ -319,24 +328,15 @@ importers:
       rozenite:
         specifier: 2.5.0
         version: 2.5.0
-      sqlive:
-        specifier: workspace:*
-        version: link:../sqlive
       vite:
         specifier: 7.3.7
         version: 7.3.7(@types/node@24.10.1)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
 
   packages/driver-op-sqlite:
     devDependencies:
-      sqlive:
+      '@sqlive/core':
         specifier: workspace:*
-        version: link:../sqlive
-
-  packages/sqlive:
-    devDependencies:
-      '@sqlite.org/sqlite-wasm':
-        specifier: 3.53.4-build2
-        version: 3.53.4-build2
+        version: link:../core
 
 packages:
 

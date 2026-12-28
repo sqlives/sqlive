@@ -1,5 +1,5 @@
-import { compileQuery } from 'sqlive';
-import type { Collection, Database } from 'sqlive';
+import { compileQuery } from '@sqlive/core';
+import type { Collection, Database } from '@sqlive/core';
 import {
   catalogOf,
   COLORS,

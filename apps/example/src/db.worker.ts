@@ -1,1 +1,1 @@
-import 'sqlive/web/worker';
+import '@sqlive/core/web/worker';

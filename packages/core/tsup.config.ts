@@ -12,7 +12,7 @@ export default defineConfig({
   },
   // CommonJS is for Node's `require` (jest, scripts); package.json offers it only there.
   format: ['esm', 'cjs'],
-  // Shared code in chunks for CommonJS too, so `sqlive` and `sqlive/plugins` share one copy of
+  // Shared code in chunks for CommonJS too, so `@sqlive/core` and `@sqlive/core/plugins` share one copy of
   // the core and its classes.
   splitting: true,
   removeNodeProtocol: false,

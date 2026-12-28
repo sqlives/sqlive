@@ -1,7 +1,7 @@
 import { createRozeniteRpc, isHandlerError } from '@rozenite/plugin-bridge';
 import type { RozeniteRpc } from '@rozenite/plugin-bridge';
-import type { ExecuteOptions, SharedChanges, SqlDriver, SqlRow, SqlStatement, TableChange } from 'sqlive';
-import type { StatsMessage, StatsPort } from 'sqlive/plugins';
+import type { ExecuteOptions, SharedChanges, SqlDriver, SqlRow, SqlStatement, TableChange } from '@sqlive/core';
+import type { StatsMessage, StatsPort } from '@sqlive/core/plugins';
 import { decodeRows, encodeStatement } from './protocol';
 import type { BridgeClient, DatabaseInfo, Methods } from './protocol';
 

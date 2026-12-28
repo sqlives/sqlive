@@ -1,4 +1,4 @@
-import type { ExecuteOptions, SqlDriver, SqlRow, SqlStatement, SqlValue } from 'sqlive';
+import type { ExecuteOptions, SqlDriver, SqlRow, SqlStatement, SqlValue } from '@sqlive/core';
 
 const MAX_STATEMENTS = 200;
 

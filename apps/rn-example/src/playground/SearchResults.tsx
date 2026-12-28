@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import { Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
-import type { SearchHit, Selector, TextRange } from 'sqlive';
+import type { SearchHit, Selector, TextRange } from '@sqlive/core';
 import { markParts } from '@sqlive/bench';
 import type { Comment, CommentCollection, Task, TaskCollection, TaskRow } from '@sqlive/bench';
 import { SEARCH_LIMIT, useSearch } from '@sqlive/bench/react';

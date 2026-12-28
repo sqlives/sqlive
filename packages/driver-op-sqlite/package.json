@@ -40,10 +40,10 @@
   },
   "peerDependencies": {
     "@op-engineering/op-sqlite": ">=19.0.0",
-    "sqlive": "workspace:^"
+    "@sqlive/core": "workspace:^"
   },
   "devDependencies": {
-    "sqlive": "workspace:*"
+    "@sqlive/core": "workspace:*"
   },
   "publishConfig": {
     "access": "public"

@@ -3,7 +3,7 @@
  * `production`) the link shares nothing and its plugin does nothing, so the plugin can stay in the
  * database's plugins.
  */
-import type { Plugin } from 'sqlive';
+import type { Plugin } from '@sqlive/core';
 import { useSqliveDevtools as useDevHook } from './src/hook';
 import { sqliveDevtools as createLink } from './src/link';
 import type { SqliveDevtoolsLink } from './src/link';

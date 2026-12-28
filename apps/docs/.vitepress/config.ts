@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vitepress';
 
-const { version } = JSON.parse(readFileSync(new URL('../../../packages/sqlive/package.json', import.meta.url), 'utf8'));
+const { version } = JSON.parse(readFileSync(new URL('../../../packages/core/package.json', import.meta.url), 'utf8'));
 
 const repo = 'https://github.com/sqlives/sqlive';
 // The site is served from the repository's GitHub Pages path; the bench is built next to it.

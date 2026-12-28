@@ -1,7 +1,7 @@
-import { createDatabase } from 'sqlive';
-import { devtools, migration } from 'sqlive/plugins';
-import type { Database } from 'sqlive';
-import { TabsSqlDriver, WorkerSqlDriver } from 'sqlive/web';
+import { createDatabase } from '@sqlive/core';
+import { devtools, migration } from '@sqlive/core/plugins';
+import type { Database } from '@sqlive/core';
+import { TabsSqlDriver, WorkerSqlDriver } from '@sqlive/core/web';
 import { collections } from '@sqlive/bench';
 import type { Collections } from '@sqlive/bench';
 

@@ -45,7 +45,7 @@
   "peerDependencies": {
     "react": ">=18",
     "react-native": "*",
-    "sqlive": "workspace:^"
+    "@sqlive/core": "workspace:^"
   },
   "devDependencies": {
     "@rozenite/vite-plugin": "2.5.0",
@@ -55,7 +55,7 @@
     "react-dom": "19.2.3",
     "react-native-web": "0.21.4",
     "rozenite": "2.5.0",
-    "sqlive": "workspace:*",
+    "@sqlive/core": "workspace:*",
     "vite": "7.3.7"
   },
   "publishConfig": {

@@ -260,7 +260,7 @@ search compile to the same SQL the app runs. Two things differ from the app:
 The same access is available in code, for a script or a test:
 
 ```ts
-import { inspect } from 'sqlive/plugins';
+import { inspect } from '@sqlive/core/plugins';
 
 const inspector = await inspect(driver);
 inspector.collectionList; // [{ name: 'tasks', layout, indexes }, ...]

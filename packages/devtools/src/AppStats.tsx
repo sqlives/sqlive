@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { StatementSource, Stats } from 'sqlive';
-import type { StatsMessage, StatsPort } from 'sqlive/plugins';
+import type { StatementSource, Stats } from '@sqlive/core';
+import type { StatsMessage, StatsPort } from '@sqlive/core/plugins';
 
 type Report = Extract<StatsMessage, { type: 'stats' }>;
 /** The last two answers of one tab of the app: rates come from the difference. */
@@ -102,8 +102,8 @@ export function AppStats({
       <>
         <h3>App</h3>
         <p className="sqd-note sqd-pad">
-          No tab of the app answers. Add <code>devtools()</code> from <code>sqlive/plugins</code> to its plugins to see
-          live queries, writes and reads here.
+          No tab of the app answers. Add <code>devtools()</code> from <code>@sqlive/core/plugins</code> to its plugins
+          to see live queries, writes and reads here.
         </p>
       </>
     );

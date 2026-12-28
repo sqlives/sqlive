@@ -36,20 +36,20 @@
 
 ```bash
 # Browser
-npm install sqlive @sqlite.org/sqlite-wasm
+npm install @sqlive/core @sqlite.org/sqlite-wasm
 
 # React Native
-npm install sqlive @sqlive/driver-op-sqlite @op-engineering/op-sqlite
+npm install @sqlive/core @sqlive/driver-op-sqlite @op-engineering/op-sqlite
 
 # Node 22.13+
-npm install sqlive
+npm install @sqlive/core
 ```
 
 ## Quick start
 
 ```ts
-import { createDatabase, defineCollection, t } from 'sqlive';
-import { webDriver } from 'sqlive/web';
+import { createDatabase, defineCollection, t } from '@sqlive/core';
+import { webDriver } from '@sqlive/core/web';
 
 const tasks = defineCollection({
   fields: { id: t.int(), project_id: t.int(), updated_at: t.int(), title: t.string() },
@@ -75,14 +75,14 @@ const stop = live.subscribe((docs) => render(docs));
 await db.collection('tasks').upsert({ id: 1, project_id: 1, updated_at: Date.now(), title: 'Hi' });
 ```
 
-`db.worker.ts` is one line: `import 'sqlive/web/worker';`. For Node and React Native, see
+`db.worker.ts` is one line: `import '@sqlive/core/web/worker';`. For Node and React Native, see
 [Getting started](https://sqlives.github.io/sqlive/guide/getting-started).
 
 ## Packages
 
 | Package                                                   | What                                                        |
 | --------------------------------------------------------- | ----------------------------------------------------------- |
-| [`sqlive`](packages/sqlive)                               | Core, plus `/web`, `/node`, `/plugins` and `/testing`       |
+| [`@sqlive/core`](packages/core)                           | Core, plus `/web`, `/node`, `/plugins` and `/testing`       |
 | [`@sqlive/driver-op-sqlite`](packages/driver-op-sqlite)   | React Native driver, over op-sqlite                         |
 | [`@sqlive/devtools`](packages/devtools)                   | A page to look into a database while developing             |
 | [`@sqlive/devtools-rozenite`](packages/devtools-rozenite) | The same inside React Native DevTools, as a Rozenite plugin |
