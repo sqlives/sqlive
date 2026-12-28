@@ -3,7 +3,7 @@
 Live queries for SQLite: a document store whose query results stay current as writes commit. For
 the browser (OPFS), Node and React Native.
 
-> Early release (0.0.x): the API will change.
+> Early release (0.0.x): the API may change.
 
 ## Install
 

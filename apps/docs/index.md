@@ -36,5 +36,5 @@ features:
 ---
 
 ::: warning Early release
-SQLive is at 0.0.x and the API will change.
+SQLive is at 0.0.x and the API may change.
 :::

@@ -21,7 +21,7 @@
 </p>
 
 > [!WARNING]
-> Early release (0.0.x): the API will change.
+> Early release (0.0.x): the API may change.
 
 ## Features
 
