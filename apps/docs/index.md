@@ -35,6 +35,6 @@ features:
     details: Live queries expose subscribe and getSnapshot, which is all a React, Vue or Svelte binding needs.
 ---
 
-::: warning Work in progress
-Nothing is published yet and the API will change.
+::: warning Early release
+SQLive is at 0.0.x and the API will change.
 :::

@@ -1,0 +1,32 @@
+name: Release
+
+# Publishes the packages to npm when a version tag is pushed, with npm trusted publishing: no token.
+# Each package on npmjs.com names this workflow as a trusted publisher, allowed to `npm publish`.
+# Versions already on npm are skipped.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Check the tag against the version
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./packages/sqlive/package.json').version")"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm -r publish --access public --no-git-checks

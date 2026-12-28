@@ -1,8 +1,15 @@
 {
   "name": "@sqlive/devtools",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "A page to look into a SQLive database while developing: collections, documents, queries, SQL, sizes",
   "license": "MIT",
+  "homepage": "https://sqlives.github.io/sqlive/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sqlives/sqlive.git",
+    "directory": "packages/devtools"
+  },
+  "bugs": "https://github.com/sqlives/sqlive/issues",
   "type": "module",
   "sideEffects": false,
   "keywords": [

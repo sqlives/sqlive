@@ -1,8 +1,15 @@
 {
   "name": "@sqlive/devtools-rozenite",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "SQLive devtools inside React Native DevTools, as a Rozenite plugin",
   "license": "MIT",
+  "homepage": "https://sqlives.github.io/sqlive/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sqlives/sqlive.git",
+    "directory": "packages/devtools-rozenite"
+  },
+  "bugs": "https://github.com/sqlives/sqlive/issues",
   "type": "module",
   "sideEffects": false,
   "keywords": [

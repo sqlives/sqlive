@@ -21,7 +21,7 @@
 </p>
 
 > [!WARNING]
-> Work in progress. Nothing is published yet and the API will change.
+> Early release (0.0.x): the API will change.
 
 ## Features
 

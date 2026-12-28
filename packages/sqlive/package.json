@@ -1,8 +1,15 @@
 {
   "name": "sqlive",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "Live queries for SQLite: a document store whose query results stay current as writes commit",
   "license": "MIT",
+  "homepage": "https://sqlives.github.io/sqlive/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sqlives/sqlive.git",
+    "directory": "packages/sqlive"
+  },
+  "bugs": "https://github.com/sqlives/sqlive/issues",
   "type": "module",
   "sideEffects": [
     "./dist/web/worker.js"

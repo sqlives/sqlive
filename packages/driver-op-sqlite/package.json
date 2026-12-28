@@ -1,8 +1,15 @@
 {
   "name": "@sqlive/driver-op-sqlite",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "SQLive driver for React Native, over op-sqlite",
   "license": "MIT",
+  "homepage": "https://sqlives.github.io/sqlive/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sqlives/sqlive.git",
+    "directory": "packages/driver-op-sqlite"
+  },
+  "bugs": "https://github.com/sqlives/sqlive/issues",
   "type": "module",
   "sideEffects": false,
   "keywords": [
