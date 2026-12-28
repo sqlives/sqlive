@@ -42,6 +42,7 @@ The other pages of this guide use this collection.
 | `indexes`    | `[]`    | The [indexes](#indexes) to keep                                            |
 | `version`    | `0`     | Bump it when stored data must be rebuilt, see [Versions](#versions)        |
 | `search`     |         | Fields for [full-text search](./search#declaring-fields), with weights     |
+| `cache`      |         | `'memory'` holds every document [in memory](#collections-held-in-memory)   |
 
 Pass the collections to `createDatabase` under the names they are reached by:
 
@@ -415,6 +416,45 @@ When a nested value must be current, read it with a live query of its own.
 Keep the link as keys on the document, and the linked records in their own collection: an array of
 keys with a multi index is the link table, kept by SQLite in the same write, with the list's sort
 order in it. A separate collection of links would cost a second query on every filtered read.
+
+### Live queries
+
+`find`, `findOne`, `get`, `findByIds`, `live`, `window` and `search` take `populate`. A live query
+keeps the attached documents current:
+
+- A commit to a document the result refers to delivers new objects for the rows that show it, and
+  only those. The query itself does not run again.
+- A commit that changes both the rows and the documents they refer to is delivered once, and
+  `throttleMs` holds both kinds of change to the same window.
+- The live query keeps the documents its result refers to, and reads only keys it does not hold yet.
+
+Relations are never stored: writing a populated document stores it without them. Queries filter and
+sort on the stored keys (`label_ids`), not on fields of the related documents. Rows changed with raw
+SQL through `db.driver` are not seen until [`refresh`](./live-queries#refresh).
+
+### Collections held in memory
+
+`cache: 'memory'` holds every document of a collection in memory, loaded when the database opens and
+kept current by every commit, those of other tabs included. For small collections.
+
+```ts
+const labels = defineCollection({
+  fields: { id: t.int(), name: t.string(), archived: t.boolean() },
+  primaryKey: 'id',
+  cache: 'memory',
+});
+```
+
+Relations into it cost no read, and it can be read synchronously with `cached(key)` and
+`cachedAll()`. The objects are shared with every read: treat them as read-only. Rows changed with
+raw SQL reach the memory copy only with [`refresh`](./live-queries#refresh).
+
+```ts
+db.collection('labels').cached(3); // the document, or null
+db.collection('labels').cachedAll(); // every document, in no particular order
+```
+
+Without it, a read looks the keys up with one `SELECT ... WHERE pk IN (...)` per relation.
 
 ### view
 
