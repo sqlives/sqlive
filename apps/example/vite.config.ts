@@ -9,6 +9,8 @@ export default defineConfig({
   // `/sqlive/example/` when built into the docs site (apps/docs `build:site`).
   base: process.env.EXAMPLE_BASE || '/',
   plugins: [react()],
+  // The icons of the docs site.
+  publicDir: here('../docs/public'),
   resolve: {
     // Straight to the package sources: no build step, and edits to them show up on reload.
     alias: [

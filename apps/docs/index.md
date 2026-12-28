@@ -5,6 +5,9 @@ hero:
   name: SQLive
   text: Live queries for SQLite
   tagline: A document store on SQLite whose query results stay current as writes commit. In the browser, on Node and on React Native.
+  image:
+    src: /logo.svg
+    alt: SQLive logo
   actions:
     - theme: brand
       text: Get started

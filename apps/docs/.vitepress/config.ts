@@ -13,8 +13,15 @@ export default defineConfig({
   description: 'Live queries for SQLite, in the browser, on Node and on React Native',
   cleanUrls: true,
   lastUpdated: true,
-  head: [['meta', { name: 'theme-color', content: '#3b82f6' }]],
+  // `head` links do not get the base added, unlike the links of the theme.
+  head: [
+    ['link', { rel: 'icon', href: `${base}favicon.ico`, sizes: '48x48' }],
+    ['link', { rel: 'icon', href: `${base}logo.svg`, type: 'image/svg+xml' }],
+    ['link', { rel: 'apple-touch-icon', href: `${base}apple-touch-icon.png` }],
+    ['meta', { name: 'theme-color', content: '#3b82f6' }],
+  ],
   themeConfig: {
+    logo: '/logo.svg',
     nav: [
       { text: 'Guide', link: '/guide/', activeMatch: '/guide/' },
       { text: 'Drivers', link: '/drivers/web', activeMatch: '/drivers/' },
